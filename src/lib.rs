@@ -6,3 +6,7 @@ pub mod search;
 pub mod analytics;
 mod source;
 pub mod context;
+
+pub mod collection;
+mod index;
+pub use index::SigmieIndex;

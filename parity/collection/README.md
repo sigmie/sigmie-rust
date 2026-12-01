@@ -25,4 +25,25 @@ SIGMIE_TEST_OPENSEARCH="$opensearch_endpoint" \
 cargo test --offline --test collection -- --include-ignored
 ```
 
-Rust accepts JSON source documents. PHP's in-memory collection grouping, native date objects, sparse PHP arrays, and PHP array access are separate APIs.
+## In-memory collections
+
+Use `sigmie::collection::Collection` to group, deduplicate, and reshape source rows. A group retains row order. A null category groups under the empty key, and a missing category skips the row.
+
+```rust
+use serde_json::json;
+use sigmie::collection::Collection;
+
+let rows: Collection<_> = [
+    json!({"title": "Alpha Guide", "category": "public"}),
+    json!({"title": "Beta Guide", "category": null}),
+    json!({"title": "Untitled"}),
+].into_iter().collect();
+
+let grouped = rows.group_by("category")?;
+assert_eq!(grouped.get("public").unwrap()[0]["title"], "Alpha Guide");
+assert_eq!(grouped.get("").unwrap()[0]["title"], "Beta Guide");
+```
+
+Construct a collection with `from_entries` when sparse or named key order matters. JSON objects follow serde_json key ordering. Use `push`, `insert`, `remove`, and `iter` for direct access. Rust represents callbacks with typed pairs, depth with integer levels, and row properties with JSON fields. Native PHP date objects remain outside the JSON source model.
+
+The [in-memory case map](memory.tsv) links the PHP tests to `cargo test --offline --test collection_memory`.

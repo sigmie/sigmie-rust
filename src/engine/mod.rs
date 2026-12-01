@@ -4,6 +4,7 @@ mod collection;
 mod definition;
 mod document;
 mod generation;
+pub(crate) use generation::literal_name;
 mod index;
 mod lifecycle;
 mod pit;

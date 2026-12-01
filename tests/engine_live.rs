@@ -2,6 +2,69 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use sigmie::engine::{AliasAction, Client, Document, Engine, MultiSearchRequest, Refresh};
+use sigmie::{SigmieIndex, search::{Field, Properties}};
+
+#[test]
+fn named_index_shares_the_mapping_with_reads_writes_and_analytics() {
+    let client = Client::new("localhost:9200", Engine::OpenSearch).unwrap();
+    let props = Properties::new([Field::container("orders", "nested", Properties::new([
+        Field::new("amount", "integer"),
+    ]))]);
+    let index = SigmieIndex::new(client, "catalog", props).unwrap();
+    assert_eq!(index.name(), "catalog");
+    assert_eq!(index.search().engine, Engine::OpenSearch);
+    assert!(std::ptr::eq(index.properties(), index.search().properties));
+    assert_eq!(index.analytics().scopes.nested, ["orders"]);
+    assert_eq!(index.definition().unwrap().mappings()["properties"]["orders"]["type"], "nested");
+    assert!(SigmieIndex::new(index.client().clone(), "*", Properties::default()).is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable Elasticsearch endpoint in SIGMIE_TEST_ELASTICSEARCH"]
+async fn named_index_uses_the_blueprint_through_its_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
+    let client = Client::new(&std::env::var("SIGMIE_TEST_ELASTICSEARCH")?, Engine::Elasticsearch)?;
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let mut index = SigmieIndex::new(client.clone(), format!("sigmie-facade-{nonce}"), Properties::new([
+        Field::new("title", "text"), Field::new("category", "keyword"),
+    ]))?;
+    index.replicas = 0;
+    assert!(!index.exists().await?);
+    index.create().await?;
+    let write_name = format!("{}-write", index.name());
+    let work = async {
+        let updated = index.update().await?;
+        index.merge(&[
+            Document::new(json!({"title":"Alpha Guide","category":"Fresh Fruit"})).with_id("alpha"),
+            Document::new(json!({"title":"Beta Notes","category":"Notes"})).with_id("beta"),
+        ], Refresh::Immediate).await?;
+        let hits = index.find(|search| { search.query("alpha"); }).await?;
+        let fruit = index.filter(r#"category:"Fresh Fruit""#).await?.hits()?;
+        client.create_index(&write_name, &json!({"number_of_replicas":0}), &json!({})).await?;
+        let rerouted = index.clone().with_write_collection(client.collection(&write_name));
+        rerouted.merge(&[Document::new(json!({"author":"Ada"})).with_id("solaris")], Refresh::Immediate).await?;
+        let written = (rerouted.collect().has("solaris").await?, index.collect().has("solaris").await?);
+        let authors = SigmieIndex::new(client.clone(), &write_name, Properties::new([Field::new("author", "text")]))?;
+        let mut batch = sigmie::search::MultiSearch::new();
+        authors.add_search(&mut batch, "authors", |_| {});
+        index.add_filter(&mut batch, "fruit", r#"category:"Fresh Fruit""#)?;
+        let grouped = batch.execute(&client).await?.grouped_hits();
+        let category = updated.metadata().raw["mappings"]["properties"]["category"]["type"].clone();
+        Ok::<_, sigmie::engine::Error>((category, hits, fruit, written, grouped))
+    }.await;
+    index.delete().await?;
+    if client.index_exists(&write_name).await? { client.delete_index(&write_name).await?; }
+    assert!(!index.exists().await?);
+    index.delete().await?;
+    let (category, hits, fruit, has, grouped) = work?;
+    assert_eq!(category, "keyword");
+    assert_eq!(hits["hits"][0]["_source"]["title"], "Alpha Guide");
+    assert_eq!(fruit.len(), 1);
+    assert_eq!(fruit[0].document.id.as_deref(), Some("alpha"));
+    assert_eq!(has, (true, false));
+    assert_eq!(grouped["authors"][0]["_source"], json!({"author":"Ada"}));
+    assert_eq!(grouped["fruit"][0]["_id"], "alpha");
+    Ok(())
+}
 
 #[tokio::test]
 #[ignore = "requires a disposable Elasticsearch endpoint in SIGMIE_TEST_ELASTICSEARCH"]

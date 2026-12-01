@@ -9,7 +9,7 @@ use super::Error;
 
 static LAST_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn literal_name(name: &str) -> Result<(), Error> {
+pub(crate) fn literal_name(name: &str) -> Result<(), Error> {
     if name.is_empty()
         || name.len() > 255
         || matches!(name, "." | "..")

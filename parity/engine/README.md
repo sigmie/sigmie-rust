@@ -105,11 +105,12 @@ The test comments identify the Rust check for each PHP method below.
 
 The [collection write tests](../collection/README.md) cover validation, embeddings, source-aware patches and lifecycle hooks.
 
+The [in-memory collection module](../../src/collection.rs) handles grouping, keying, and sparse conversions. [Collection parity](../collection/README.md#in-memory-collections)
+
 ## Open parity
 
 | Area | Remaining work |
 | --- | --- |
-| Collection shape | Port the independent in-memory PHP collection utilities and keyed-array conversions used by PHP consumers. The engine collection returns Rust vectors. |
 | Search formatting | Port PHP-specific named result grouping, formatter injection, and conversion of raw inner hits into Sigmie match lists. The client preserves each search response and its raw hit metadata. |
 | Administrative coverage | Run the remaining PHP transport, mapping, template, rebuild, and resource cases against Rust equivalents. Only the cases listed above have direct checks here. |
 

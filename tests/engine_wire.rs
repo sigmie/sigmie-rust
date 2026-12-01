@@ -153,6 +153,24 @@ async fn interrupted_response_body_keeps_the_node_available() {
 }
 
 #[tokio::test]
+async fn named_index_validates_every_alias_target_before_deletion() {
+    let (client, server) = fixture(Engine::Elasticsearch, &[
+        (200, ""), (200, r#"{"a":{"aliases":{"catalog":{}}},"b":{"aliases":{"catalog":{}}}}"#),
+        (200, r#"{"acknowledged":true}"#), (200, r#"{"acknowledged":true}"#),
+        (200, r#"{"a":{"aliases":{"catalog":{}}},"z":{"aliases":{"unrelated":{}}}}"#),
+    ]);
+    let index = sigmie::SigmieIndex::new(client, "catalog", sigmie::search::Properties::default()).unwrap();
+    assert!(index.exists().await.unwrap());
+    index.delete().await.unwrap();
+    assert!(matches!(index.delete().await, Err(Error::InvalidResponse(_))));
+    let requests = server.join().unwrap();
+    assert_eq!(requests.iter().map(|r| r.line.as_str()).collect::<Vec<_>>(), [
+        "HEAD /catalog HTTP/1.1", "GET /catalog HTTP/1.1",
+        "DELETE /a HTTP/1.1", "DELETE /b HTTP/1.1", "GET /catalog HTTP/1.1",
+    ]);
+}
+
+#[tokio::test]
 async fn test_pit_multi_search_omits_the_index() {
     // SearchCorrectnessTest::test_pit_multi_search_omits_the_index
     let (client, server) = fixture(
