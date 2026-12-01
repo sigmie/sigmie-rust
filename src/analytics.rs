@@ -1,7 +1,7 @@
 //! Analytics widgets over an explicit time window.
 mod breakdown;
 mod dashboard;
-pub use breakdown::{Breakdown, Direction};
+pub use breakdown::{Breakdown, Direction, MultiBreakdown};
 pub use dashboard::{Dashboard, Widget};
 mod period;
 mod heatmap;

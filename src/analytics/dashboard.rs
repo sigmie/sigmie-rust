@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::{Breakdown, Funnel, Geo, Heatmap, Histogram, Kpi, NumericSummary, Retention, Scopes, Table, Trend};
+use super::{Breakdown, MultiBreakdown, Funnel, Geo, Heatmap, Histogram, Kpi, NumericSummary, Retention, Scopes, Table, Trend};
 use crate::{engine::{Client, Error}, search::Properties};
 
 pub enum Widget<'a> {
@@ -18,6 +18,7 @@ pub enum Widget<'a> {
     Heatmap(Heatmap<'a>),
     Retention(Retention<'a>),
     Breakdown(Breakdown<'a>),
+    MultiBreakdown(MultiBreakdown<'a>),
 }
 
 impl<'a> Widget<'a> {
@@ -27,7 +28,7 @@ impl<'a> Widget<'a> {
             Self::Trend(w) | Self::Cumulative(w) => w.name,
             Self::Summary(w) => w.name, Self::Histogram(w) => w.name, Self::Funnel(w) => w.name,
             Self::Geo(w) => w.name, Self::Table(w) => w.name, Self::Heatmap(w) => w.name,
-            Self::Retention(w) => w.name, Self::Breakdown(w) => w.name,
+            Self::Retention(w) => w.name, Self::Breakdown(w) => w.name, Self::MultiBreakdown(w) => w.name,
         }
     }
 }
@@ -67,6 +68,7 @@ impl<'a> Dashboard<'a> {
                 Widget::Heatmap(w) => w.aggregation(&self.scopes)?,
                 Widget::Retention(w) => w.aggregation(&self.scopes)?,
                 Widget::Breakdown(w) => w.aggregation(&self.scopes),
+                Widget::MultiBreakdown(w) => w.aggregation(&self.scopes,&self.properties)?,
             };
             if let Value::Object(named) = raw {
                 for (name, mut bucket) in named {
@@ -93,6 +95,7 @@ impl<'a> Dashboard<'a> {
                 Widget::Funnel(w) => w.extract(aggs), Widget::Geo(w) => w.extract(aggs),
                 Widget::Table(w) => w.extract(aggs), Widget::Heatmap(w) => w.extract(&self.scopes,aggs),
                 Widget::Retention(w) => w.extract(&self.scopes,aggs), Widget::Breakdown(w) => w.extract(&self.scopes,aggs),
+                Widget::MultiBreakdown(w) => w.extract(&self.scopes,&self.properties,aggs)?,
             };
         }
         Ok(result)

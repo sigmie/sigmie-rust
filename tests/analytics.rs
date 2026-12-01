@@ -379,16 +379,20 @@ async fn dashboard_and_rows_share_a_multi_search() -> Result<(),Box<dyn std::err
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
     let index = format!("sigmie-dashboard-{}-{nonce}",std::process::id());
     client.create_index(&index,&json!({"number_of_replicas":0}),&json!({"properties":{
-        "created_at":{"type":"date"},"amount":{"type":"integer"},"product":{"type":"keyword"}
+        "created_at":{"type":"date"},"amount":{"type":"integer"},"product":{"type":"keyword"},"channel":{"type":"keyword"}
     }})).await?;
     let result = async {
         let documents = [(1,100,"A"),(1,50,"B"),(2,200,"A"),(3,30,"B"),(3,70,"A")].map(|(day,amount,product)|
-            Document::new(json!({"created_at":format!("2024-01-{day:02}"),"amount":amount,"product":product})));
+            Document::new(json!({"created_at":format!("2024-01-{day:02}"),"amount":amount,"product":product,"channel":if matches!(amount,200|30) { "retail" } else { "online" }})));
         client.collection(&index).with_refresh(Refresh::Immediate).merge(&documents).await?;
         let configure = |dashboard: &mut Dashboard<'static>| {
             let kpi = Kpi {name:"revenue", date_field:"created_at", from:"2024-01-01", to:"2024-01-04", metric:Metric::Sum("amount")};
             let breakdown = Breakdown {name:"top_products", date_field:kpi.date_field, from:kpi.from, to:kpi.to,
                 group_by:"product", metric:kpi.metric, limit:10u32.try_into().unwrap(), direction:Direction::Descending};
+            dashboard.add(Widget::MultiBreakdown(sigmie::analytics::MultiBreakdown {
+                name:"pairs", date_field:kpi.date_field, from:kpi.from, to:kpi.to, group_by:&["product","channel"],
+                metric:kpi.metric,limit:3u32.try_into().unwrap(),direction:Direction::Descending,
+            }));
             let counts = Breakdown {name:"count_products",metric:Metric::CountDocumentsWith("created_at"),..breakdown};
             let sliced = Breakdown {name:"only_a", ..breakdown};
             let delta = Kpi {name:"a_revenue",from:"2024-01-02",..kpi};
@@ -403,6 +407,13 @@ async fn dashboard_and_rows_share_a_multi_search() -> Result<(),Box<dyn std::err
         let raw = batch.execute(&client).await?;
         let expected = dashboard.format_response(&raw.results[0].1)?;
         assert_eq!(expected["revenue"]["value"],450.0);
+        assert_eq!(expected["pairs"]["type"],"multi_breakdown");
+        let pairs = expected["pairs"]["rows"].as_array().unwrap();
+        assert_eq!(pairs.len(),3);
+        for (row,(product,channel,value)) in pairs.iter().zip([("A","retail",200.),("A","online",170.),("B","online",50.)]) {
+            assert_eq!(row["key_values"],json!([product,channel]));
+            assert_eq!(row["value"],value);
+        }
         let sliced = expected["only_a"]["rows"].as_array().unwrap();
         assert_eq!(sliced.len(),1);
         assert_eq!(sliced[0]["key"],"A");
@@ -444,4 +455,40 @@ fn breakdown_preserves_integer_ranks_and_tie_order() {
     let ranked=widget.extract(&Scopes::default(), &json!({"rank":{"groups":{"buckets":buckets}}}));
     let keys:Vec<_>=ranked["rows"].as_array().unwrap().iter().map(|r|&r["key"]).collect();
     assert_eq!(json!(keys),json!(["z","a","10","2"]));
+}
+
+#[test]
+fn composite_breakdown_keys_and_labels_match_php() {
+    use sigmie::analytics::{Direction,MultiBreakdown,Scopes};
+    use sigmie::search::{Field, Properties};
+    let props = Properties::new([Field::new("product","category"),Field::new("channel","category")]);
+    let scopes = Scopes::default();
+    let widget = MultiBreakdown {name:"pairs", date_field:"date", from:"2024-01-01", to:"2024-02-01",
+        group_by:&["product","channel"], metric:Metric::Sum("amount"),limit:10u32.try_into().unwrap(),
+        direction:Direction::Descending};
+    let body = widget.aggregation(&scopes,&props).unwrap();
+    assert_eq!(body["pairs"]["aggs"]["groups"]["multi_terms"]["terms"],
+        json!([{"field":"product.keyword"},{"field":"channel.keyword"}]));
+    let data = |values:Value| json!({"pairs":{"groups":{"buckets":[{"key":values,"key_as_string":"ignored","doc_count":2,"metric":{"value":240}}]}}});
+    let row = &widget.extract(&scopes,&props,&data(json!(["A","online"]))).unwrap()["rows"][0];
+    assert_eq!(row,&json!({"key":{"product":"A","channel":"online"},"key_values":["A","online"],"label":"A / online","value":240,"count":2}));
+    for (keys,values,expected) in [
+        (&["0","1"][..],json!(["A","online"]),json!({"0":"A","1":"online"})),
+        (&["0"][..],json!(["A"]),json!({"0":"A"})),
+    ] {
+        let w = MultiBreakdown {group_by:keys,..widget};
+        assert_eq!(w.extract(&scopes,&props,&data(values)).unwrap()["rows"][0]["key"],expected);
+    }
+    for (key,label) in [
+        (json!(true),"true"),(json!(false),"false"),(json!(0),"0"),(json!(1),"1"),
+        (json!(1.2345678901234567),"1.2345678901234567"),(json!(-0.0),"-0"),
+        (json!(1e-5),"1.0e-5"),(json!(1.2e17),"1.2e+17"),
+    ] {
+        let row = &widget.extract(&scopes,&props,&data(json!([key,"online"]))).unwrap()["rows"][0];
+        assert_eq!(row["key_values"][0],key);
+        assert_eq!(row["label"],format!("{label} / online"));
+    }
+    let scopes = Scopes {nested:vec!["items".into()],..Default::default()};
+    let mixed = MultiBreakdown {group_by:&["product","items.color"],..widget};
+    assert!(mixed.aggregation(&scopes,&props).is_err());
 }
