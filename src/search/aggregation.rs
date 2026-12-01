@@ -45,6 +45,52 @@ impl Aggregation {
             ),
         )
     }
+    pub fn union_terms(fields: &[&str]) -> Self {
+        const SCRIPT: &str = r#"def values = new HashSet();
+
+for (def field : params.fields) {
+    if (!doc.containsKey(field) || doc[field].size() == 0) {
+        continue;
+    }
+
+    for (def value : doc[field]) {
+        // Scripted terms stringify keys. Use the same key for 2 and 2.0 without rounding longs.
+        if (value instanceof Double || value instanceof Float) {
+            double decimal = value.doubleValue();
+            if (decimal >= -9223372036854775808.0 && decimal < 9223372036854775808.0) {
+                long integer = (long) decimal;
+                if ((double) integer == decimal) {
+                    values.add(integer);
+                    continue;
+                }
+            }
+        }
+        values.add(value);
+    }
+}
+
+return values;"#;
+        Self::new("terms").option(
+            "script",
+            json!({"lang":"painless","source":SCRIPT,"params":{"fields":fields}}),
+        )
+    }
+    pub fn term_filter(field: &str, value: Value) -> Self {
+        Self::filter(super::query::term(field, value))
+    }
+    pub fn range_filter(field: &str, bounds: Map<String, Value>) -> Self {
+        Self::filter(json!({"range":{field:bounds}}))
+    }
+    pub fn bucket_sort(sort: Vec<Value>, from: Option<usize>, size: Option<usize>) -> Self {
+        let mut a = Self::new("bucket_sort").option("sort", json!(sort));
+        if let Some(from) = from {
+            a = a.option("from", json!(from));
+        }
+        if let Some(size) = size {
+            a = a.option("size", json!(size));
+        }
+        a
+    }
     pub fn filter(query: Value) -> Self {
         Self {
             options: query,
@@ -104,9 +150,13 @@ impl Aggregation {
         Self::new(kind).option("buckets_path", buckets_path)
     }
     pub fn top_hits(size: usize, sort: Option<Vec<Value>>, source: Option<Value>) -> Self {
-        let mut hits=Self::new("top_hits").option("size",json!(size));
-        if let Some(sort)=sort {hits=hits.option("sort",json!(sort));}
-        if let Some(source)=source {hits=hits.option("_source",source);}
+        let mut hits = Self::new("top_hits").option("size", json!(size));
+        if let Some(sort) = sort {
+            hits = hits.option("sort", json!(sort));
+        }
+        if let Some(source) = source {
+            hits = hits.option("_source", source);
+        }
         hits
     }
     pub fn to_raw(&self) -> Value {

@@ -468,6 +468,9 @@ fn decode(s: &str, glob: bool) -> String {
             }
             result.push(next);
         } else {
+            if glob && c == '\\' && !matches!(chars.peek(), Some('*' | '?')) {
+                result.push(c);
+            }
             result.push(c);
         }
     }

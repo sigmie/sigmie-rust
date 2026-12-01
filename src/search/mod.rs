@@ -17,3 +17,9 @@ pub use filter::{Parsed, parse_filter};
 pub use inner_hits::InnerHits;
 pub use mapping::{Field, Properties};
 pub use sort::parse_sort;
+
+mod template;
+pub use template::SearchTemplate;
+
+mod multi;
+pub use multi::{MultiSearch,MultiSearchResults};

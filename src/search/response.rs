@@ -127,3 +127,117 @@ fn facet(field: &Field, path: &str, aggs: &Value, nested: bool) -> Result<Value,
     }
     Ok(aggs.get(path).cloned().unwrap_or_else(|| json!([])))
 }
+
+pub(super) fn format_highlights(hit: &mut Value, properties: &Properties, options: &Value) {
+    if let Some(fields) = hit.get_mut("highlight").and_then(Value::as_object_mut) {
+        for (name, values) in fields {
+            if properties
+                .resolve(name)
+                .is_none_or(|(f, _)| f.kind() != "h_t_m_l")
+            {
+                continue;
+            }
+            let opts = &options["fields"][name];
+            let tag = |key: &str| {
+                opts[key]
+                    .get(0)
+                    .or_else(|| options[key].get(0))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            };
+            if let (Some(pre), Some(post), Some(fragments)) =
+                (tag("pre_tags"), tag("post_tags"), values.as_array_mut())
+            {
+                for fragment in fragments {
+                    if let Some(text) = fragment.as_str() {
+                        *fragment = Value::String(highlight_html(text, pre, post));
+                    }
+                }
+            }
+        }
+    }
+    for group in hit
+        .get_mut("inner_hits")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flat_map(|m| m.values_mut())
+    {
+        for child in group["hits"]["hits"].as_array_mut().into_iter().flatten() {
+            format_highlights(child, properties, options);
+        }
+    }
+}
+
+fn highlight_html(mut fragment: &str, pre: &str, post: &str) -> String {
+    let mut formatted = String::new();
+    while let Some(open) = fragment.find(pre) {
+        let after = &fragment[open + pre.len()..];
+        let Some(end) = after.find(post) else {
+            break;
+        };
+        if let Some(inner) = after[..end].find(pre) {
+            let next = open + pre.len() + inner;
+            formatted.push_str(&fragment[..next]);
+            fragment = &fragment[next..];
+            continue;
+        }
+        formatted.push_str(&fragment[..open]);
+        let text = &after[..end];
+        let run = |out: &mut String, s: &str| {
+            if !s.is_empty() {
+                out.push_str(pre);
+                out.push_str(s);
+                out.push_str(post);
+            }
+        };
+        let mut start = 0;
+        let mut cursor = 0;
+        while let Some(offset) = text[cursor..].find('<') {
+            let i = cursor + offset;
+            if let Some(len) = html_tag_len(&text[i..]) {
+                run(&mut formatted, &text[start..i]);
+                start = i + len;
+                formatted.push_str(&text[i..start]);
+                cursor = start;
+            } else {
+                cursor = i + 1;
+            }
+        }
+        if text.is_empty() {
+            formatted.push_str(pre);
+            formatted.push_str(post);
+        } else {
+            run(&mut formatted, &text[start..]);
+        }
+        fragment = &after[end + post.len()..];
+    }
+    formatted.push_str(fragment);
+    formatted
+}
+fn html_tag_len(tag: &str) -> Option<usize> {
+    if let Some(comment) = tag.strip_prefix("<!--") {
+        return comment.find("-->").map(|n| n + 7);
+    }
+    let bytes = tag.as_bytes();
+    let mut i = if bytes.get(1) == Some(&b'/') { 2 } else { 1 };
+    if !bytes.get(i)?.is_ascii_alphabetic() {
+        return None;
+    }
+    i += 1;
+    let mut quoted = None;
+    for (pos, &b) in bytes.iter().enumerate().skip(i) {
+        if let Some(q) = quoted {
+            if b == q {
+                quoted = None;
+            }
+        } else {
+            match b {
+                b'\'' | b'"' => quoted = Some(b),
+                b'>' => return Some(pos + 1),
+                b'<' => return None,
+                _ => {}
+            }
+        }
+    }
+    None
+}

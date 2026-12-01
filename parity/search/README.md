@@ -1,0 +1,61 @@
+# Search parity
+
+The search port builds native JSON and runs keyword requests through the engine client. The reference is the local Sigmie PHP working tree based on `f2b6538c`. Captures include the working tree's existing changes.
+
+| Rust entry point | Behavior |
+| --- | --- |
+| `Properties`, `Field` | Declare mappings in order, restore stored field options, validate values and documents, and attach custom field queries. |
+| `parse_filter`, `parse_sort`, `parse_facets` | Parse typed and nested operands, ordering, geo clauses and disjunctive facet selections. |
+| `query`, `aggregation`, `analysis` | Build low-level JSON, register analyzers and normalizers, configure field pipelines, and restore stored analysis settings. |
+| `Search` | Build hit and facet requests, execute a keyword search, format facets, page metadata, highlights and nested matches. |
+| `SearchTemplate` | Build and render stored keyword templates. `params` prepares lowercase and boolean operands and distinguishes empty parameter overrides. |
+| `MultiSearch` | Batch keyword searches and raw JSON, then access each response, grouped hits or flattened hits in request order. |
+
+## Evidence
+
+[cases.tsv](cases.tsv) maps 292 distinct upstream PHPUnit case IDs to Rust checks. For recorded parser, validation and restoration calls, the check compares the Rust result to PHP's actual result. A row establishes the behavior exercised by its Rust test. A snapshot of one operation does not establish every assertion in its parent PHPUnit scenario.
+
+| Reference | Checked inputs |
+| --- | ---: |
+| Filter, sort and facet selection calls | 163 calls from 94 cases |
+| Mapped field validation | 239 inputs from 71 cases |
+| Analysis component restoration | 74 definitions from 48 cases |
+| Stored analysis settings | 15 upstream provider cases |
+| Specialized requests | 22 field mappings and query shapes, plus 7 nested facet configurations |
+
+Twenty offline tests run with the bundled PHP captures and shared request goldens. Five live tests run against each disposable engine. They simulate mappings and analysis settings, analyze sample text, render Mustache search templates and index real documents. The indexed test checks nested hit offsets, disjunctive facet counts, grouped multi-search results and retrieval through a 65,537-value filter.
+
+```bash
+cargo test --offline --test search
+SIGMIE_TEST_ELASTICSEARCH=http://127.0.0.1:9200 \
+  cargo test --offline --test search_live -- --ignored
+SIGMIE_TEST_OPENSEARCH=http://127.0.0.1:9201 \
+  cargo test --offline --test search_live -- --ignored
+```
+
+Use one engine variable per run. The indexed test creates a uniquely named fixture index and leaves its lifecycle to the disposable instance. The other tests use simulation, analysis and template rendering.
+
+## Regenerate the captures
+
+Run from the Rust checkout with a sibling PHP checkout and its Composer development dependencies. The PHP scripts inspect and execute reference code without writing to that checkout.
+
+```bash
+php parity/search/capture.php ../sigmie > parity/search/parsers.json
+php parity/search/validation.php ../sigmie > parity/search/validation.json
+php parity/search/restore.php ../sigmie > parity/search/restore.json
+php parity/search/requests.php ../sigmie > parity/search/requests.json
+php parity/search/stored-analysis.php ../sigmie > parity/search/stored-analysis.json
+php parity/search/coverage.php > parity/search/cases.tsv
+php parity/search/coverage.php --open > parity/search/open-cases.txt
+```
+
+## Remaining parity work
+
+[open-cases.txt](open-cases.txt) lists all 1,100 distinct upstream case IDs without a mapping in this ledger across its 24 search-related test classes. The list includes cases that touch collection, semantic or analytics work tracked by other suites.
+
+- Stored keyword templates support runtime text, boolean fields, sort, filter, size and facet overrides. Stored hybrid templates with embedding dimensions and threshold logic still need implementation.
+- Multi-search supports eager raw and keyword entries. PHP's lazy and callback iteration, heterogeneous analytics entries and legacy formatter adapters lack corresponding high-level APIs here.
+- The query, aggregation and analysis builders accept arbitrary native JSON. Several PHP fluent conveniences and widgets still require callers to supply native options. The remaining aggregation and query cases identify which combinations lack verification.
+- Date validation covers selected calendar, ISO, epoch and date-math formats. PHP date-object conversion, engine-specific date boundary behavior, and Unicode case folding require additional parity work.
+- Mappings authored with `Properties::new` preserve declaration order. Restoring from a `serde_json::Value` uses that value's object iteration order. Generated index metadata identifies the Rust crate version.
+- End-to-end evidence covers nested selection, facet counts and term chunking on Elasticsearch 9.1.3 and OpenSearch 3.2.0. The unmatched cases include additional query combinations, cursor/collapse behavior, mapping restoration and formatting edge cases.

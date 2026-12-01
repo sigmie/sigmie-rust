@@ -136,6 +136,15 @@ impl Analysis {
             json!({"tokenizer":tokenizer,"char_filter":chars,"filter":filters}),
         )
     }
+    pub fn pipeline(&mut self, name: &str) -> AnalyzerPipeline<'_> {
+        if self.raw["analyzer"].get(name).is_none() {
+            self.analyzer(name, "standard", &[], &[]);
+        }
+        AnalyzerPipeline {
+            analysis: self,
+            name: name.into(),
+        }
+    }
     pub fn normalizer(&mut self, name: &str, chars: &[&str], filters: &[&str]) -> &mut Self {
         self.register(
             Component::Normalizer,
@@ -167,6 +176,42 @@ impl Analysis {
         json!({"settings":{"analysis":analysis.raw,"number_of_shards":shards,"number_of_replicas":replicas},"mappings":{"properties":mapping,"_meta":{"created_by":"sigmie","lib_version":env!("CARGO_PKG_VERSION"),"language":"no_lang"}}})
     }
 }
+/// Adds components to a named analyzer in the order callers declare them.
+pub struct AnalyzerPipeline<'a> {
+    analysis: &'a mut Analysis,
+    name: String,
+}
+impl AnalyzerPipeline<'_> {
+    pub fn tokenizer(&mut self, name: &str, settings: Value) -> &mut Self {
+        self.analysis.register(Component::Tokenizer, name, settings);
+        self.analysis.raw["analyzer"][&self.name]["tokenizer"] = json!(name);
+        self
+    }
+    pub fn token_filter(&mut self, name: &str, settings: Value) -> Result<&mut Self, String> {
+        self.append(Component::TokenFilter, name, settings)
+    }
+    pub fn char_filter(&mut self, name: &str, settings: Value) -> Result<&mut Self, String> {
+        self.append(Component::CharFilter, name, settings)
+    }
+    fn append(
+        &mut self,
+        kind: Component,
+        name: &str,
+        settings: Value,
+    ) -> Result<&mut Self, String> {
+        let pipeline = &mut self.analysis.raw["analyzer"][&self.name][kind.key()];
+        if pipeline.is_null() {
+            *pipeline = json!([]);
+        }
+        pipeline
+            .as_array_mut()
+            .ok_or("Expected a list in the analyzer pipeline.")?
+            .push(json!(name));
+        self.analysis.register(kind, name, settings);
+        Ok(self)
+    }
+}
+
 pub fn mapping_filter(pairs: &[(&str, &str)]) -> Value {
     fn literal(s: &str) -> String {
         let mut out = String::new();
@@ -305,6 +350,10 @@ pub fn restore_definition(
         .unwrap_or("custom")
         .to_owned();
     let defaults = match (section, ty.as_str()) {
+        (Component::Tokenizer, "pattern") => json!({"pattern":r"\W+"}),
+        (Component::Tokenizer, "simple_pattern" | "simple_pattern_split") => json!({"pattern":""}),
+        (Component::CharFilter, "pattern_replace") => json!({"replacement":""}),
+        (Component::TokenFilter, "limit") => json!({"max_token_count":1}),
         (Component::Tokenizer, "standard") => json!({"max_token_length":255}),
         (Component::Tokenizer, "ngram") => json!({"min_gram":1,"max_gram":2,"token_chars":[]}),
         (Component::Tokenizer, "path_hierarchy") => json!({"delimiter":"/"}),

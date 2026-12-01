@@ -1,5 +1,14 @@
 use serde_json::{Value, json};
 
+type QueryFactory = dyn Fn(&Field, &str, &str) -> Vec<Value> + Send + Sync;
+#[derive(Clone)]
+struct CustomQueries(std::sync::Arc<QueryFactory>);
+impl std::fmt::Debug for CustomQueries {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("custom field queries")
+    }
+}
+
 /// Mapping data keeps field declaration order for search clauses and source selection.
 #[derive(Clone, Debug)]
 pub struct Field {
@@ -7,6 +16,7 @@ pub struct Field {
     pub mapping: Value,
     pub children: Properties,
     pub disjunctive: bool,
+    queries: Option<CustomQueries>,
 }
 impl Field {
     pub fn raw(name: impl Into<String>, mapping: Value) -> Self {
@@ -19,6 +29,7 @@ impl Field {
             mapping,
             children,
             disjunctive: false,
+            queries: None,
         }
     }
     pub fn new(name: &str, kind: &str) -> Self {
@@ -82,6 +93,19 @@ impl Field {
             f.mapping["scaling_factor"] = json!(100);
         }
         f
+    }
+    pub fn with_queries(
+        mut self,
+        factory: impl Fn(&Field, &str, &str) -> Vec<Value> + Send + Sync + 'static,
+    ) -> Self {
+        self.queries = Some(CustomQueries(std::sync::Arc::new(factory)));
+        self
+    }
+    pub(super) fn custom_queries(&self, path: &str, text: &str) -> Option<Vec<Value>> {
+        self.queries.as_ref().map(|q| (q.0)(self, path, text))
+    }
+    pub(super) fn has_custom_queries(&self) -> bool {
+        self.queries.is_some()
     }
     pub fn keyword(mut self) -> Self {
         self.mapping["fields"]["keyword"] = json!({"type":"keyword"});

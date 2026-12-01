@@ -275,7 +275,12 @@ fn groups(props: &Properties, s: &str, errors: &mut Vec<Value>) -> Vec<Group> {
     if !errors.is_empty() {
         return vec![];
     }
-    struct Selection { negated: bool, full: String, local: String, scope: String }
+    struct Selection {
+        negated: bool,
+        full: String,
+        local: String,
+        scope: String,
+    }
     let mut by_field: Vec<(String, Vec<Selection>)> = vec![];
     let mut nots = 0;
     for t in tokens {
@@ -311,7 +316,12 @@ fn groups(props: &Properties, s: &str, errors: &mut Vec<Value>) -> Vec<Group> {
                 by_field.push((path, vec![]));
                 by_field.len() - 1
             });
-        by_field[i].1.push(Selection {negated:neg, full, local, scope});
+        by_field[i].1.push(Selection {
+            negated: neg,
+            full,
+            local,
+            scope,
+        });
     }
     let mut out = vec![];
     for (field, vals) in by_field {
@@ -341,7 +351,10 @@ fn groups(props: &Properties, s: &str, errors: &mut Vec<Value>) -> Vec<Group> {
                 text: format!("({})", texts.join(join)),
             });
         }
-        let root: Vec<_> = vals.iter().filter(|v| v.negated || scoped.is_none()).collect();
+        let root: Vec<_> = vals
+            .iter()
+            .filter(|v| v.negated || scoped.is_none())
+            .collect();
         if root.is_empty() {
             continue;
         }

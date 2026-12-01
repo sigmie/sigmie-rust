@@ -67,13 +67,21 @@ pub fn terms(field: &str, values: &[Value]) -> Value {
     }
     json!({"terms":inner})
 }
-pub fn terms_with_boost(field: &str, values: &[Value], weight: f64) -> Result<Value,String> {
-    let clause=terms(field,values);
-    if field=="boost" && clause.get("terms").is_some(){return boosted(clause,weight);}
-    if !weight.is_finite() || weight<0. {return Err("Query boost must be finite and non-negative.".into());}
-    let mut clause=clause;
-    let key=if clause.get("constant_score").is_some() {"constant_score"}else{"terms"};
-    clause[key]["boost"]=json!(weight);
+pub fn terms_with_boost(field: &str, values: &[Value], weight: f64) -> Result<Value, String> {
+    let clause = terms(field, values);
+    if field == "boost" && clause.get("terms").is_some() {
+        return boosted(clause, weight);
+    }
+    if !weight.is_finite() || weight < 0. {
+        return Err("Query boost must be finite and non-negative.".into());
+    }
+    let mut clause = clause;
+    let key = if clause.get("constant_score").is_some() {
+        "constant_score"
+    } else {
+        "terms"
+    };
+    clause[key]["boost"] = json!(weight);
     Ok(clause)
 }
 pub fn range(field: &str, bounds: impl IntoIterator<Item = (impl AsRef<str>, Value)>) -> Value {
@@ -162,7 +170,9 @@ pub fn raw(input: &str) -> Result<Value, String> {
         match v {
             Value::Number(n) => n.is_f64() || n.as_u64().is_some_and(|v| v > i64::MAX as u64),
             Value::Array(a) => a.iter().any(needs_wrapper),
-            Value::Object(o) => o.iter().any(|(key,value)| key.starts_with('\0') || needs_wrapper(value)),
+            Value::Object(o) => o
+                .iter()
+                .any(|(key, value)| key.starts_with('\0') || needs_wrapper(value)),
             _ => false,
         }
     }
