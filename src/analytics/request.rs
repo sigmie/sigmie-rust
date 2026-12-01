@@ -157,7 +157,7 @@ fn normalize(key: &str, value: Value) -> Result<Option<Argument>> {
     Ok(Some(argument))
 }
 
-fn integer(value: &Value) -> Option<i64> {
+pub(super) fn integer(value: &Value) -> Option<i64> {
     if let Some(value) = value.as_str().map(trim) {
         let digits = value.strip_prefix('-').unwrap_or(value);
         if digits == "0" || (!digits.starts_with('0') && digits.bytes().all(|byte| byte.is_ascii_digit())) {
@@ -172,7 +172,7 @@ fn integer(value: &Value) -> Option<i64> {
     })
 }
 
-fn trim(value: &str) -> &str {
+pub(super) fn trim(value: &str) -> &str {
     value.trim_matches([' ', '\t', '\n', '\r', '\0', '\x0b'])
 }
 
@@ -205,7 +205,7 @@ fn csv(key: &str, value: Value) -> Result<String> {
         .collect::<Vec<_>>().join(","))
 }
 
-fn csv_values(value: &str) -> impl Iterator<Item = &str> {
+pub(super) fn csv_values(value: &str) -> impl Iterator<Item = &str> {
     value.split(',').map(trim_csv).filter(|value| !value.is_empty())
 }
 
@@ -374,9 +374,7 @@ fn validate(arguments: &Arguments) -> Result<()> {
     validate_structured(arguments, widget)?;
 
     let range = text(arguments, "range");
-    if !range.is_empty() && !matches!(range, "today" | "yesterday" | "this_week" | "last_week" |
-        "this_month" | "last_month" | "this_quarter" | "last_quarter" | "this_year" | "last_year" |
-        "last_7_days" | "last_30_days" | "last_90_days") {
+    if !range.is_empty() && !valid_period(range) {
         return Err(error(format!("Unsupported analytics range [{range}].")));
     }
 
@@ -521,6 +519,12 @@ fn validate_aliases(aliases: &[Value]) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn valid_period(range: &str) -> bool {
+    matches!(range, "today" | "yesterday" | "this_week" | "last_week" |
+        "this_month" | "last_month" | "this_quarter" | "last_quarter" | "this_year" | "last_year" |
+        "last_7_days" | "last_30_days" | "last_90_days")
+}
+
 fn valid_interval(value: &str) -> bool {
     if matches!(value, "minute" | "hour" | "day" | "week" | "month" | "quarter" | "year") {
         return true;
@@ -537,7 +541,7 @@ fn decimal(bytes: &[u8]) -> Option<u32> {
     })
 }
 
-fn iso_date(value: &str) -> bool {
+pub(super) fn iso_date(value: &str) -> bool {
     fn parse(value: &[u8]) -> Option<()> {
         let ([y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2], rest) = value.split_at_checked(10)? else {
             return None;
@@ -579,7 +583,7 @@ fn iso_date(value: &str) -> bool {
     parse(value.as_bytes()).is_some()
 }
 
-fn php_json(value: &Value) -> String {
+pub(super) fn php_json(value: &Value) -> String {
     let mut encoded = String::new();
     write_json(&mut encoded, value);
     encoded

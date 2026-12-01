@@ -8,6 +8,8 @@ pub use dashboard::{Dashboard, Widget};
 pub use grouped_metrics::{GroupedMetric, GroupedMetrics};
 mod period;
 mod request;
+mod recipe;
+pub use recipe::QueryRecipe;
 mod heatmap;
 mod retention;
 mod table;
