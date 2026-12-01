@@ -12,7 +12,7 @@ pub struct SourceFilter {
 }
 
 impl SourceFilter {
-    pub(super) fn raw(&self) -> Option<Value> {
+    pub(crate) fn raw(&self) -> Option<Value> {
         let mut filter = serde_json::Map::new();
         if !self.includes.is_empty() {
             filter.insert("includes".into(), json!(self.includes));

@@ -2,6 +2,8 @@
 mod period;
 mod heatmap;
 mod retention;
+mod table;
+pub use table::Table;
 pub use retention::Retention;
 pub use heatmap::{Heatmap, Scopes};
 pub use period::Period;

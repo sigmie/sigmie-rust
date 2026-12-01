@@ -64,17 +64,26 @@ async fn php_sales_kpi_and_delta() -> Result<(),Box<dyn std::error::Error>> {
             to:"2024-01-04T00:00:00Z".parse()?,metric:sum.metric,interval:Interval::Day,time_zone:None,min_doc_count:0};
         let growth = Trend {name:"growth",..daily};
         let monthly = Trend {name:"monthly",interval:Interval::Month,..daily};
+        let table = sigmie::analytics::Table {name:"recent", date_field:sum.date_field, from:sum.from, to:sum.to,
+            limit:2, source:sigmie::engine::SourceFilter { includes:vec!["amount".into(),"product".into()], excludes:vec![] },
+            sort:Some("amount:desc")};
         let mut aggs = serde_json::Map::new();
-        for widget in [growth.cumulative_aggregation(),daily.aggregation(),monthly.aggregation(),amounts.aggregation(),averages.aggregation(),stats.aggregation(),spread.aggregation(),sum.aggregation(),unique.aggregation(),count.aggregation(),delta.delta_aggregation("2023-12-31","2024-01-02")] {
+        for widget in [table.aggregation(&sigmie::search::Properties::default())?,growth.cumulative_aggregation(),daily.aggregation(),monthly.aggregation(),amounts.aggregation(),averages.aggregation(),stats.aggregation(),spread.aggregation(),sum.aggregation(),unique.aggregation(),count.aggregation(),delta.delta_aggregation("2023-12-31","2024-01-02")] {
             aggs.extend(widget.as_object().unwrap().clone());
         }
         let response: Value = client.post(format!("{index}/_search")).json(&json!({"size":0,"aggs":aggs}))
             .send().await?.error_for_status()?.json().await?;
         let a = &response["aggregations"];
-        Ok::<_,Box<dyn std::error::Error>>((sum.extract(a),unique.extract(a),count.extract(a),delta.extract_delta(a),stats.extract(a),spread.extract(a),amounts.extract(a)?,averages.extract(a)?,daily.extract(a),monthly.extract(a),growth.extract_cumulative(a)))
+        Ok::<_,Box<dyn std::error::Error>>((sum.extract(a),unique.extract(a),count.extract(a),delta.extract_delta(a),stats.extract(a),spread.extract(a),amounts.extract(a)?,averages.extract(a)?,daily.extract(a),monthly.extract(a),growth.extract_cumulative(a),table.extract(a)))
     }.await;
     client.delete(&index).send().await?.error_for_status()?;
-    let (sum,unique,count,delta,stats,spread,amounts,averages,daily,monthly,growth) = results?;
+    let (sum,unique,count,delta,stats,spread,amounts,averages,daily,monthly,growth,table) = results?;
+    assert_eq!(table["type"], "table");
+    let rows = table["rows"].as_array().unwrap();
+    assert_eq!(rows.len(),2);
+    assert_eq!(rows[0]["document"],json!({"amount":200,"product":"A"}));
+    assert!(rows[0]["id"].is_string());
+    assert_eq!(rows[1]["document"]["amount"],100);
     assert_eq!(growth["series"].as_array().unwrap().iter().map(|b| b["value"].as_f64().unwrap()).collect::<Vec<_>>(),[150.,350.,450.]);
     assert_eq!(monthly["interval"],"Month");
     assert_eq!(monthly["series"].as_array().unwrap().len(),1);
@@ -325,4 +334,37 @@ fn retention_omits_periods_before_the_cohort() {
     assert_eq!(result["cohorts"][0]["periods"], json!([
         {"label":"2024-01-02","value":1},{"label":"2024-01-03","value":0}
     ]));
+}
+
+#[test]
+fn table_resolves_sort_and_preserves_source_objects() {
+    use sigmie::{analytics::Table, engine::SourceFilter, search::Properties};
+    let props = Properties::default();
+    let mut table = Table { name:"orders", date_field:"date", from:"2024-01-01", to:"2024-02-01",
+        limit:2, source:SourceFilter {includes:vec!["details".into()], excludes:vec!["details.private".into()]},
+        sort:Some("amount:asc") };
+    assert_eq!(table.aggregation(&props).unwrap()["orders"]["aggs"]["hits"]["top_hits"], json!({
+        "size":2, "_source":{"includes":["details"],"excludes":["details.private"]}, "sort":[{"amount":{"order":"asc"}}]
+    }));
+    use sigmie::search::Field;
+    let mapping = Properties::new([
+        Field::new("0","keyword"), Field::new("price","keyword"),
+        Field::container("items","nested",Properties::new([Field::new("name","text").sortable()])),
+    ]);
+    for (sort, expected) in [
+        ("0:asc", json!([{"0":"asc"}])), ("price:asc", json!([{"price":"asc"}])),
+        ("items.name:asc", json!([{"items.name.sortable":{"order":"asc","nested":{"path":"items"}}}])),
+    ] {
+         table.sort = Some(sort);
+        let clause = table.aggregation(&mapping).unwrap();
+        assert_eq!(clause["orders"]["aggs"]["hits"]["top_hits"]["sort"],expected);
+    }
+    let response = json!({"orders":{"hits":{"hits":{"hits":[{"_id":"1","_source":[]},
+        {"_id":"2","_source":{"0":"paid"}},{"_id":"3","_source":{"details":[{"private":false}]}}]}}}});
+    assert_eq!(table.extract(&response)["rows"],json!([
+        {"id":"1","document":{}},{"id":"2","document":{"0":"paid"}},
+        {"id":"3","document":{"details":[{"private":false}]}}
+    ]));
+    assert_eq!(Table {sort:Some("date:asc title:desc"),..table}.aggregation(&props).unwrap_err(),
+        "Table sort must contain exactly one field.");
 }
