@@ -16,10 +16,10 @@ mod sort;
 mod validation;
 pub use builder::{Search, SearchHits};
 pub use facet::{Facets, parse_facets, parse_facets_with_filter};
-pub use filter::{Parsed, parse_filter, parse_filter_for_facet};
+pub use filter::{Parsed, parse_filter, parse_filter_clause, parse_inclusive_range, parse_filter_for_facet};
 pub use inner_hits::InnerHits;
 pub use mapping::{Field, Mappings, Properties};
-pub use sort::parse_sort;
+pub use sort::{parse_sort,parse_sort_bytes};
 
 mod template;
 pub use template::{SearchTemplate, StoredTemplate};

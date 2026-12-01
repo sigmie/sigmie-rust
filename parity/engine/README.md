@@ -4,7 +4,7 @@ The Rust client accepts JSON mapping and search bodies. It uses typed operations
 
 The PHP reference is the working tree at `f2b6538c38faebe0141e8b621a18c536a38e097e` in the sibling Sigmie checkout. The tests below port named behaviors. They run the Rust client against a loopback HTTP server or disposable engines.
 
-See [Index lifecycle parity](INDEX-LIFECYCLE.md) for generation creation, updates, rebuilds, and the exact open upstream cases.
+See [Index lifecycle parity](INDEX-LIFECYCLE.md) for generation creation, updates, rebuilds, and upstream coverage.
 
 ## Run
 
@@ -19,7 +19,7 @@ Set the endpoint variables to disposable instances. The live tests create unique
 
 ## Upstream cases
 
-[Transport, resource, and lifecycle ledger](cases.tsv) records the verified Rust check or remaining gap for each of the 411 upstream cases. [API assertions](assertions.tsv) maps metadata and document checks. [Captured index definitions](index-definitions.jsonl) contains the mappings and settings produced by upstream case execution on a disposable Elasticsearch instance.
+[Transport, resource, and lifecycle ledger](cases.tsv) records the verified Rust check or remaining gap for each of the 411 upstream cases. [API assertions](assertions.tsv) maps metadata and document checks. [PHP test harness cases](php-test-harness.tsv) record Composer, PHPUnit, ParaTest, and Carbon behavior. [Captured index definitions](index-definitions.jsonl) contains the mappings and settings produced by upstream case execution on a disposable Elasticsearch instance.
 
 The test comments identify the Rust check for each PHP method below.
 
@@ -109,11 +109,9 @@ The [collection write tests](../collection/README.md) cover validation, embeddin
 
 The [in-memory collection module](../../src/collection.rs) handles grouping, keying, and sparse conversions. [Collection parity](../collection/README.md#in-memory-collections)
 
-## Open parity
+## Remaining differences
 
-| Area | Remaining work |
-| --- | --- |
-| Search formatting | Port PHP-specific named result grouping, formatter injection, and conversion of raw inner hits into Sigmie match lists. The client preserves each search response and its raw hit metadata. |
-| Administrative coverage | See [the case ledger](cases.tsv) for remaining transport, mapping, template, and lifecycle checks. |
+See [search parity](../search/README.md) for search response and formatter coverage.
+The [engine case ledger](cases.tsv) records the verified Rust checks and PHP-specific APIs. The client accepts a configured reqwest redirect policy. `with_http_errors(true)` reports HTTP failures before engine response decoding, including a 404 from an existence check.
 
 Bulk results expose a generated ID and physical index in returned metadata. If a later batch fails, `Error::BulkInterrupted` retains earlier item results. A point-in-time scan closes its own snapshot when it finishes or when the callback breaks. Dropping an in-flight future leaves expiry to the engine's keep-alive.

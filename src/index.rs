@@ -11,7 +11,7 @@ use crate::search::{
 use crate::semantic::{
     EmbeddingProvider, FieldKind, RerankProvider, SemanticField, SemanticQuery, SemanticSearch,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 #[derive(Clone)]
 pub enum Provider {
@@ -95,6 +95,7 @@ pub struct SigmieIndex {
     client: Client,
     name: String,
     properties: Properties,
+    metadata: Map<String, Value>,
     write_collection: Collection,
     semantic_fields: Option<Vec<SemanticField>>,
     embedding_providers: HashMap<String, Arc<dyn EmbeddingProvider>>,
@@ -118,6 +119,7 @@ impl SigmieIndex {
             client,
             name,
             properties,
+            metadata: Map::new(),
             write_collection,
             analysis,
             semantic_fields: None,
@@ -125,6 +127,12 @@ impl SigmieIndex {
             shards: 1,
             replicas: 2,
         })
+    }
+
+    /// Merge custom keys into the mapping metadata. The latest value wins for each key.
+    pub fn with_metadata(mut self, metadata: Map<String, Value>) -> Self {
+        self.metadata.extend(metadata);
+        self
     }
 
     pub fn name(&self) -> &str {
@@ -300,6 +308,8 @@ impl SigmieIndex {
             .analysis
             .try_index_body_for(&self.properties, self.shards, self.replicas, engine)
             .map_err(Error::Validation)?;
+        body["mappings"]["_meta"].as_object_mut().expect("index metadata is an object")
+            .extend(self.metadata.clone());
         if let Some(fields) = self
             .semantic_fields
             .as_deref()

@@ -317,6 +317,17 @@ impl Analysis {
             field.register_analysis(&mut analysis)?;
         }
         analysis.field_analyzers(props);
+        let default = &analysis.raw["analyzer"]["default"];
+        if default["type"].as_str().is_some_and(|kind| kind != "custom")
+            && (default.get("tokenizer").is_some()
+                || ["filter", "char_filter"].iter().any(|key| {
+                    default.get(*key).is_some_and(|stages| {
+                        stages.as_array().is_none_or(|stages| !stages.is_empty())
+                    })
+                }))
+        {
+            return Err("The default analyzer must be custom to configure its pipeline.".into());
+        }
         let mut mapping = props.to_raw_for(engine);
         if mapping.get("_embeddings").is_none() {
             mapping["_embeddings"] = json!({"type":"object","properties":{}});

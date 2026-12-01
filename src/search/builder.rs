@@ -523,6 +523,7 @@ impl<'a> Search<'a> {
         }
         if let Some(v) = &self.highlight {
             body["highlight"] = v.clone();
+            if let Some(fields)=body["highlight"].get_mut("fields") {super::query::normalize_highlight_fields(fields);}
         }
         if let Some(v) = &self.collapse {
             body["collapse"] = v.clone();
@@ -530,7 +531,9 @@ impl<'a> Search<'a> {
                 let mut inner =
                     json!({"name":"top","from":1,"size":self.collapse_top,"sort":body["sort"]});
                 if let Some(h) = &self.highlight {
-                    inner["highlight"] = h.clone();
+                    let mut highlight=h.clone();
+                    if let Some(fields)=highlight.get_mut("fields") {super::query::normalize_highlight_fields(fields);}
+                    inner["highlight"] = highlight;
                 }
                 if body["_source"] == false {
                     inner["_source"] = json!(false);
@@ -650,7 +653,8 @@ fn clauses(f: &Field, name: &str, input: &str) -> Vec<Value> {
             "name" => {
                 let part = f.name_prefix_subfield();
                 let mut result = vec![q("match")];
-                if let Some(a) = f.mapping["fields"][&part]["analyzer"].as_str() {
+                if let Some(prefix) = f.mapping["fields"].get(&part) {
+                    let a = prefix["analyzer"].as_str().unwrap_or("default");
                     for ty in ["match_phrase_prefix", "match_bool_prefix", "match"] {
                         result.push(text(ty, &format!("{name}.{part}"), input, Some(a)));
                     }

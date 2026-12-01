@@ -2869,6 +2869,20 @@ async fn configured_async_client_keeps_headers_and_follows_redirects() {
     server.join().unwrap();
     assert!(matches!(client.search("movies", &json!({})).await, Err(Error::Transport(_))));
     assert!(matches!(client.search("movies", &json!({})).await, Err(Error::NoLiveNodes)));
+
+    let replies = [(404,""),(404,""),(503,r#"{"error":{"reason":"offline"}}"#),(200,r#"{"hits":{"total":3}}"#)];
+    let (client,server) = fixture(Engine::Elasticsearch,&replies);
+    let strict = client.clone().with_http_errors(true);
+    assert!(!client.index_exists("missing").await.unwrap());
+    let missing = strict.index_exists("missing").await.unwrap_err();
+    assert!(matches!(missing,Error::Transport(_)));
+    assert_eq!(missing.status(),Some(404));
+    let unavailable = strict.search("movies",&json!({})).await.unwrap_err();
+    assert_eq!(unavailable.status(),Some(503));
+    assert!(matches!(unavailable,Error::Transport(_)));
+    assert_eq!(strict.search("movies",&json!({})).await.unwrap().total().unwrap().value,3);
+    assert_eq!(server.join().unwrap().len(),4);
+
 }
 
 #[tokio::test]
@@ -2919,7 +2933,7 @@ async fn batch_custom_formatters_receive_their_slices_and_keep_raw_hits() {
     let mut batch = MultiSearch::new();
     batch.custom("custom", [raw("first"), raw("second")], |slices| {
         Ok(Value::Array(slices.iter().map(|slice| slice["took"].clone()).collect()))
-    }).raw("products", "plain", json!({"query":{"match_all":{}}}))
+    }).raw("products", "plain", json!({"query":{"match_all":{}},"script_fields":[],"runtime_mappings":[{"type":"long"}]}))
         .custom("scalar", [raw("scalar")], |_| Ok(json!("matches")));
     let first = batch.format_response(Engine::Elasticsearch, &original).unwrap();
     let next = batch.format_response(Engine::Elasticsearch, &replaced).unwrap();
@@ -2944,6 +2958,8 @@ async fn batch_custom_formatters_receive_their_slices_and_keep_raw_hits() {
     assert_eq!(second_error.reason(), Some("broken request"));
     let requests = server.join().unwrap();
     assert_eq!(requests[0].ndjson()[1]["query"], json!({"match_all":{}}));
+    assert_eq!(requests[0].ndjson()[5]["script_fields"],json!({}));
+    assert_eq!(requests[0].ndjson()[5]["runtime_mappings"],json!({"0":{"type":"long"}}));
 }
 
 #[tokio::test]
@@ -3234,9 +3250,12 @@ async fn reused_collapsed_scans_keep_the_score_floor_in_both_modes() {
 #[tokio::test]
 async fn ingest_pipeline_sends_a_zero_description() {
     let (client,server) = fixture(Engine::Elasticsearch,&[(200,r#"{"acknowledged":true}"#)]);
-    client.put_ingest_pipeline("products",&json!({"description":"0","processors":[]})).await.unwrap();
+    let value = json!({"input":["Star Trek","ST"],"weight":8,"contexts":{"genre":["sci-fi"]}});
+    let processor = json!({"set":{"field":"suggest","value":value}});
+    client.put_ingest_pipeline("products",&json!({"description":"0","processors":[processor]})).await.unwrap();
     let requests = server.join().unwrap();
     assert_eq!(requests[0].json()["description"],"0");
+    assert_eq!(requests[0].json()["processors"][0]["set"]["value"],value);
 }
 
 #[tokio::test]
@@ -3319,4 +3338,178 @@ async fn slower_rebuild_remains_pending_if_a_newer_generation_has_taken_the_alia
     assert!(slow.finish(1).await.err().unwrap().to_string().contains("changed before cutover"));
     assert_eq!(client.rebuilding("movies").await.unwrap().unwrap().name(), slow.name());
     assert!(server.join().unwrap().iter().all(|request| request.line.starts_with("GET ")));
+}
+
+#[test]
+fn application_index_merges_each_mapping_metadata_update() {
+    // IndexBuilderTest::custom_meta_multiple_calls
+    let client = Client::new("http://127.0.0.1:1", Engine::Elasticsearch).unwrap();
+    let index = sigmie::SigmieIndex::new(client, "books", sigmie::search::Properties::default()).unwrap()
+        .with_metadata(json!({"department":"engineering"}).as_object().unwrap().clone())
+        .with_metadata(json!({"version":"2.0"}).as_object().unwrap().clone())
+        .with_metadata(json!({"custom_field":"custom_value"}).as_object().unwrap().clone());
+    let definition = index.definition().unwrap();
+    let metadata = &definition.mappings()["_meta"];
+    assert_eq!(metadata["department"], "engineering");
+    assert_eq!(metadata["version"], "2.0");
+    assert_eq!(metadata["custom_field"], "custom_value");
+    assert_eq!(metadata["created_by"], "sigmie");
+    assert!(metadata["lib_version"].is_string());
+    assert!(metadata["language"].is_string());
+}
+
+#[test]
+fn explicit_language_components_preserve_named_index_configuration() {
+    // IndexAddressedTest::test_language_selection_preserves_the_index_definition
+    // IndexAddressedTest::test_language_builder_accepts_an_alias_after_language_selection
+    // IndexAddressedTest::test_language_selection_uses_its_configured_tokenizer
+    // IndexAddressedTest::language_keeps_the_serverless_flag
+    use sigmie::search::analysis::Synonym;
+    use sigmie::search::{Field, Properties};
+
+    let client = Client::new("http://127.0.0.1:1", Engine::Elasticsearch).unwrap().with_serverless();
+    let mut index = sigmie::SigmieIndex::new(client, "articles",
+        Properties::new([Field::new("isbn", "keyword")])).unwrap()
+        .with_metadata(json!({"edition":2}).as_object().unwrap().clone());
+    index.shards = 4;
+    index.replicas = 3;
+    index.analysis.analyzer("default", "standard", &[], &[]);
+    index.analysis.pipeline("default").token_filter("fold", json!({"type":"lowercase"})).unwrap();
+    index.analysis.configure(&json!({"refresh_interval":"30s"})).unwrap();
+    index.analysis.search_synonyms(&[Synonym::Rule("book, volume")]);
+    let first = index.definition().unwrap();
+    index.analysis.pipeline("default")
+        .tokenizer("whole_title", json!({"type":"keyword"}))
+        .token_filter("english_stemmer", json!({"type":"stemmer","language":"english"})).unwrap();
+    let second = index.definition().unwrap();
+    assert_eq!(index.name(), "articles");
+    assert_eq!(index.properties().field_names(false), ["isbn"]);
+    assert_eq!(first.mappings(), second.mappings());
+    assert_eq!(second.mappings()["_meta"]["edition"], 2);
+    assert_eq!(second.settings()["refresh_interval"], "30s");
+    for definition in [&first, &second] {
+        assert!(!definition.settings().contains_key("number_of_shards"));
+        assert!(!definition.settings().contains_key("number_of_replicas"));
+    }
+    let raw = &second.settings()["analysis"];
+    assert_eq!(raw["analyzer"]["default"]["tokenizer"], "whole_title");
+    assert_eq!(raw["tokenizer"]["whole_title"], json!({"type":"keyword"}));
+    assert_eq!(raw["analyzer"]["default"]["filter"], json!(["fold","english_stemmer"]));
+    assert!(raw["analyzer"]["default_with_synonyms"].is_object());
+}
+
+#[test]
+fn application_index_rejects_a_pipeline_on_a_builtin_default_analyzer() {
+    // IndexAddressedTest::test_configuring_a_builtin_default_analyzer_pipeline_fails
+    use sigmie::search::{Properties, analysis::Component};
+    let client = Client::new("http://127.0.0.1:1", Engine::Elasticsearch).unwrap();
+    let mut index = sigmie::SigmieIndex::new(client, "books", Properties::default()).unwrap();
+    index.analysis.register(Component::Analyzer, "default", json!({"type":"standard"}));
+    assert!(index.definition().is_ok());
+    index.analysis.pipeline("default").tokenizer("whole", json!({"type":"keyword"}));
+    assert_eq!(index.definition().unwrap_err().to_string(),
+        "The default analyzer must be custom to configure its pipeline.");
+}
+
+#[tokio::test]
+async fn packed_update_retains_task_identity_and_hits_poll_limit() {
+    // IndexUpdateTest::index_update_task_pack_unpack_and_timeout_paths_after_elasticsearch_hit
+    let live = r#"{"source":{"aliases":{"movies":{}}}}"#;
+    let (client, server) = fixture(Engine::Elasticsearch, &[
+        (200, r#"{"completed":false}"#), (200, live), (200, r#"{"completed":false}"#),
+    ]);
+    let mut originally = packed_update();
+    originally["requested_replicas"] = json!(2);
+    let original = sigmie::engine::IndexUpdateTask::unpack(client.clone(), &originally).unwrap();
+    let packed = original.pack();
+    for field in ["source","dest","old_alias","new_alias","requested_replicas","task"] {
+        assert_eq!(packed[field], originally[field]);
+    }
+    let restored = sigmie::engine::IndexUpdateTask::unpack(client, &packed).unwrap();
+    assert!(!restored.is_completed().await.unwrap());
+    let error = restored.wait_and_finish(1).await.err().unwrap();
+    assert!(error.to_string().contains("still running after 1 polls"));
+    assert!(server.join().unwrap().iter().all(|request| request.line.starts_with("GET ")));
+}
+
+#[test]
+fn compiled_field_analyzers_keep_their_own_stages_and_paths() {
+    // IndexAddressedTest::a_field_analyzer_keeps_only_its_own_filters
+    // IndexAddressedTest::a_dotted_field_path_keeps_its_own_analyzer
+    // IndexAddressedTest::a_subfield_analyzer_keeps_its_parent_path
+    use sigmie::search::analysis::Analysis;
+    use sigmie::search::{Field, Properties, Search};
+
+    fn custom(field: &str, name: &str, filter: &str, kind: &str) -> Field {
+        let analysis = Analysis::from_raw(json!({
+            "analyzer":{name:{"tokenizer":"standard","filter":[filter]}},
+            "filter":{filter:{"type":kind}}
+        })).unwrap();
+        Field::new(field, "text").with_analyzer(name, analysis)
+    }
+    let properties = Properties::new([
+        Field::container("author", "object", Properties::new([
+            custom("bio", "author%2Ebio_field_analyzer", "bio_lower", "lowercase"),
+        ])),
+        custom("author_bio", "author_bio_field_analyzer", "bio_upper", "uppercase"),
+        Field::new("title", "text").with_subfield(
+            custom("exact", "title%2Eexact_field_analyzer", "title_exact_lower", "lowercase")),
+        Field::new("headline", "text").with_subfield(
+            custom("exact", "headline%2Eexact_field_analyzer", "headline_exact_upper", "uppercase")),
+    ]);
+    let mut analysis = Analysis::default();
+    analysis.analyzer("default", "standard", &[], &["index_lower", "index_stop"]);
+    let body = analysis.try_index_body(&properties, 1, 0).unwrap();
+    let analyzers = &body["settings"]["analysis"]["analyzer"];
+    assert_eq!(analyzers["default"]["filter"], json!(["index_lower","index_stop"]));
+    for (path, name, filter) in [
+        ("author.bio", "author%2Ebio_field_analyzer", "bio_lower"),
+        ("author_bio", "author_bio_field_analyzer", "bio_upper"),
+        ("title.exact", "title%2Eexact_field_analyzer", "title_exact_lower"),
+        ("headline.exact", "headline%2Eexact_field_analyzer", "headline_exact_upper"),
+    ] {
+        let field = properties.resolve(path).unwrap().0;
+        assert_eq!(field.to_raw()["analyzer"], name);
+        assert_eq!(analyzers[name]["filter"], json!([filter]));
+        let mut search = Search::new(&properties);
+        let request = search.scoped_query("x", 1.0, Some(vec![path.into()]))
+            .make_search().unwrap().to_string();
+        assert!(request.contains(&format!("\"{path}\"")), "{request}");
+        assert!(request.contains(&format!("\"{name}\"")), "{request}");
+    }
+}
+
+#[tokio::test]
+async fn semantic_facets_keep_the_main_requests_nested_hit_names() {
+    use sigmie::search::{Field,Properties,Search};
+    use sigmie::semantic::{SemanticField,SemanticInput,SemanticQuery,SemanticSearch,VectorField};
+    use std::collections::HashMap;
+    let props=Properties::new([Field::new("title","text"),Field::raw("reviews",json!({"type":"nested","properties":{"tag":{"type":"keyword"}}}))]);
+    let mut search=Search::new(&props);
+    search.query("shoe");
+    search.filters="reviews:{ tag:'a' }".into();
+    search.inner_hits.request(&props,&["reviews"],100).unwrap();
+    search.facets="reviews.tag".into();
+    search.selection="reviews.tag:'a'".into();
+    let fields=[SemanticField::new("title",[VectorField::accuracy(1,128).unwrap()])];
+    let inputs=[SemanticQuery::new(SemanticInput::Vector(vec![0.1;128]))];
+    let prepared=SemanticSearch::default().prepare_search(&search,&fields,&inputs,&HashMap::new(),&mut HashMap::new()).await.unwrap();
+    fn names(value:&Value,rows:&mut serde_json::Map<String,Value>) {
+        if let Some(name)=value.pointer("/inner_hits/name").and_then(Value::as_str) {
+            rows.insert(name.to_owned(),json!({"hits":{"total":{"value":0},"hits":[]}}));
+        }
+        if let Some(fields)=value.as_object(){for child in fields.values(){names(child,rows);}}
+        if let Some(items)=value.as_array(){for child in items{names(child,rows);}}
+    }
+    let mut members=serde_json::Map::new();
+    names(prepared.body(),&mut members);
+    assert!(!members.is_empty());
+    let response=json!({"responses":[{"status":200,"hits":{"total":{"value":1},"hits":[{"_id":"1","_source":{},"inner_hits":members}]}},{"status":200,"aggregations":{}}]}).to_string();
+    let (client,server)=fixture(Engine::Elasticsearch,&[(200,&response)]);
+    let result=prepared.execute(&client,"books").await.unwrap();
+    let requests=server.join().unwrap();
+    let lines=requests[0].ndjson();
+    assert_eq!(lines.len(),4);
+    assert_eq!(lines[1],*prepared.body());
+    assert!(result["hits"][0].get("inner_hits").is_none());
 }

@@ -32,6 +32,7 @@ pub struct Client {
     engine: Engine,
     authentication: Option<Authentication>,
     serverless: bool,
+    http_errors: bool,
     pub(super) collection_hooks: Vec<std::sync::Arc<dyn super::CollectionHook>>,
 }
 
@@ -159,8 +160,16 @@ impl Client {
             engine,
             authentication: None,
             serverless: false,
+            http_errors: false,
             collection_hooks: Vec::new(),
         })
+    }
+
+    /// Return HTTP 4xx and 5xx statuses as transport errors before decoding the engine response.
+    /// The default lets callers interpret statuses such as a missing index on HEAD.
+    pub fn with_http_errors(mut self, enabled: bool) -> Self {
+        self.http_errors = enabled;
+        self
     }
 
     pub fn with_basic_auth(
@@ -333,6 +342,9 @@ impl Client {
                 }
                 Error::Transport(error.without_url())
             })?;
+        if self.http_errors {
+            response.error_for_status_ref().map_err(|error| Error::Transport(error.without_url()))?;
+        }
         let status = response.status().as_u16();
         let gzip = response
             .headers()

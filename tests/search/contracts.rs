@@ -1129,14 +1129,190 @@ fn raw_template_markers_preserve_unicode_per_occurrence_defaults_and_literals() 
         "first":r#"@query_string({"term":{"title":"one"}})@endquery_string"#,
         "second":r#"@query_string({"term":{"title":"two"}})@endquery_string"#,
         "query":{"bool":{"filter":r#"@filters({"term":{"category":"café"}})@endfilters"#}},
-        "size":"@size(10)",
+        "literal_dollar":r#"@query_string({"match":{"title":{"query":"a$1b"}}})@endquery_string"#,
+        "size":"@size(20)@endsize",
+        "unterminated_size":"@size(10)",
+        "literal_marker":r#"@filters({"term":{"category":"@size(1)"}})@endfilters"#,
         "highlight":{"tag":"{{kept_as_text}}"}
     })).unwrap();
-    assert_eq!(source.matches("{{#query_string}}").count(), 2);
+    assert_eq!(source.matches("{{#query_string}}").count(), 3);
     for term in ["one", "two"] {
         assert!(source.contains(&format!(r#"{{{{#query_string}}}}{{"term":{{"title":"{term}"}}}}{{{{/query_string}}}}"#)));
     }
     assert!(source.contains(r#"{{^filters}}{"term":{"category":"café"}}{{/filters}}"#));
-    assert!(source.contains(r#""size":"@size(10)""#));
+    assert!(source.contains(r#"{{#query_string}}{"match":{"title":{"query":"a$1b"}}}{{/query_string}}"#));
+    assert!(source.contains(r#""unterminated_size":"@size(10)""#));
+    assert!(source.contains("{{#toJson}}size{{/toJson}}"));
+    assert!(source.contains(r#"{{^filters}}{"term":{"category":"@size(1)"}}{{/filters}}"#));
     assert!(source.contains(r#"\u007b\u007bkept_as_text}}"#));
+}
+
+#[test]
+fn utility_runtime_builders_keep_engine_settings_vector_and_query_options() {
+    use sigmie::search::{
+        aggregation::Aggregation,
+        analysis::{Analysis,Component,mapping_filter},
+        query::{boosted, function_score, match_all, text},
+    };
+    use sigmie::semantic::{FieldKind, Similarity, Strategy, VectorField};
+    let category = Field::new("category","category");
+    let range = Field::new("span","range");
+    let properties = Properties::new([category,range]);
+    assert_eq!(properties.resolve("category").unwrap().0.sort_name("category").as_deref(),Some("category.sortable"));
+    let facets = sigmie::search::parse_facets(&properties,"span","").unwrap();
+    assert_eq!(facets.aggregations,json!([]));
+    assert_eq!(facets.errors[0]["field"],"span");
+
+    let mut analysis=Analysis::default();
+    analysis.configure(&json!({"default_pipeline":"ingest-pipeline","refresh_interval":"1s"})).unwrap();
+    analysis.register(Component::Analyzer,"simple",json!({"type":"simple"}));
+    analysis.register(Component::TokenFilter,"phrase_shingles",json!({"type":"shingle","min_shingle_size":2,"max_shingle_size":3}));
+    analysis.register(Component::TokenFilter,"normalization",json!({"type":"german_normalization"}));
+    let mut pipeline=analysis.pipeline("custom");
+    pipeline.token_filter("trim",json!({"type":"trim"})).unwrap();
+    pipeline.char_filter("mapping",mapping_filter(&[("a","b")])).unwrap();
+    assert!(analysis.remove_stage(Component::Analyzer,"custom",Component::TokenFilter,"trim"));
+    assert!(analysis.remove_stage(Component::Analyzer,"custom",Component::CharFilter,"mapping"));
+    let body=analysis.index_body(&properties,1,0);
+    let settings=&body["settings"];
+    assert_eq!((settings["number_of_shards"].as_u64(), settings["number_of_replicas"].as_u64()),(Some(1),Some(0)));
+    assert_eq!(settings["default_pipeline"],"ingest-pipeline");
+    assert_eq!(settings["refresh_interval"],"1s");
+    assert_eq!(settings["analysis"]["analyzer"]["simple"],json!({"type":"simple"}));
+    assert_eq!(settings["analysis"]["analyzer"]["custom"]["filter"],json!([]));
+    assert_eq!(settings["analysis"]["analyzer"]["custom"]["char_filter"],json!([]));
+    assert_eq!(settings["analysis"]["filter"]["phrase_shingles"]["max_shingle_size"],3);
+    assert_eq!(settings["analysis"]["filter"]["normalization"]["type"],"german_normalization");
+
+    let mut vector=VectorField::accuracy(1,128).unwrap();
+    assert_eq!(vector.strategy(),Strategy::Concatenate);
+    assert_eq!(vector.effective_similarity(&FieldKind::Text),Similarity::Cosine);
+    vector.similarity=Some(Similarity::Euclidean);
+    vector.m=Some(12);
+    vector.ef_construction=Some(123);
+    let semantic=sigmie::semantic::SemanticField::new("title",[vector]);
+    let mapping=sigmie::semantic::embedding_mapping(&[semantic],Engine::Elasticsearch).unwrap();
+    let raw = mapping["properties"]["title"]["properties"].as_object().unwrap().values().next().unwrap();
+    assert!(raw.to_string().contains(r#""dims":128"#));
+    assert!(raw.to_string().contains(r#""m":12"#));
+    assert!(raw.to_string().contains(r#""ef_construction":123"#));
+
+    let metric=Aggregation::field("missing","title").to_raw();
+    assert_eq!(metric,json!({"missing":{"field":"title"}}));
+    assert_eq!(Aggregation::rate(Some("created_at"),Some("year")).to_raw(),json!({"rate":{"field":"created_at","unit":"year"}}));
+    assert_eq!(text("match_phrase_prefix","title","prefix",None),
+        json!({"match_phrase_prefix":{"title":{"query":"prefix","boost":1}}}));
+    let score=boosted(function_score(match_all(),"return 1;",json!({}),"replace"),2.).unwrap();
+    assert_eq!(score["function_score"]["boost"],2.0);
+}
+
+#[test]
+fn scalar_filter_and_sort_contracts_keep_diagnostic_values_and_paths() {
+    use sigmie::search::{parse_sort_bytes,parse_filter_clause,parse_inclusive_range,query::range_operator};
+    let props=Properties::new([Field::new("price","number"),Field::new("created_at","datetime")]);
+    let invalid=parse_sort_bytes(&props,&[0xff]);
+    assert_eq!(invalid.value,json!([]));
+    assert_eq!(invalid.errors,[json!({"message":"Sort expression contains invalid UTF-8."})]);
+    assert!(parse_sort_bytes(&props,b"_doc:desc").errors.is_empty());
+    assert_eq!(range_operator("!=").unwrap_err(),"Range operator `!=` could not be parsed.");
+    assert_eq!(range_operator(">=").unwrap(),"gte");
+    let range=parse_filter_clause(&props,"created_at>=-0001").unwrap();
+    assert_eq!(range.value["range"]["created_at"]["gte"],-1);
+    assert_eq!(parse_inclusive_range(&props,"price:1..now").unwrap_err(),"Invalid inclusive range 'price:1..now'.");
+    let unknown=parse_filter_clause(&props,"missing:true").unwrap();
+    assert!(unknown.value.is_null());
+    assert_eq!(unknown.errors[0]["field"],"missing");
+    let bad=parse_filter_clause(&props,"brand:[two words]").unwrap();
+    assert!(bad.value.get("match_none").is_some());
+    assert_eq!(bad.errors[0]["message"],"Invalid list item 'two words'.");
+    let scoped=Properties::new([Field::new("status","keyword")]).with_name("orders");
+    let condition=parse_filter_clause(&scoped,"status:true").unwrap();
+    assert_eq!(condition.value["term"]["orders.status"]["value"],true);
+}
+
+#[test]
+fn facet_map_paths_keep_zero_values_and_null_extrema() {
+    let props=Properties::new([Field::new("brand","keyword"),Field::new("price","price")]);
+    let mut search=Search::new(&props);
+    search.facets="brand price".into();
+    for bound in [Value::Null,json!(0.)] {
+        let response=json!({"took":1,"hits":{"total":{"value":8,"relation":"eq"},"hits":[]},"aggregations":{
+            "brand":{"doc_count":8,"brand":{"buckets":[{"key":"Apple","doc_count":5},{"key":"Dell","doc_count":3}]}},
+            "price":{"price_histogram":{"buckets":[]},"price_min":{"value":bound},"price_max":{"value":bound}}
+        }});
+        let out=search.format_response(&response,Some(&response),200).unwrap();
+        assert_eq!(sigmie::engine::response_value(&out,"facets.brand"),Some(&json!({"Apple":5,"Dell":3})));
+        assert_eq!(sigmie::engine::response_value(&out,"facets").unwrap()["brand"]["Apple"],5);
+        assert_eq!(out["facets"]["price"]["min"],bound);
+        assert_eq!(out["facets"]["price"]["max"],bound);
+    }
+    let raw=json!({"took":1,"hits":{"total":{"value":4},"hits":[]},"aggregations":{"brand":{"doc_count":4,"brand":{"buckets":[{"key":"0","doc_count":4}]}}}});
+    search.facets="brand".into();
+    let result=search.format_response(&raw,Some(&raw),200).unwrap();
+    assert_eq!(sigmie::engine::response_value(&result,"facets.brand").unwrap().to_string(),r#"{"0":4}"#);
+    assert_eq!(result["facets"]["brand"].to_string(),r#"{"0":4}"#);
+}
+
+#[test]
+fn ordered_highlights_and_sort_fields_keep_object_options() {
+    use sigmie::search::query::Request;
+    let mut request=Request::new();
+    for (fields,expected) in [
+        (json!({"title":[]}),json!({"title":{}})),
+        (json!([{"title":[]},{"summary":[]}]),json!([{"title":{}},{"summary":{}}])),
+        (json!([{"summary":{}},{"title":{"number_of_fragments":0}}]),json!([{"summary":{}},{"title":{"number_of_fragments":0}}])),
+        (json!([{"matched_fields":["title"]}]),json!({"0":{"matched_fields":["title"]}})),
+        (json!([{"options":[]},{"pre_tags":[]}]),json!([{"options":{}},{"pre_tags":{}}])),
+        (json!([{"type":"plain","fragment_size":30}]),json!({"0":{"type":"plain","fragment_size":30}})),
+        (json!([{"highlight_query":{"match_all":{}}}]),json!({"0":{"highlight_query":{"match_all":{}}}})),
+    ] {
+        request.highlight(json!({"fields":fields}));
+        assert_eq!(request.to_raw()["highlight"]["fields"],expected);
+    }
+    for clauses in [
+        vec![json!({"0":"desc"}),json!("brand"),json!({"1":{"order":"asc"}})],
+        vec![json!({"1":{"order":"desc"}})],vec![json!({"1":{}})],
+        vec![json!({"price":"desc"}),json!("_score")],
+    ] {
+        request.sort(clauses.clone());
+        assert_eq!(request.to_raw()["sort"],json!(clauses));
+    }
+}
+
+#[test]
+fn restored_name_queries_use_only_mapped_prefix_fields_and_their_analyzers() {
+    for (prefix,search_analyzer,expected_len) in [(false,None,1),(false,Some("whitespace"),1),(true,None,4)] {
+        let mut mapping=json!({"type":"text","analyzer":"standard","meta":{"type":"name"}});
+        if prefix {mapping["fields"]=json!({"author_text":{"type":"text"}});}
+        if let Some(analyzer)=search_analyzer {mapping["search_analyzer"]=json!(analyzer);}
+        let field=Field::raw("author",mapping);
+        assert_eq!(field.names("author").len(),if prefix {2} else {1});
+        let props=Properties::new([field]);
+        let mut search=Search::new(&props);search.query("Ada");
+        let body=search.build(false).unwrap().value;
+        fn find_clauses(v:&Value,out:&mut Vec<Value>) {
+            if v.get("match").is_some() || v.get("match_phrase_prefix").is_some() || v.get("match_bool_prefix").is_some() {out.push(v.clone());return;}
+            if let Some(map)=v.as_object(){for value in map.values(){find_clauses(value,out);}}
+            if let Some(list)=v.as_array(){for value in list {find_clauses(value,out);}}
+        }
+        let mut clauses=vec![];find_clauses(&body["query"],&mut clauses);
+        assert_eq!(clauses.len(),expected_len,"{body}");
+        assert_eq!(clauses[0]["match"]["author"]["analyzer"],search_analyzer.unwrap_or("standard"));
+        if prefix {assert_eq!(clauses[1]["match_phrase_prefix"]["author.author_text"]["analyzer"],"default");}
+    }
+}
+
+#[test]
+fn nested_facet_alternatives_use_their_common_parent_or_root() {
+    use sigmie::search::parse_facets_with_filter;
+    let props=Properties::new([Field::raw("orders",json!({"type":"nested","properties":{"state":{"type":"keyword"},"items":{"type":"nested","properties":{"sku":{"type":"keyword"}}}}})),Field::raw("items",json!({"type":"nested","properties":{"sku":{"type":"keyword"}}}))]);
+    let first=parse_facets_with_filter(&props,"orders.items.sku","orders:{state:open OR state:closed}").unwrap();
+    let outer=&first.aggregations["orders.items.sku"];
+    assert_eq!(outer["nested"]["path"],"orders");
+    assert!(outer["aggs"]["_nested"]["filter"].to_string().contains("\"should\""));
+    assert_eq!(outer["aggs"]["_nested"]["aggs"]["_nested"]["nested"]["path"],"orders.items");
+    let invalid=parse_facets_with_filter(&props,"items.sku","items.sku:book OR broken").unwrap();
+    let root=&invalid.aggregations["items.sku"];
+    assert!(root.get("filter").is_some(),"{root}");
+    assert_eq!(root["aggs"]["_nested"]["nested"]["path"],"items");
 }

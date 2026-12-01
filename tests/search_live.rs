@@ -222,59 +222,65 @@ async fn indexed_keyword_filters_facets_and_inner_hits() {
         .create_index(&index, &definition["settings"], &definition["mappings"])
         .await
         .unwrap();
-    let docs = client.collection(&index);
-    docs.merge(&[
-        Document::new(json!({"title":"Desk lamp","sku":"id-65537","brand":"one","stock":12,"variants":[{"color":"blue"},{"color":"red"}]})).with_id("last"),
-        Document::new(json!({"title":"Desk lamp","sku":"other","brand":"two","stock":7,"variants":[{"color":"red"}]})).with_id("other"),
-        Document::new(json!({"title":"Desk lamp","sku":"sold","brand":"three","stock":0,"variants":[{"color":"red"}]})).with_id("sold"),
-    ]).await.unwrap();
-    docs.refresh().await.unwrap();
-    let mut search = Search::new(&props);
-    search.fields = Some(vec!["title".into()]);
-    search.query("lamp");
-    search
-        .inner_hits
-        .request(&props, &["variants.color"], 2)
-        .unwrap();
-    search.filters = "variants:{ color:red }".into();
-    search
-        .filter_clauses
-        .push(query::range("stock", [(">", json!(0))]));
-    search.facets = "brand".into();
-    search.selection = "brand:one".into();
-    search.sort = "stock:desc".into();
-    let result = search.execute(&client, &index).await.unwrap();
-    assert_eq!(result["hits"].as_array().unwrap().len(), 1);
-    assert_eq!(result["hits"][0]["_id"], "last");
-    assert_eq!(result["facets"]["brand"], json!({"one":1,"two":1}));
-    assert_eq!(
-        result["hits"][0]["_matches"]["variants"]["items"],
-        json!([{"color":"red","_offset":1}])
-    );
-    let mut batch = sigmie::search::MultiSearch::new();
-    batch
-        .add(&index, "selected", search.clone())
-        .raw(
-            &index,
-            "remaining",
-            json!({"query":query::ids(vec![json!("other")])}),
-        )
-        .raw(&index, "all", json!({}));
-    let batch = batch.execute(&client).await.unwrap();
-    let groups = batch.grouped_hits();
-    assert_eq!(groups["selected"][0]["_id"], "last");
-    assert_eq!(groups["remaining"][0]["_id"], "other");
-    assert_eq!(groups["all"].as_array().unwrap().len(), 3);
-    assert_eq!(batch.hits()[1]["_id"], "other");
-    let values = (1..=65537)
-        .map(|id| format!("'id-{id}'"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let mut large = Search::new(&props);
-    large.filters = format!("sku:[{values}]");
-    let result = large.execute(&client, &index).await.unwrap();
-    assert_eq!(result["total"], 1);
-    assert_eq!(result["hits"][0]["_id"], "last");
+    let cleanup = client.clone();
+    let fixture_name = index.clone();
+    let checks = tokio::spawn(async move {
+        let docs = client.collection(&index);
+        docs.merge(&[
+            Document::new(json!({"title":"Desk lamp","sku":"id-65537","brand":"one","stock":12,"variants":[{"color":"blue"},{"color":"red"}]})).with_id("last"),
+            Document::new(json!({"title":"Desk lamp","sku":"other","brand":"two","stock":7,"variants":[{"color":"red"}]})).with_id("other"),
+            Document::new(json!({"title":"Desk lamp","sku":"sold","brand":"three","stock":0,"variants":[{"color":"red"}]})).with_id("sold"),
+        ]).await.unwrap();
+        docs.refresh().await.unwrap();
+        let mut search = Search::new(&props);
+        search.fields = Some(vec!["title".into()]);
+        search.query("lamp");
+        search
+            .inner_hits
+            .request(&props, &["variants.color"], 2)
+            .unwrap();
+        search.filters = "variants:{ color:red }".into();
+        search
+            .filter_clauses
+            .push(query::range("stock", [(">", json!(0))]));
+        search.facets = "brand".into();
+        search.selection = "brand:one".into();
+        search.sort = "stock:desc".into();
+        let result = search.execute(&client, &index).await.unwrap();
+        assert_eq!(result["hits"].as_array().unwrap().len(), 1);
+        assert_eq!(result["hits"][0]["_id"], "last");
+        assert_eq!(result["facets"]["brand"], json!({"one":1,"two":1}));
+        assert_eq!(
+            result["hits"][0]["_matches"]["variants"]["items"],
+            json!([{"color":"red","_offset":1}])
+        );
+        let mut batch = sigmie::search::MultiSearch::new();
+        batch
+            .add(&index, "selected", search.clone())
+            .raw(
+                &index,
+                "remaining",
+                json!({"query":query::ids(vec![json!("other")])}),
+            )
+            .raw(&index, "all", json!({}));
+        let batch = batch.execute(&client).await.unwrap();
+        let groups = batch.grouped_hits();
+        assert_eq!(groups["selected"][0]["_id"], "last");
+        assert_eq!(groups["remaining"][0]["_id"], "other");
+        assert_eq!(groups["all"].as_array().unwrap().len(), 3);
+        assert_eq!(batch.hits()[1]["_id"], "other");
+        let values = (1..=65537)
+            .map(|id| format!("'id-{id}'"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut large = Search::new(&props);
+        large.filters = format!("sku:[{values}]");
+        let result = large.execute(&client, &index).await.unwrap();
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["hits"][0]["_id"], "last");
+    }).await;
+    cleanup.delete_index(&fixture_name).await.unwrap();
+    checks.unwrap();
 }
 
 #[tokio::test]

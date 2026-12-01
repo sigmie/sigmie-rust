@@ -661,3 +661,240 @@ async fn voyage_vector_pool_requests_query_mode_for_single_and_batch_fetches() {
     assert_eq!(transport.requests().iter().map(|(_,body)|body["input_type"].clone()).collect::<Vec<_>>(),
         [json!("query"),json!("query"),json!("document")]);
 }
+
+#[tokio::test]
+async fn vector_pool_rejects_a_provider_result_without_the_requested_index() {
+    let transport = MockTransport::new(|_,_| json!({"data":[{"index":1,"embedding":[1]}]}));
+    let provider = HttpEmbeddings::with_transport(EmbeddingService::Voyage, "voyage-3", transport);
+    let mut pool = VectorPool::default();
+    let input = EmbedInput::new("book",Some(1));
+    let error = pool.fetch_many(&provider,std::slice::from_ref(&input)).await.unwrap_err();
+    assert!(error.to_string().contains("invalid or duplicate input index"));
+    assert_eq!(pool.get(&input),None);
+}
+
+fn adapter_vectors(path: &str, body: &Value) -> Value {
+    let inputs = body.get("texts").or_else(|| body.get("input")).or_else(|| body.get("data")).unwrap();
+    let inputs = inputs.as_array().cloned().unwrap_or_else(|| vec![inputs.clone()]);
+    let dimensions = body["dimensions"].as_u64().or_else(|| body["output_dimension"].as_u64())
+        .unwrap_or(if path == "post" { 512 } else { 384 }) as usize;
+    let vectors = inputs.iter().map(|input| {
+        let input = input.as_str().or_else(|| input["text"].as_str())
+            .or_else(|| input["uri"].as_str()).unwrap().to_lowercase();
+        let slot = usize::from(input.contains("basketball") || input.contains("pirate") || input.contains("react"));
+        let mut vector = vec![0.001; dimensions];
+        vector[slot] = 1.0;
+        vector
+    }).collect::<Vec<_>>();
+    if body.get("texts").is_some() {
+        json!({"embeddings":{"float":vectors}})
+    } else {
+        json!({"data":vectors.into_iter().enumerate()
+            .map(|(index, embedding)| json!({"index":index,"embedding":embedding})).collect::<Vec<_>>()})
+    }
+}
+
+fn adapter_engines() -> impl Iterator<Item = sigmie::engine::Client> {
+    use sigmie::engine::{Client, Engine};
+    [
+        ("SIGMIE_TEST_ELASTICSEARCH", Engine::Elasticsearch),
+        ("SIGMIE_TEST_OPENSEARCH", Engine::OpenSearch),
+    ].into_iter().map(|(variable, engine)| Client::new(&std::env::var(variable).expect(variable), engine).unwrap())
+}
+
+fn adapter_index_name(provider: &str) -> String {
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    format!("sigmie-adapter-{}-{time}-{provider}", std::process::id())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn configured_embedding_adapters_index_and_search_documents() {
+    // AiApisTest::real_embedding_apis_index_and_search_documents_through_elasticsearch
+    use sigmie::{Provider, Sigmie, engine::{Document, Refresh}, search::{Field, Properties}};
+    for client in adapter_engines() {
+        for (name, service, model) in [
+            ("openai", EmbeddingService::OpenAi, "text-embedding-3-small"),
+            ("cohere", EmbeddingService::Cohere(CohereInput::SearchDocument), "embed-english-v3.0"),
+            ("infinity", EmbeddingService::Infinity, "BAAI/bge-small-en-v1.5"),
+            ("voyage", EmbeddingService::Voyage, "voyage-2"),
+        ] {
+            let wire = MockTransport::new(adapter_vectors);
+            let adapter = Arc::new(HttpEmbeddings::with_transport(service, model, wire.clone()));
+            assert!(!adapter.model().is_empty());
+            assert!(adapter.max_batch_size() > 0);
+            for mode in [EmbeddingMode::Document, EmbeddingMode::Query] {
+                for width in [3, 256] {
+                    assert_eq!(adapter.embed(&EmbedInput::new("accounting audit", Some(width)), mode).await.unwrap().len(), width);
+                }
+            }
+            assert!(adapter.embed_batch(&[], EmbeddingMode::Document).await.unwrap().is_empty());
+            for width in [256, 128] {
+                assert_eq!(adapter.embed_batch(&[EmbedInput::new("accounting audit", Some(width))], EmbeddingMode::Document)
+                    .await.unwrap()[0].len(), width);
+            }
+            let api_name = format!("real-{name}");
+            let mut app = Sigmie::new(client.clone());
+            app.register_api(&api_name, Provider::Embeddings(adapter));
+            let alias = adapter_index_name(name);
+            let mut vector = VectorField::accuracy(1, 384).unwrap();
+            vector.api = Some(api_name);
+            let vector_name = vector.name(&FieldKind::Text);
+            let mut index = app.index(&alias, Properties::new([Field::new("title", "text")])).unwrap()
+                .with_semantic_fields([SemanticField::new("title", [vector])]);
+            index.replicas = 0;
+            let created = index.create().await.unwrap();
+            let check = tokio::spawn(async move {
+                let docs = index.collect().with_refresh(Refresh::Immediate);
+                let good = format!("{name}-accounting");
+                docs.merge(&[
+                    Document::new(json!({"title":"Accounting ledger reconciliation"})).with_id(&good),
+                    Document::new(json!({"title":"Basketball training schedule"})).with_id(format!("{name}-basketball")),
+                ]).await.unwrap();
+                let stored = index.client().get_document(index.name(), &good).await.unwrap().unwrap();
+                assert_eq!(stored.source["_embeddings"]["title"][vector_name].as_array().unwrap().len(), 384);
+                let query = SemanticQuery::new(SemanticInput::Text("accounting audit".into()));
+                let response = index.find_semantic(&[query], |search, _| { search.no_keyword_search = true; }).await.unwrap();
+                assert_eq!(response["hits"][0]["_id"], good);
+                assert_eq!(response["hits"][0]["_source"]["title"], "Accounting ledger reconciliation");
+                let requests = wire.requests();
+                assert!(requests.iter().any(|(_, body)| body.to_string().contains("Accounting ledger reconciliation")));
+                if service == EmbeddingService::Voyage {
+                    assert_eq!(requests.last().unwrap().1["input_type"], "query");
+                }
+            }).await;
+            created.delete().await.unwrap();
+            check.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn configured_clip_adapters_index_images_and_match_text() {
+    // ImageSearchTest::real_clip_apis_index_and_search_images_through_elasticsearch
+    use sigmie::{Provider, Sigmie, engine::{Document, Refresh}, search::{Field, Properties}};
+    let red = "https://example.com/red-car.jpeg";
+    let pirate = "https://example.com/pirate-ship.jpeg";
+    for client in adapter_engines() {
+        for (name, service, model) in [
+            ("infinity", EmbeddingService::InfinityClip, "wkcn/TinyCLIP-ViT-8M-16-Text-3M-YFCC15M"),
+            ("jina", EmbeddingService::JinaClip, "ViT-B/32"),
+        ] {
+            let wire = MockTransport::new(adapter_vectors);
+            let adapter = Arc::new(HttpEmbeddings::with_transport(service, model, wire.clone()));
+            assert!(!adapter.model().is_empty());
+            assert!(adapter.max_batch_size() > 0);
+            for source in ["red car", red, &format!("data:image/gif;base64,{GIF}")] {
+                assert_eq!(adapter.embed(&EmbedInput::new(source, Some(512)), EmbeddingMode::Document).await.unwrap().len(), 512);
+            }
+            assert!(adapter.embed_batch(&[], EmbeddingMode::Document).await.unwrap().is_empty());
+            let mut app = Sigmie::new(client.clone());
+            let api_name = format!("real-{name}");
+            app.register_api(&api_name, Provider::Embeddings(adapter));
+            let alias = adapter_index_name(name);
+            let mut vector = VectorField::accuracy(1, 512).unwrap();
+            vector.api = Some(api_name);
+            let vector_name = vector.name(&FieldKind::Image);
+            let mut field = SemanticField::new("image", [vector]);
+            field.kind = FieldKind::Image;
+            let mut index = app.index(&alias, Properties::new([Field::new("image", "image")])).unwrap()
+                .with_semantic_fields([field]);
+            index.replicas = 0;
+            let created = index.create().await.unwrap();
+            let check = tokio::spawn(async move {
+                let docs = index.collect().with_refresh(Refresh::Immediate);
+                let good = format!("{name}-red-car");
+                docs.merge(&[
+                    Document::new(json!({"image":red})).with_id(&good),
+                    Document::new(json!({"image":pirate})).with_id(format!("{name}-pirate-ship")),
+                ]).await.unwrap();
+                let stored = index.client().get_document(index.name(), &good).await.unwrap().unwrap();
+                assert_eq!(stored.source["_embeddings"]["image"][vector_name].as_array().unwrap().len(), 512);
+                let mut query = SemanticQuery::new(SemanticInput::Text("red car".into()));
+                query.fields = Some(vec!["image".into()]);
+                let hits = index.find_semantic(&[query], |search, _| {
+                    search.no_keyword_search = true;
+                    search.size = 1;
+                }).await.unwrap();
+                assert_eq!(hits["hits"].as_array().unwrap().len(), 1);
+                assert_eq!(hits["hits"][0]["_id"], good);
+                assert_eq!(hits["hits"][0]["_source"]["image"], red);
+                let requests = wire.requests();
+                assert!(requests.iter().any(|(_, body)| body.to_string().contains(pirate)));
+                assert!(requests.last().unwrap().1.to_string().contains("red car"));
+            }).await;
+            created.delete().await.unwrap();
+            check.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn configured_rerank_adapters_reorder_semantic_engine_hits() {
+    // RerankerTest::real_rerank_apis_reorder_elasticsearch_hits
+    use sigmie::{SigmieIndex, engine::{Document, Refresh}, search::{Field, Properties}};
+    for client in adapter_engines() {
+        for (name, service) in [
+            ("cohere", RerankService::Cohere),
+            ("infinity", RerankService::Infinity),
+            ("voyage", RerankService::Voyage),
+        ] {
+            let wire = MockTransport::new(|path, body| {
+                let mut results = body["documents"].as_array().unwrap().iter().enumerate()
+                    .map(|(index, doc)| {
+                        let doc = doc.as_str().unwrap();
+                        let score = if doc.contains("Django") { 96 } else if doc.contains("Laravel") { 82 } else { 11 };
+                        (score, index)
+                    }).collect::<Vec<_>>();
+                results.sort_unstable_by(|a, b| b.cmp(a));
+                let limit = body["top_k"].as_u64().or_else(|| body["top_n"].as_u64()).unwrap_or(u64::MAX);
+                let key = if path == "/v1/rerank" { "data" } else { "results" };
+                json!({key:results.into_iter().take(limit as usize).map(|(score, index)| {
+                    json!({"index":index,"relevance_score":f64::from(score)/100.0})
+                }).collect::<Vec<_>>()})
+            });
+            let adapter = HttpReranker::with_transport(service, "fixture", wire.clone());
+            let direct = adapter.rerank(&["title: Laravel".into(), "title: Django".into()], "best framework", None).await.unwrap();
+            assert_eq!(direct[0], Ranking { index: 1, score: 0.96 });
+            let alias = adapter_index_name(name);
+            let vector = VectorField::accuracy(1, 384).unwrap();
+            let embeddings = HttpEmbeddings::with_transport(EmbeddingService::OpenAi, "text-embedding-3-small",
+                MockTransport::new(adapter_vectors));
+            let mut index = SigmieIndex::new(client.clone(), &alias, Properties::new([
+                Field::new("title", "text"), Field::new("description", "text"),
+            ])).unwrap()
+                .with_semantic_fields([
+                    SemanticField::new("title", [vector.clone()]), SemanticField::new("description", [vector]),
+                ]).with_embedding_provider("default", Arc::new(embeddings));
+            index.replicas = 0;
+            let created = index.create().await.unwrap();
+            let check = tokio::spawn(async move {
+                index.collect().with_refresh(Refresh::Immediate).merge(&[
+                    Document::new(json!({"title":"Laravel","description":"PHP web framework"})).with_id(format!("{name}-laravel")),
+                    Document::new(json!({"title":"Django","description":"Python web framework"})).with_id(format!("{name}-django")),
+                    Document::new(json!({"title":"React","description":"JavaScript interface library"})).with_id(format!("{name}-react")),
+                ]).await.unwrap();
+                let fields = vec!["title".into(),"description".into()];
+                let mut query = SemanticQuery::new(SemanticInput::Text("framework".into()));
+                query.fields = Some(fields.clone());
+                let response = index.find_semantic(&[query], |search, _| {
+                    search.size = 3;
+                    search.sort = "_id:desc".into();
+                }).await.unwrap();
+                assert!(response["total"].as_u64().unwrap() >= 2);
+                assert_ne!(response["hits"][0]["_id"], format!("{name}-django"));
+                let ranked = Rerank { query: Some("best framework".into()), fields, top_k: 2 }
+                    .run_formatted(&response, &adapter).await.unwrap();
+                assert_eq!(ranked.len(), 2);
+                assert_eq!(ranked[0]["_id"], format!("{name}-django"));
+                assert_eq!(ranked[0]["_source"]["title"], "Django");
+                assert_eq!(ranked[0]["_rerank_score"], 0.96);
+                assert_eq!(ranked[1]["_id"], format!("{name}-laravel"));
+            }).await;
+            created.delete().await.unwrap();
+            check.unwrap();
+        }
+    }
+}

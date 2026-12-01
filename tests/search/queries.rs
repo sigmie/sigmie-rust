@@ -363,3 +363,27 @@ fn utility_query_payloads_keep_aggregation_labels_and_suggestion_options() {
     let clause = request["query"].to_string();
     assert!(clause.contains(r#""match_bool_prefix":{"title":{"analyzer":"title_field_analyzer","boost":1,"fuzziness":"AUTO:3,6","fuzzy_transpositions":true,"prefix_length":0,"query":"sigmie"}}"#), "{clause}");
 }
+
+#[test]
+fn raw_query_sections_preserve_named_fields_and_filtered_vector_lists() {
+    let clause=json!({"field":"embedding","query_vector":[0.5,0.5],"k":1,"num_candidates":10});
+    let filtered:Vec<_> = [None,None,Some(&clause)].into_iter().flatten().collect();
+    let mut request=Request::new();
+    assert_eq!(request.set("knn",json!(filtered)).to_raw()["knn"],json!([clause]));
+    assert_eq!(request.set("knn",clause.clone()).to_raw()["knn"],clause);
+    for (name,field) in [("script_fields",json!({"script":{"source":"return 1"}})),("runtime_mappings",json!({"type":"long"}))] {
+        assert_eq!(request.set(name,json!([])).to_raw()[name],json!({}));
+        assert_eq!(request.set(name,json!([field])).multi_search_request("orders").body[name],json!({"0":field}));
+    }
+    assert_eq!(request.sort([json!({"price":[]})]).multi_search_request("products").body["sort"],json!([{"price":{}}]));
+    let props=Properties::new([Field::new("pin","geo_point")]);
+    let sorted=sigmie::search::parse_sort(&props,"pin[1e-6,-2e-5]:m:asc").strict().unwrap();
+    assert_eq!(sorted[0]["_geo_distance"]["pin"],json!({"lat":1e-6,"lon":-2e-5}));
+    let filtered=sigmie::search::parse_filter(&props,"pin:1e2m[1e-6,-2e-5]").unwrap().strict().unwrap();
+    let distance=&filtered["bool"]["must"][0]["geo_distance"];
+    assert_eq!(distance["distance"],"1e2m");
+    for (name,expected) in [("lat",1e-6),("lon",-2e-5)] {
+        let v=&distance["pin"][name];
+        assert_eq!(v.as_f64().or_else(||v.as_str()?.parse().ok()),Some(expected));
+    }
+}

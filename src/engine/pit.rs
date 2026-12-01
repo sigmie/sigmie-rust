@@ -435,7 +435,7 @@ fn plan_sort(engine: Engine, sort: &mut Vec<Value>) {
             if !sort
                 .last()
                 .is_some_and(|clause| clause.as_str() == Some("_shard_doc")
-                    || clause.as_object().and_then(|object| object.keys().last())
+                    || clause.as_object().and_then(|object| object.keys().next_back())
                         .is_some_and(|field| field == "_shard_doc"))
             {
                 sort.push(json!({ "_shard_doc": "asc" }));

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default)]
 pub struct InnerHits {
-    paths: BTreeMap<String, (Vec<String>, usize)>,
+    paths: Vec<(String, Vec<String>, usize)>,
 }
 impl InnerHits {
     /// Return the total and the visible items for the nearest requested nested path.
@@ -20,6 +20,12 @@ impl InnerHits {
             let Some((parent, _)) = path.rsplit_once('.') else { return (0, &[]); };
             path = parent;
         }
+    }
+
+    /// Return the matched paths in the order they were requested.
+    pub fn matching_paths<'a>(&'a self, hit: &'a Value) -> impl Iterator<Item = &'a str> {
+        self.paths.iter().map(|(path, _, _)| path.as_str())
+            .filter(|path| hit["_matches"].get(path).is_some())
     }
 
     pub fn request(
@@ -42,7 +48,12 @@ impl InnerHits {
                 ancestor
                     .ok_or_else(|| format!("Field '{name}' is not a nested field or inside one."))?
             };
-            let (fields, limit) = paths.entry(path.into()).or_default();
+            let position = paths.iter().position(|(existing, _, _)| existing == path)
+                .unwrap_or_else(|| {
+                    paths.push((path.to_owned(), Vec::new(), size));
+                    paths.len() - 1
+                });
+            let (_, fields, limit) = &mut paths[position];
             *limit = size;
             if name == path {
                 *fields = vec![path.into()];
@@ -67,16 +78,16 @@ impl InnerHits {
             let Some(path) = n["path"].as_str() else {
                 return;
             };
-            let requested = self.paths.get(path);
+            let requested = self.paths.iter().find(|(requested, _, _)| requested == path);
             let contains_child = self
                 .paths
-                .keys()
-                .any(|p| p.starts_with(&format!("{path}.")));
+                .iter()
+                .any(|(requested, _, _)| requested.strip_prefix(path).is_some_and(|tail| tail.starts_with('.')));
             if requested.is_none() && !contains_child {
                 return;
             }
             let size = requested
-                .map_or(0, |r| r.1)
+                .map_or(0, |(_, _, size)| *size)
                 .max(if contains_child { 100 } else { 0 });
             let real = requested.is_some();
             let name = format!(
@@ -85,7 +96,7 @@ impl InnerHits {
                 if real { "" } else { "#parent" }
             );
             names.insert(name.clone(), (path.into(), real));
-            n["inner_hits"] = json!({"name":name,"size":size,"_source":requested.map_or(json!(false),|(fields,_)|json!({"includes":fields,"excludes":except}))});
+            n["inner_hits"] = json!({"name":name,"size":size,"_source":requested.map_or(json!(false),|(_,fields,_)|json!({"includes":fields,"excludes":except}))});
         } else if let Some(b) = obj.get_mut("bool") {
             for op in ["must", "should", "must_not", "filter"] {
                 if let Some(items) = b.get_mut(op).and_then(Value::as_array_mut) {
@@ -105,7 +116,7 @@ impl InnerHits {
         let mut found = BTreeMap::new();
         collect(&hit["inner_hits"], &[], names, &mut found);
         let mut results = json!({});
-        for (path, (_, size)) in &self.paths {
+        for (path, _, size) in &self.paths {
             let matches = found.remove(path).unwrap_or_default();
             let mut items: Vec<_> = matches.items.into_iter().collect();
             items.sort_by(|(ai, (a, _)), (bi, (b, _))| b.total_cmp(a).then(ai.cmp(bi)));

@@ -1,6 +1,13 @@
 use super::{Parsed, Properties};
 use serde_json::{Value, json};
 
+pub fn parse_sort_bytes(props:&Properties,input:&[u8])->Parsed {
+    match std::str::from_utf8(input) {
+        Ok(input)=>parse_sort(props,input),
+        Err(_)=>Parsed{value:json!([]),errors:vec![json!({"message":"Sort expression contains invalid UTF-8."})]},
+    }
+}
+
 pub fn parse_sort(props: &Properties, input: &str) -> Parsed {
     let mut bracket = false;
     let input: String = input

@@ -1277,6 +1277,8 @@ fn shared_analytics_windows_recompile_hits_widgets_and_comparisons() {
     w.format=WindowFormat::UnixSeconds;
     assert!(report.request().unwrap()["aggs"]["delta"]["aggs"]["current"]["filter"]["range"]["date"].get("format").is_none());
     assert_eq!(current(&snapshot)["lt"],"2024-02-01T00:00:00+00:00");
+    report.window = None;
+    assert_eq!(report.request().unwrap()["aggs"]["events"]["filter"], snapshot["post_filter"]);
 }
 
 #[test]

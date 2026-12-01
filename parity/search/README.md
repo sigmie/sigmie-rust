@@ -33,7 +33,7 @@ SIGMIE_TEST_OPENSEARCH=http://127.0.0.1:9201 \
   cargo test --offline --test search_live -- --ignored
 ```
 
-Use one engine variable per run. The indexed keyword test creates a uniquely named fixture index and leaves its lifecycle to the disposable instance. The stored hybrid test creates a unique index and script, then deletes both.
+Use one engine variable per run. The indexed keyword test creates and deletes a uniquely named fixture index. The stored hybrid test creates a unique index and script, then deletes both.
 
 ## Regenerate the captures
 
@@ -49,8 +49,8 @@ php parity/search/coverage.php > parity/search/cases.tsv
 php parity/search/coverage.php --open > parity/search/open-cases.txt
 ```
 
-## Remaining parity work
+## Coverage and API differences
 
-[open-cases.txt](open-cases.txt) lists upstream IDs without a direct entry in this search ledger. The [outstanding assertions](search-gaps.md) identify partially exercised scenarios. The repository-wide report also checks other modules that share these behaviors.
+[open-cases.txt](open-cases.txt) lists search cases without a direct Rust test mapping. Run `php parity/status.php --open` at the repository root for each case’s classification. The [response](response-status.tsv) and [ranking and batch](ranking-and-batch-status.tsv) ledgers explain differences in formatter, provider and connection APIs.
 
 Authored mappings preserve declaration order. Restoring from a `serde_json::Value` uses that value's object iteration order. Generated index metadata identifies the Rust crate version.

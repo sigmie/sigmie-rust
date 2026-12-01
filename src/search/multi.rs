@@ -69,7 +69,8 @@ impl<'a> MultiSearch<'a> {
         self.raw(index, name, query.to_raw())
     }
 
-    pub fn raw(&mut self, index: &str, name: &str, query: Value) -> &mut Self {
+    pub fn raw(&mut self, index: &str, name: &str, mut query: Value) -> &mut Self {
+        super::query::normalize_named_sections(&mut query);
         self.entries
             .push((name.into(), index.into(), Entry::Raw(query)));
         self

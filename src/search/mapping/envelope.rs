@@ -75,11 +75,12 @@ impl Mappings {
             && let Some(fields) = raw.pointer_mut("/_meta/_sigmie_fields/fields")
                 .and_then(Value::as_array_mut)
         {
+            let previous_count = fields.len();
             fields.retain(|definition| {
                 !definition["combo"].is_object()
                     || definition["path"].as_str().is_none_or(|path| properties.resolve(path).is_some())
             });
-            if fields.is_empty() {
+            if previous_count > 0 && fields.is_empty() {
                 raw["_meta"].as_object_mut().expect("metadata is an object")
                     .remove("_sigmie_fields");
             }

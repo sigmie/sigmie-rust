@@ -137,7 +137,7 @@ pub fn parse_facets_with_filter(props: &Properties, facets: &str, filter: &str) 
 }
 
 fn filter_leaf_scopes<'a>(query: &Value, properties: &Properties, common: &mut Option<&'a str>) {
-    if query.pointer("/bool/must_not").is_some() {
+    if query.pointer("/bool/must_not").is_some() || query.get("match_none").is_some() {
         *common = None;
     } else if let Some(q) = query.pointer("/nested/query") {
         filter_leaf_scopes(q, properties, common);
@@ -145,7 +145,7 @@ fn filter_leaf_scopes<'a>(query: &Value, properties: &Properties, common: &mut O
         for clause in clauses.values().filter_map(Value::as_array).flatten() {
             filter_leaf_scopes(clause, properties, common);
         }
-    } else if query.get("match_all").is_none() && query.get("match_none").is_none() {
+    } else if query.get("match_all").is_none() {
         let field = query.pointer("/exists/field").and_then(Value::as_str).or_else(||
             query.as_object()?.values().next()?.as_object()?.keys().find(|k| k.as_str() != "boost").map(String::as_str));
         let leaf = field.and_then(|f| properties.resolve(f)).and_then(|(_, n)| n);

@@ -388,9 +388,7 @@ fn parse_vector(value: &Value) -> Result<Vec<f64>> {
         Value::Array(values) => values.iter().map(Value::as_f64).collect::<Option<Vec<_>>>(),
         Value::String(encoded) => decode_base64(encoded)
             .filter(|bytes| bytes.len() % 4 == 0)
-            .map(|bytes| bytes.chunks_exact(4).map(|part| {
-                f32::from_le_bytes([part[0], part[1], part[2], part[3]]) as f64
-            }).collect()),
+            .map(|bytes| bytes.as_chunks::<4>().0.iter().map(|part| f32::from_le_bytes(*part) as f64).collect()),
         _ => None,
     };
     vector.filter(|v| !v.is_empty() && v.iter().all(|coordinate| coordinate.is_finite()))

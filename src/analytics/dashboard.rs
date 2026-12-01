@@ -126,9 +126,12 @@ impl<'a> Dashboard<'a> {
             let compiled = filter.as_ref().map(|f| f.query(&self.properties)).transpose()?;
             let scopes = self.widget_scopes(&global,compiled.as_deref().filter(|_| matches!(filter, Some(WidgetFilter::Expression(_)))));
             let filter = compiled.as_deref();
-            let timeline = self.window.as_ref();
-            let window = self.widget_windows.get(widget.name()).or_else(|| timeline.map(|(_, w)| w));
-            let bounds = |field: &str| timeline.filter(|(f,_)| *f == field).and_then(|_| window).map(AnalyticsWindow::bounds);
+            let window_for = |field: &str| {
+                self.widget_windows.get(widget.name()).or_else(|| {
+                    self.window.as_ref().and_then(|(name, window)| (*name == field).then_some(window))
+                })
+            };
+            let bounds = |field: &str| window_for(field).map(AnalyticsWindow::bounds);
             let raw = match widget {
                 Widget::Kpi(w) => w.aggregation_scoped(&scopes),
                 Widget::Delta(w, from, to) => w.delta_aggregation_scoped(&scopes, from, to),
@@ -155,7 +158,7 @@ impl<'a> Dashboard<'a> {
                 for (name, mut bucket) in named {
                     let prepare_window = |range: &mut Value, previous: bool| {
                         if let Some(field) = range["range"].as_object().and_then(|r| r.keys().next()).cloned() {
-                            if timeline.is_some_and(|(f,_)| *f == field) && let Some(window)=window {
+                            if let Some(window) = window_for(&field) {
                                 *range = if previous { window.previous_query(&field) } else { window.range_query(&field) };
                             }
                             if self.properties.resolve(&field).is_some_and(|(property, _)| property.ty() == "date") {

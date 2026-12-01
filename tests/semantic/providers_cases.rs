@@ -265,9 +265,11 @@ async fn deterministic_fakes_keep_dimensions_tokens_and_image_identity() {
         .await
         .unwrap();
     assert_eq!(out[0], out[1]);
-    let calls = model.calls.lock().unwrap();
-    assert_eq!(calls[0].mode, EmbeddingMode::Query);
-    assert_eq!(calls[0].inputs, inputs);
+    {
+        let calls = model.calls.lock().unwrap();
+        assert_eq!(calls[0].mode, EmbeddingMode::Query);
+        assert_eq!(calls[0].inputs, inputs);
+    }
 
     let reranker = FakeReranker::default();
     let result = reranker
@@ -1030,15 +1032,16 @@ async fn live_recommendations_and_reranking_keep_engine_identity_and_scores() {
         .rerank_response(&mut legacy, &reranker, 0.)
         .await
         .unwrap();
-        let calls = reranker.0.lock().unwrap();
-        let payload = &calls.last().unwrap().0[0];
-        assert!(
-            payload.contains(
-                "Staff Engineer at Sigmie from 2020 to 2024: Built Elasticsearch relevance"
-            )
-        );
-        assert!(payload.contains("Developer at Acme from 2018 to 2020: Built Laravel APIs"));
-        drop(calls);
+        {
+            let calls = reranker.0.lock().unwrap();
+            let payload = &calls.last().unwrap().0[0];
+            assert!(
+                payload.contains(
+                    "Staff Engineer at Sigmie from 2020 to 2024: Built Elasticsearch relevance"
+                )
+            );
+            assert!(payload.contains("Developer at Acme from 2018 to 2020: Built Laravel APIs"));
+        }
         client.delete_index(&index).await.unwrap();
     }
 }
@@ -1723,6 +1726,7 @@ async fn reranked_hits_serialize_their_original_metadata_and_anonymous_identity(
 fn mmr_uses_signed_similarity_all_vectors_and_matching_spaces() {
     use serde_json::Value;
     let hit = |id: &str, field: &str, vector: Value| json!({"_id":id,"_source":{"_embeddings":{field:vector}}});
+    assert!(sigmie::semantic::document_vectors(&hit("empty", "title", json!([])), "title").is_empty());
     let verify = |field, hits: Vec<Value>, seed, count, lambda, ids| {
         let ranked = sigmie::semantic::diversify(&hits, &[seed], field, count, lambda).unwrap();
         assert_eq!(json!(ranked.iter().map(|hit| &hit["_id"]).collect::<Vec<_>>()), ids);
@@ -1854,4 +1858,95 @@ async fn live_formatted_response_helpers_resolve_registered_rerankers_and_guard_
         assert_eq!(calls.len(),1);
         assert_eq!((calls[0].1.as_str(),calls[0].2), ("Alpha",Some(1)));
     }
+}
+
+#[tokio::test]
+#[ignore = "requires live search engines"]
+async fn live_nested_matches_keep_request_order_totals_and_rerank_metadata() {
+    use sigmie::{engine::{Client,Document,Hit,Refresh}, search::{Field,InnerHits,Properties,Search}};
+    for (engine,env) in [(Engine::Elasticsearch,"SIGMIE_TEST_ELASTICSEARCH"),(Engine::OpenSearch,"SIGMIE_TEST_OPENSEARCH")] {
+        let client=Client::new(&std::env::var(env).unwrap(),engine).unwrap();
+        let name=format!("sigmie-matches-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let properties=Properties::new(["reviews","questions","answers"].map(|path|
+            Field::container(path,"nested",Properties::new([Field::new("text","text")]))));
+        let copy = |text:&str, count| (0..count).map(|offset| json!({"text":format!("{text} {offset}")})).collect::<Vec<_>>();
+        let mut index = sigmie::SigmieIndex::new(client.clone(),&name,properties.clone()).unwrap();
+        index.replicas=0;
+        index.create().await.unwrap();
+        let mut search=Search::new(&properties);
+        search.query("battery");
+        let work = async {
+            index.merge(&[Document::new(json!({"reviews":copy("battery",10),"questions":copy("battery",7),
+                "answers":copy("battery",6)})).with_id("phone")],Refresh::Immediate).await?;
+            let plain=search.execute(&client,&name).await?;
+            search.inner_hits.request(&properties,&["reviews"],10).unwrap();
+            search.inner_hits.request(&properties,&["questions","answers"],5).unwrap();
+            let matched=search.execute(&client,&name).await?;
+            Ok::<_,sigmie::engine::Error>((plain,matched))
+        }.await;
+        index.delete().await.unwrap();
+        let (plain,matched)=work.unwrap();
+        assert!(Hit::from_raw(&plain["hits"][0]).unwrap().to_raw().get("_matches").is_none());
+        let hit=&matched["hits"][0];
+        assert_eq!(search.inner_hits.matching_paths(hit).collect::<Vec<_>>(),["reviews","questions","answers"]);
+        let (total, reviews)=InnerHits::matches(hit,"reviews");
+        assert_eq!((total,reviews.len()),(10,10));
+        assert!(reviews[0]["text"].as_str().unwrap().contains("battery"));
+        let (total, questions)=InnerHits::matches(hit,"questions");
+        assert_eq!((total,questions.len()),(7,5));
+        assert_eq!(InnerHits::matches(hit,"questions.text"),(total,questions));
+        assert_eq!(InnerHits::matches(hit,"answers").0,6);
+        assert_eq!(InnerHits::matches(hit,"missing"),(0,&[][..]));
+        let ranked=Rerank{ query:Some("battery".into()), ..Default::default() }
+            .run_formatted(&matched,&NoopReranker).await.unwrap();
+        let raw=Hit::from_raw(&ranked[0]).unwrap().to_raw();
+        assert_eq!(raw["_matches"],hit["_matches"]);
+    }
+}
+
+#[tokio::test]
+async fn utility_runtime_vectors_normalize_and_keep_fallback_order() {
+    use serde_json::Value;
+    let sv = sigmie::semantic::diversify;
+    let seed = |value| json!({"_source":{"_embeddings":{"title":value}}});
+    let hits = [json!({"_id":"first","_source":{"title":"First"}}),
+        json!({"_id":"second","_source":{"title":"Second"}})];
+    for (value, limit) in [(json!([[0.,0.]]),1),(json!([[1.,0.]]),2)] {
+        assert_eq!(sv(&hits,&[seed(value)],"title",limit,0.5).unwrap(), hits[..limit]);
+    }
+    for (candidate, seeds) in [
+        (hits[0].clone(), vec![json!({"_source":{}})]),
+        (json!({"_id":"missing-source"}), vec![seed(json!([1.,0.]))]),
+        (json!({"_id":"invalid-vector","_source":{"_embeddings":{"title":"invalid"}}}), vec![seed(json!([1.,0.]))]),
+    ] {
+        assert_eq!(sv(std::slice::from_ref(&candidate),&seeds,"title",1,0.5).unwrap(), [candidate]);
+    }
+    let valid_seed = [seed(json!({"vector":[1.,0.]}))];
+    let alpha = json!({"_id":"alpha","_source":{"_embeddings":{"title":{"vector":[1.,0.]}}}});
+    let beta = json!({"_id":"beta","_source":{"_embeddings":{"title":{"vector":[0.,1.]}}}});
+    assert!(sv(&[],&valid_seed,"title",2,0.7).unwrap().is_empty());
+    assert_eq!(sv(std::slice::from_ref(&alpha),&[],"title",1,0.7).unwrap(), [alpha.clone()]);
+    assert_eq!(sv(&[beta.clone(),alpha.clone()],&valid_seed,"title",2,0.7).unwrap(), [alpha,beta]);
+
+    let provider = FakeEmbeddings::new(2, 2, false);
+    let mut pool = VectorPool::default();
+    let cached = EmbedInput::new("cached",Some(2));
+    pool.seed(cached.clone(),vec![1.,0.]);
+    let normalized = EmbedInput::new("another",Some(2));
+    pool.fetch_many(&provider,&[cached.clone(),normalized.clone()]).await.unwrap();
+    assert_eq!(pool.get(&cached),Some(&[1.,0.][..]));
+    assert_eq!(pool.get(&normalized).unwrap().len(),2);
+    assert!(is_normalized(pool.get(&normalized).unwrap(),1e-6));
+    let calls = provider.calls.lock().unwrap();
+    assert_eq!(calls[0].inputs,[normalized]);
+    assert!(centroid(&[]).unwrap().is_empty());
+    assert_eq!(cosine_similarity(&[],&[1.]),0.);
+    assert_eq!(cosine_similarity(&[0.],&[1.]),0.);
+    assert_eq!(sigmie::vector::scale(&[1.,2.],2.),[2.,4.]);
+    let raw = [vec![json!({"_id":"array"}),json!({"_source":{"title":"missing"}})],
+        vec![json!({"_id":"object","_index":"utility","_score":1})]];
+    let ranked = sigmie::semantic::reciprocal_rank_fusion(&raw,&[1.,2.],10,2);
+    assert_eq!(ranked.iter().map(|value| &value["_id"]).collect::<Vec<&Value>>(), [&json!("object"), &json!("array")]);
+    assert_eq!(ranked[0]["_score"],2./11.);
 }

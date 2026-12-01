@@ -413,11 +413,12 @@ async fn rerank_preserves_explanations_and_scores_and_rejects_duplicate_indexes(
         assert_eq!(result[0][key], hits[1][key]);
     }
     assert_eq!(result[0]["_rerank_score"], json!(0.9));
-    let calls = adapter.calls.lock().unwrap();
-    assert_eq!(calls[0].1, Some(2));
-    assert!(calls[0].0[1].contains("pages: 12"));
-    assert!(calls[0].0[1].contains("title:"));
-    drop(calls);
+    {
+        let calls = adapter.calls.lock().unwrap();
+        assert_eq!(calls[0].1, Some(2));
+        assert!(calls[0].0[1].contains("pages: 12"));
+        assert!(calls[0].0[1].contains("title:"));
+    }
     let malformed = Scores::new(&[(1, 0.9), (1, 0.5)]);
     assert!(matches!(rerank.run(&hits, &malformed).await, Err(SemanticError::InvalidResponse(_))));
 }

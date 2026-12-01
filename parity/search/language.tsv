@@ -1,0 +1,3 @@
+php_case	rust_equivalent
+SearchCorrectnessTest::test_contract_parsers_accept_a_named_string	Rust takes positional arguments in parse_filter and query::range_operator. PHP checks the spelling of a named argument.
+SearchCorrectnessTest::test_contract_search_builders_accept_named_properties	Rust Search::new and SearchTemplate::new take positional arguments. PHP checks the spelling of the properties setter argument.

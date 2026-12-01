@@ -92,16 +92,17 @@ pub fn terms_with_boost(field: &str, values: &[Value], weight: f64) -> Result<Va
     clause[key]["boost"] = json!(weight);
     Ok(clause)
 }
+pub fn range_operator(operator:&str) -> Result<&'static str, String> {
+    match operator {
+        ">"=>Ok("gt"), ">="=>Ok("gte"), "<"=>Ok("lt"), "<="=>Ok("lte"),
+        other=>Err(format!("Range operator `{other}` could not be parsed.")),
+    }
+}
+
 pub fn range(field: &str, bounds: impl IntoIterator<Item = (impl AsRef<str>, Value)>) -> Value {
     let mut body = json!({"boost":1,"relation":"intersects"});
     for (op, val) in bounds {
-        let name = match op.as_ref() {
-            ">" => "gt",
-            ">=" => "gte",
-            "<" => "lt",
-            "<=" => "lte",
-            other => other,
-        };
+        let name = range_operator(op.as_ref()).unwrap_or(op.as_ref());
         body[name] = val;
     }
     json!({"range":{field:body}})
@@ -228,7 +229,42 @@ pub fn boosted(mut clause: Value, weight: f64) -> Result<Value, String> {
     }
     Ok(json!({"bool":{"must":clause,"boost":weight}}))
 }
+pub(super) fn normalize_highlight_fields(fields:&mut Value) {
+    let empty_to_object=|value:&mut Value| {
+        if value.as_array().is_some_and(Vec::is_empty) { *value=json!({}); }
+    };
+    if let Some(map)=fields.as_object_mut() {
+        for options in map.values_mut() {empty_to_object(options);}
+        return;
+    }
+    let Some(entries)=fields.as_array_mut() else { return };
+    let ordered=entries.iter().all(|entry|{
+        let Some(map)=entry.as_object().filter(|map|map.len()==1) else {return false;};
+        let (name,options)=map.iter().next().unwrap();
+        options.as_array().is_some_and(Vec::is_empty) || options.is_object() && name!="highlight_query"
+    });
+    if ordered {
+        for entry in entries {
+            for options in entry.as_object_mut().unwrap().values_mut() {empty_to_object(options);}
+        }
+    } else {
+        *fields=Value::Object(std::mem::take(entries).into_iter().enumerate().map(|(i,mut v)|{empty_to_object(&mut v);(i.to_string(),v)}).collect());
+    }
+}
+
 /// A low-level request retains arbitrary engine options and owns each clause.
+/// These search sections use field names as keys, including numeric field names.
+pub(super) fn normalize_named_sections(body: &mut Value) {
+    for name in ["aggs", "aggregations", "script_fields", "runtime_mappings", "suggest"] {
+        if let Some(section) = body.get_mut(name)
+            && let Some(entries) = section.as_array_mut()
+        {
+            *section = Value::Object(std::mem::take(entries).into_iter().enumerate()
+                .map(|(index, options)| (index.to_string(), options)).collect());
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Request {
     pub options: serde_json::Map<String, Value>,
@@ -255,6 +291,26 @@ impl Request {
 
     pub fn parse_post_filter(&mut self, props: &super::Properties, expression: &str) -> Result<&mut Self, String> {
         Ok(self.post_filter(super::parse_filter(props, expression)?.strict()?))
+    }
+
+    /// Keep field order in a sort list, including numeric field names.
+    pub fn sort(&mut self, clauses:impl IntoIterator<Item=Value>) -> &mut Self {
+        let clauses=clauses.into_iter().map(|mut clause|{
+            if let Some(fields)=clause.as_object_mut() {
+                for options in fields.values_mut() {
+                    if options.as_array().is_some_and(Vec::is_empty) { *options=json!({}); }
+                }
+            }
+            clause
+        }).collect::<Vec<_>>();
+        self.set("sort",json!(clauses))
+    }
+
+    pub fn highlight(&mut self,mut options:Value)->&mut Self {
+        if let Some(fields)=options.get_mut("fields") {
+            normalize_highlight_fields(fields);
+        }
+        self.set("highlight",options)
     }
 
     pub fn sort_by(&mut self, props: &super::Properties, expression: &str) -> Result<&mut Self, String> {
@@ -305,6 +361,7 @@ impl Request {
             }
         }
         raw.as_object_mut().unwrap().extend(self.options.clone());
+        normalize_named_sections(&mut raw);
         if let Some(hits) = &self.inner_hits {
             let except = raw["_source"]["excludes"].as_array().into_iter().flatten()
                 .filter_map(|field| field.as_str().map(str::to_owned)).collect::<Vec<_>>();

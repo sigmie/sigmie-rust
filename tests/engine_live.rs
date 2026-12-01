@@ -322,6 +322,19 @@ async fn check_rebuild_retries(client: &Client, namespace: &str) -> Result<(), s
     assert!(client.rebuilding(&alias).await?.is_none());
     assert_eq!(client.managed_index(&alias).await?.unwrap().metadata().name, live.metadata().name);
     assert_eq!(client.collection(&alias).count().await?, 4);
+    // IndexAddressedTest::start_rebuild_restores_the_configured_replicas
+    let alias = format!("{namespace}-replica-rebuild");
+    let requested = definition.clone().with_setting("number_of_replicas", json!(1))?;
+    let first = client.start_rebuild(&alias, &requested).await?;
+    let second = client.start_rebuild(&alias, &requested).await?;
+    assert_eq!(requested.settings()["number_of_replicas"], 1);
+    assert!(!requested.settings().contains_key("refresh_interval"));
+    assert!(!client.index_exists(first.name()).await?);
+    let filling = client.resolve_index(second.name()).await?.unwrap();
+    assert_eq!(filling.raw["settings"]["index"]["number_of_replicas"], "0");
+    let promoted = second.finish(0).await?;
+    assert_eq!(promoted.metadata().raw["settings"]["index"]["number_of_replicas"], "1");
+
     for suffix in ["MixedCase".to_owned(), "x".repeat(230)] {
         let case_prefix = namespace.rsplit('-').next().unwrap();
         let alias = format!("sr-{case_prefix}-{suffix}");
@@ -451,6 +464,9 @@ async fn check_lifecycle(client: &Client, namespace: &str) -> Result<(), sigmie:
     assert_eq!(rebuilt.collection().count().await?, 1);
     assert_eq!(rebuilt.metadata().raw["aliases"][&renamed]["filter"], filter);
     assert!(changed.matches(&rebuilt.metadata().raw));
+    // IndexAddressedTest::finish_deletes_only_the_previous_index
+    assert_eq!(client.resolve_index(&renamed).await?.unwrap().name, rebuilt.metadata().name);
+    assert!(client.index_exists(rebuilt.metadata().name.as_str()).await?);
     // IndexUpdateTest::rebuilding_returns_null_without_a_pending_rebuild
     assert!(client.rebuilding(&renamed).await?.is_none());
     // IndexUpdateTest::test_lifecycle_repeated_finish_preserves_the_live_index
@@ -1034,6 +1050,24 @@ async fn check_captured_analysis(
                 }
             }
         }
+    }
+    if case == "IndexBuilderTest::index_synonyms_graph" {
+        use sigmie::search::{Field, Properties, Search};
+        let collection = client.collection(index).with_refresh(Refresh::Immediate);
+        collection.add(Document::new(json!({"title_one":"i pod","title_two":"i pod"}))).await?;
+        let response = client.analyze(index, &json!({"analyzer":"default_with_synonyms","text":"ipod"})).await?;
+        let tokens = response["tokens"].as_array().unwrap().iter()
+            .map(|token| token["token"].as_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!(tokens, ["i-pod","i pod"]);
+        let properties = Properties::new([
+            Field::new("title_one","text").search_synonyms(true),
+            Field::new("title_two","text").search_synonyms(false),
+        ]);
+        let mut search = Search::new(&properties);
+        let found = search.scoped_query("ipod", 1.0, Some(vec!["title_two".into(),"title_one".into()]))
+            .execute(client, index).await?;
+        assert_eq!(found["hits"].as_array().unwrap().len(), 1);
+        return Ok(());
     }
     if case == "IndexBuilderTest::name_field_ngram_filter_is_restored_from_elasticsearch_settings" {
         use sigmie::engine::Refresh;

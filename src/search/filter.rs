@@ -21,6 +21,30 @@ pub fn parse_filter(props: &Properties, input: &str) -> Result<Parsed, String> {
 }
 
 /// Parse a filter used to count a facet's buckets, omitting selections on that facet.
+/// Parse one field condition and return its engine clause, or null when the field is unknown.
+pub fn parse_filter_clause(props: &Properties, input: &str) -> Result<Parsed,String> {
+    let mut clause=parse_filter(props,input)?;
+    let unknown=clause.errors.iter().any(|e| e["field"].as_str().is_some_and(|field| props.resolve(field).is_none()));
+    let mut terms=clause.value["bool"]["must"].take();
+    if unknown {
+        clause.value=Value::Null;
+    } else if let Some(terms)=terms.as_array_mut().filter(|terms| terms.len()==1) {
+        clause.value=terms.pop().unwrap();
+    } else {
+        return Err("Expected one filter condition.".into());
+    }
+    Ok(clause)
+}
+
+pub fn parse_inclusive_range(props:&Properties,input:&str)->Result<Parsed,String> {
+    let clause=parse_filter_clause(props,input)?;
+    let mut query=&clause.value;
+    while let Some(inner)=query.pointer("/nested/query") {query=inner;}
+    let both=query["range"].as_object().is_some_and(|fields|fields.values().any(|bounds|bounds.get("gte").is_some() && bounds.get("lte").is_some()));
+    if !both {return Err(format!("Invalid inclusive range '{input}'."));}
+    Ok(clause)
+}
+
 pub fn parse_filter_for_facet(props: &Properties, input: &str, facet: &str) -> Result<Parsed, String> {
     if props.resolve(facet).is_none() {
         return Err(format!("Field {facet} does not exist."));
@@ -216,7 +240,7 @@ impl<'a> Parser<'a> {
         };
         self.space();
         let relative = if scope.is_empty() {
-            key.to_owned()
+            self.props.qualified(key).into_owned()
         } else {
             format!("{scope}.{key}")
         };
@@ -269,10 +293,17 @@ impl<'a> Parser<'a> {
                     }
                     _ => (),
                 }
+                let value_start=self.pos;
                 vals.push(self.operand(true)?);
                 self.space();
-                if !matches!(self.peek(), Some(']' | ',')) {
-                    return Err(self.delimiters());
+                if !matches!(self.peek(), Some(']' | ',')) && self.peek().is_some() {
+                    while self.peek().is_some_and(|c| !matches!(c, ',' | ']')) { self.advance(); }
+                    let value=self.input[value_start..self.pos].trim();
+                    self.errors.push(json!({"message":format!("Invalid list item '{value}'.")}));
+                    while self.peek().is_some_and(|c| c!=']') { self.advance(); }
+                    if self.advance()!=Some(']') {return Err(self.delimiters());}
+                    self.constraints+=1;
+                    return Ok(match_none());
                 }
             }
         } else {

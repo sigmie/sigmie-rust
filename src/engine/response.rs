@@ -63,6 +63,7 @@ impl Error {
     pub fn status(&self) -> Option<u16> {
         match self {
             Self::Engine(error) => Some(error.status),
+            Self::Transport(error) => error.status().map(|status| status.as_u16()),
             Self::Bulk(response) => response.failures().next().map(|item| item.status),
             Self::BulkInterrupted { cause, .. } | Self::LifecycleRecovery { cause, .. } => cause.status(),
             _ => None,
