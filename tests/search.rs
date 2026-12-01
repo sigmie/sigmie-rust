@@ -895,3 +895,21 @@ fn formats_mixed_multi_search_responses_and_rejects_failed_slots() {
     }
     assert!(batch.format_response(Engine::Elasticsearch,&json!({"responses":[]})).is_err());
 }
+
+#[test]
+// PHP UnionTermsTest::it_keeps_declared_fields_in_params_and_uses_fixed_script_source
+fn union_terms_uses_the_same_script_for_arbitrary_field_names() {
+    use sigmie::search::aggregation::Aggregation;
+    let names = ["champion_country","runner_up's country"];
+    let result = Aggregation::union_terms(&names).option("size",json!(5))
+        .option("order",json!({"metric":"desc"})).child("metric",Aggregation::field("sum","prize")).to_raw();
+    let terms = &result["terms"];
+    assert_eq!(terms["script"]["params"]["fields"],json!(names));
+    let source = terms["script"]["source"].as_str().unwrap();
+    assert!(source.contains("params.fields"));
+    assert_eq!(terms["script"]["source"],Aggregation::union_terms(&["different"]).to_raw()["terms"]["script"]["source"]);
+    for name in names { assert!(!source.contains(name)); }
+    assert_eq!(terms["size"],5);
+    assert_eq!(terms["order"],json!({"metric":"desc"}));
+    assert_eq!(result["aggs"]["metric"]["sum"]["field"],"prize");
+}

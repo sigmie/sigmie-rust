@@ -35,14 +35,7 @@ impl Breakdown<'_> {
         let mut rows = Vec::new();
         for bucket in scoped["groups"]["buckets"].as_array().into_iter().flatten() {
             let measured = scopes.read(self.group_by,field,bucket);
-            let value = self.metric.value(&measured["metric"]);
-            let count = match self.metric {
-                Metric::CountValues(_) | Metric::CountDocumentsWith(_) => value.as_u64(),
-                _ => measured["metric_population"]["value"].as_u64(),
-            };
-            rows.push(json!({"key":terms_key(bucket),"value":value,"count":bucket["doc_count"],
-                "population":{"document_count":measured["doc_count"].as_u64().unwrap_or(0),
-                              "value_count":count.unwrap_or(0),"field":field}}));
+            rows.push(measured_row(terms_key(bucket), bucket, measured, self.metric));
         }
         rows.sort_by(|a, b| {
             let (a, b) = (&a["value"], &b["value"]);
@@ -58,6 +51,17 @@ impl Breakdown<'_> {
         rows.truncate(self.limit.get() as usize);
         json!({"type":"breakdown","metric":metric,"field":field,"group_by":self.group_by,"rows":rows})
     }
+}
+
+fn measured_row(key: Value, bucket: &Value, measured: &Value, metric: Metric) -> Value {
+    let value = metric.value(&measured["metric"]);
+    let count = match metric {
+        Metric::CountValues(_) | Metric::CountDocumentsWith(_) => value.as_u64(),
+        _ => measured["metric_population"]["value"].as_u64(),
+    };
+    json!({"key":key,"value":value,"count":bucket["doc_count"].as_u64().unwrap_or(0),
+        "population":{"document_count":measured["doc_count"].as_u64().unwrap_or(0),
+                      "value_count":count.unwrap_or(0),"field":metric.parts().1}})
 }
 
 fn ranked_metric(scopes: &Scopes, group: &str, metric: Metric, direction: Direction, population: bool) -> (Value, Value) {
@@ -100,20 +104,41 @@ impl MultiBreakdown<'_> {
     }
 
     pub fn aggregation(&self, scopes: &Scopes, properties: &crate::search::Properties) -> Result<Value, String> {
+        self.group_aggregation(scopes, properties, false)
+    }
+
+    pub fn union_aggregation(&self, scopes: &Scopes, properties: &crate::search::Properties) -> Result<Value, String> {
+        self.group_aggregation(scopes, properties, true)
+    }
+
+    fn group_aggregation(&self, scopes: &Scopes, properties: &crate::search::Properties, union: bool) -> Result<Value, String> {
+        use crate::search::aggregation::Aggregation;
         let fields = self.fields(properties);
-        if fields.len() < 2 { return Err("A composite breakdown requires at least two fields.".into()); }
-        let group = &fields[0];
+        let group = fields.first().ok_or("Missing breakdown fields.")?;
+        if !union && fields.len() < 2 { return Err("A composite breakdown requires at least two fields.".into()); }
         let scope = scopes.scope(group);
         if fields.iter().any(|field| scopes.scope(field) != scope) {
-            return Err(format!("Multi breakdown fields [{}] are not in the same documents.", self.group_by.join(", ")));
+            return Err(format!("Breakdown fields [{}] are not in the same documents.", self.group_by.join(", ")));
         }
-        let (metrics, order) = ranked_metric(scopes, group, self.metric, self.direction, false);
-        let terms: Vec<_> = fields.iter().map(|field| json!({"field":field})).collect();
-        let groups = scopes.enter(self.date_field, group, json!({"groups":{
-            "multi_terms":{"terms":terms,"size":self.limit.get(),"order":order},
-            "aggs":scopes.enter(group,self.metric.parts().1,metrics)
-        }}));
+        let names: Vec<_> = fields.iter().map(String::as_str).collect();
+        let buckets = if union { Aggregation::union_terms(&names) } else { Aggregation::multi_terms(&names) };
+        let (metrics, order) = ranked_metric(scopes, group, self.metric, self.direction, union);
+        let mut buckets = buckets.option("size",json!(self.limit.get())).option("order",order).to_raw();
+        buckets["aggs"] = scopes.enter(group,self.metric.parts().1,metrics);
+        let groups = scopes.enter(self.date_field, group, json!({"groups":buckets}));
         Ok(window(self.name,self.date_field,self.from,self.to,groups))
+    }
+
+    pub fn extract_union(&self, scopes: &Scopes, properties: &crate::search::Properties, aggs: &Value) -> Result<Value, String> {
+        let fields = self.fields(properties);
+        let group = fields.first().ok_or("Missing union breakdown fields.")?;
+        let (metric,field) = self.metric.parts();
+        let scoped = scopes.read(self.date_field,group,&aggs[aggregation_name(self.name)]);
+        let rows: Vec<_> = scoped["groups"]["buckets"].as_array().into_iter().flatten().map(|bucket| {
+            let measured = scopes.read(group,field,bucket);
+            measured_row(bucket["key"].clone(),bucket,measured,self.metric)
+        }).collect();
+        Ok(json!({"type":"union_breakdown","metric":metric,"field":field,"group_by_fields":fields,"rows":rows}))
     }
 
     pub fn extract(&self, scopes: &Scopes, properties: &crate::search::Properties, aggs: &Value) -> Result<Value, String> {

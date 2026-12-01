@@ -13,7 +13,7 @@ The search port builds native JSON and runs keyword requests through the engine 
 
 ## Evidence
 
-[cases.tsv](cases.tsv) maps 297 distinct upstream PHPUnit case IDs to Rust checks. For recorded parser, validation and restoration calls, the check compares the Rust result to PHP's actual result. A row establishes the behavior exercised by its Rust test. A snapshot of one operation does not establish every assertion in its parent PHPUnit scenario.
+[cases.tsv](cases.tsv) maps 298 distinct upstream PHPUnit case IDs to Rust checks. For recorded parser, validation and restoration calls, the check compares the Rust result to PHP's actual result. A row establishes the behavior exercised by its Rust test. A snapshot of one operation does not establish every assertion in its parent PHPUnit scenario.
 
 | Reference | Checked inputs |
 | --- | ---: |
@@ -23,7 +23,7 @@ The search port builds native JSON and runs keyword requests through the engine 
 | Stored analysis settings | 15 upstream provider cases |
 | Specialized requests | 22 field mappings and query shapes, plus 7 nested facet configurations |
 
-Twenty-one offline tests run with the bundled PHP captures and shared request goldens. Seven live tests cover engine behavior. They simulate mappings and analysis settings, analyze sample text, render Mustache search templates and index real documents. The indexed test checks nested hit offsets, disjunctive facet counts, grouped multi-search results and retrieval through a 65,537-value filter.
+Twenty-two offline tests run with the bundled PHP captures and shared request goldens. Seven live tests cover engine behavior. They simulate mappings and analysis settings, analyze sample text, render Mustache search templates and index real documents. The indexed test checks nested hit offsets, disjunctive facet counts, grouped multi-search results and retrieval through a 65,537-value filter.
 
 ```bash
 cargo test --offline --test search
@@ -51,7 +51,7 @@ php parity/search/coverage.php --open > parity/search/open-cases.txt
 
 ## Remaining parity work
 
-[open-cases.txt](open-cases.txt) lists all 1,095 distinct upstream case IDs without a mapping in this ledger across its 24 search-related test classes. The list includes cases that touch collection, semantic or analytics work tracked by other suites.
+[open-cases.txt](open-cases.txt) lists all 1,094 distinct upstream case IDs without a mapping in this ledger across its 24 search-related test classes. The list includes cases that touch collection, semantic or analytics work tracked by other suites.
 
 - Stored keyword templates support runtime text, boolean fields, sort, filter, size and facet overrides. Stored hybrid templates with embedding dimensions and threshold logic still need implementation.
 - Multi-search supports eager, lazy and callback iteration for raw and keyword entries. The standalone response formatter supports raw and keyword entries. Analytics entries compile and format their dashboard widgets in the same batch.

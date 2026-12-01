@@ -492,3 +492,49 @@ fn composite_breakdown_keys_and_labels_match_php() {
     let mixed = MultiBreakdown {group_by:&["product","items.color"],..widget};
     assert!(mixed.aggregation(&scopes,&props).is_err());
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+async fn union_breakdown_combines_fields_once_per_document() -> Result<(),Box<dyn std::error::Error>> {
+    use sigmie::analytics::{Dashboard,Direction,MultiBreakdown,Widget};
+    use sigmie::engine::{Client,Document,Engine,Refresh};
+    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?,Engine::Elasticsearch)?;
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let index = format!("sigmie-union-{}-{nonce}",std::process::id());
+    client.create_index(&index,&json!({"number_of_replicas":0}),&json!({"properties":{
+        "date":{"type":"date"},"amount":{"type":"integer"},"champion":{"type":"keyword"},"runner_up":{"type":"keyword"}
+    }})).await?;
+    let result = async {
+        let collection = client.collection(&index).with_refresh(Refresh::Immediate);
+        let docs = [(100,"Germany","France"),(50,"Spain","Germany"),(200,"Germany","Italy"),
+                    (30,"France","Spain"),(70,"Italy","Germany")].map(|(amount,first,second)|
+            Document::new(json!({"date":"2024-01-01","amount":amount,"champion":first,"runner_up":second})));
+        collection.merge(&docs).await?;
+        let mut dashboard = Dashboard::default();
+        for (name,metric) in [("appearances",Metric::CountDocumentsWith("date")),("totals",Metric::Sum("amount"))] {
+            dashboard.add(Widget::UnionBreakdown(MultiBreakdown {name,date_field:"date",from:"2024-01-01",to:"2024-01-04",
+                group_by:&["champion","runner_up"],metric,limit:10u32.try_into()?,direction:Direction::Descending}));
+        }
+        let output = dashboard.execute(&client,&index).await?;
+        let appearances = &output["appearances"];
+        assert_eq!(appearances["type"],"union_breakdown");
+        let counts:std::collections::BTreeMap<_,_> = appearances["rows"].as_array().unwrap().iter()
+            .map(|r| (r["key"].as_str().unwrap(),r["value"].as_u64().unwrap())).collect();
+        assert_eq!(counts,std::collections::BTreeMap::from([("Germany",4),("France",2),("Italy",2),("Spain",2)]));
+        let totals = output["totals"]["rows"].as_array().unwrap();
+        for (row,(key,value)) in totals.iter().zip([("Germany",420.),("Italy",270.),("France",130.),("Spain",80.)]) {
+            assert_eq!(row["key"],key);
+            assert_eq!(row["value"],value);
+        }
+        collection.merge(&[Document::new(json!({"date":"2024-01-02","amount":25,
+            "champion":["Germany","Germany"],"runner_up":"Germany"}))]).await?;
+        let output = dashboard.execute(&client,&index).await?;
+        let germany = &output["totals"]["rows"][0];
+        assert_eq!(germany["key"],"Germany");
+        assert_eq!(germany["value"],445.);
+        assert_eq!(germany["population"],json!({"field":"amount","value_count":5,"document_count":5}));
+        Ok::<(),Box<dyn std::error::Error>>(())
+    }.await;
+    client.delete_index(&index).await?;
+    result
+}

@@ -19,6 +19,7 @@ pub enum Widget<'a> {
     Retention(Retention<'a>),
     Breakdown(Breakdown<'a>),
     MultiBreakdown(MultiBreakdown<'a>),
+    UnionBreakdown(MultiBreakdown<'a>),
 }
 
 impl<'a> Widget<'a> {
@@ -28,7 +29,7 @@ impl<'a> Widget<'a> {
             Self::Trend(w) | Self::Cumulative(w) => w.name,
             Self::Summary(w) => w.name, Self::Histogram(w) => w.name, Self::Funnel(w) => w.name,
             Self::Geo(w) => w.name, Self::Table(w) => w.name, Self::Heatmap(w) => w.name,
-            Self::Retention(w) => w.name, Self::Breakdown(w) => w.name, Self::MultiBreakdown(w) => w.name,
+            Self::Retention(w) => w.name, Self::Breakdown(w) => w.name, Self::MultiBreakdown(w) | Self::UnionBreakdown(w) => w.name,
         }
     }
 }
@@ -68,6 +69,7 @@ impl<'a> Dashboard<'a> {
                 Widget::Heatmap(w) => w.aggregation(&self.scopes)?,
                 Widget::Retention(w) => w.aggregation(&self.scopes)?,
                 Widget::Breakdown(w) => w.aggregation(&self.scopes),
+                Widget::UnionBreakdown(w) => w.union_aggregation(&self.scopes,&self.properties)?,
                 Widget::MultiBreakdown(w) => w.aggregation(&self.scopes,&self.properties)?,
             };
             if let Value::Object(named) = raw {
@@ -95,6 +97,7 @@ impl<'a> Dashboard<'a> {
                 Widget::Funnel(w) => w.extract(aggs), Widget::Geo(w) => w.extract(aggs),
                 Widget::Table(w) => w.extract(aggs), Widget::Heatmap(w) => w.extract(&self.scopes,aggs),
                 Widget::Retention(w) => w.extract(&self.scopes,aggs), Widget::Breakdown(w) => w.extract(&self.scopes,aggs),
+                Widget::UnionBreakdown(w) => w.extract_union(&self.scopes,&self.properties,aggs)?,
                 Widget::MultiBreakdown(w) => w.extract(&self.scopes,&self.properties,aggs)?,
             };
         }
