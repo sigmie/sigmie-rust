@@ -153,12 +153,12 @@ fn named_periods_follow_local_calendar_transitions() {
 #[tokio::test]
 #[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
 async fn event_funnel_and_geo_cells() -> Result<(),Box<dyn std::error::Error>> {
-    use sigmie::{engine::{Client,Document,Engine,Refresh}, analytics::{Funnel,Geo},search::{Field,Properties,parse_filter}};
+    use sigmie::{engine::{Client,Document,Engine,Refresh}, analytics::{Funnel,Geo,Heatmap,Scopes},search::{Field,Properties,parse_filter}};
     let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?,Engine::Elasticsearch)?;
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
     let index = format!("sigmie-events-{}-{nonce}",std::process::id());
     client.create_index(&index,&json!({"number_of_replicas":0}),&json!({"properties":{
-        "created_at":{"type":"date"},"location":{"type":"geo_point"},"event":{"type":"keyword"}
+        "created_at":{"type":"date"},"location":{"type":"geo_point"},"event":{"type":"keyword"},"region":{"type":"keyword"},"device":{"type":"keyword"}
     }})).await?;
     let result = async {
         let mut docs = Vec::new();
@@ -168,6 +168,9 @@ async fn event_funnel_and_geo_cells() -> Result<(),Box<dyn std::error::Error>> {
                 0 | 1 => doc["location"]=json!({"lat":52.37,"lon":4.90}),
                 2 => doc["location"]=json!({"lat":40.71,"lon":-74.0}),
                 _ => {}
+            }
+            if let Some((region,device)) = [("US","mobile"),("US","mobile"),("US","desktop"),("EU","mobile")].get(i) {
+                doc["region"]=json!(region); doc["device"]=json!(device);
             }
             docs.push(Document::new(doc));
         }
@@ -180,20 +183,31 @@ async fn event_funnel_and_geo_cells() -> Result<(),Box<dyn std::error::Error>> {
         let funnel=Funnel{name:"signup",date_field:"created_at",from:"2024-01-01",to:"2024-01-04",steps};
         let geo=Geo{name:"areas",date_field:funnel.date_field,from:funnel.from,to:funnel.to,field:"location",
             precision:5,size:None,metric:Metric::CountDocumentsWith("created_at")};
+        let map=Heatmap{name:"regions",from:funnel.from,to:funnel.to,date_field:funnel.date_field,row_field:"region",col_field:"device",metric:geo.metric,row_limit:10u32.try_into()?,col_limit:10u32.try_into()?};
+        let scopes = Scopes::default();
         let mut aggs=funnel.aggregation();
+        aggs["regions"]=map.aggregation(&scopes)?["regions"].clone();
         aggs["areas"]=geo.aggregation()?["areas"].clone();
         let response=client.search(&index,&json!({"size":0,"aggs":aggs})).await?;
         let a=&response.raw()["aggregations"];
-        Ok::<_,Box<dyn std::error::Error>>((funnel.extract(a),geo.extract(a)))
+        Ok::<_,Box<dyn std::error::Error>>((funnel.extract(a),geo.extract(a),map.extract(&scopes,a)))
     }.await;
     let cleanup=client.delete_index(&index).await;
-    let (funnel,geo)=result?;
+    let (funnel,geo,map)=result?;
     cleanup?;
     assert_eq!(funnel,json!({"type":"funnel","steps":[
         {"label":"visited","count":4,"conversion":1.0,"step_conversion":1.0},
         {"label":"signed","count":2,"conversion":0.5,"step_conversion":0.5},
         {"label":"paid","count":1,"conversion":0.25,"step_conversion":0.5}
     ]}));
+    assert_eq!(map["type"],"heatmap");
+    let mut counts=std::collections::BTreeMap::new();
+    for row in map["rows"].as_array().unwrap() {
+        for cell in row["cells"].as_array().unwrap() {
+            counts.insert((row["key"].as_str().unwrap(),cell["key"].as_str().unwrap()),cell["count"].as_u64().unwrap());
+        }
+    }
+    assert_eq!(counts,std::collections::BTreeMap::from([(("US","mobile"),2),(("US","desktop"),1),(("EU","mobile"),1)]));
     assert_eq!(geo["type"],"geo");
     let cells=geo["buckets"].as_array().unwrap();
     assert_eq!(cells.iter().map(|b|b["count"].as_u64().unwrap()).collect::<Vec<_>>(),[2,1]);
@@ -209,4 +223,24 @@ fn empty_first_funnel_step_has_no_conversion_rate() {
     assert!(result["steps"][1]["conversion"].is_null());
     assert!(result["steps"][1]["step_conversion"].is_null());
     assert_eq!(result["steps"][2]["step_conversion"],0.5);
+}
+
+#[test]
+fn heatmap_preserves_nested_row_scope_and_filters_nested_items() {
+    use sigmie::analytics::{Heatmap,Scopes};
+    let scopes=Scopes{nested:vec!["tickets".into()],items:std::collections::BTreeMap::from([
+        ("tickets".into(),json!({"term":{"tickets.open":true}}))
+    ])};
+    let map=Heatmap{name:"sales",from:"2024-01-01",to:"2024-01-04",date_field:"date",row_field:"tickets.region",
+        col_field:"tickets.open",metric:Metric::Sum("tickets.price"),row_limit:10u32.try_into().unwrap(),col_limit:10u32.try_into().unwrap()};
+    let raw=map.aggregation(&scopes).unwrap();
+    let nested=&raw["sales"]["aggs"]["nested.tickets"];
+    assert_eq!(nested["nested"],json!({"path":"tickets"}));
+    assert_eq!(nested["aggs"]["items"]["filter"],json!({"term":{"tickets.open":true}}));
+    let metric=&nested["aggs"]["items"]["aggs"]["rows"]["aggs"]["cols"]["aggs"]["metric"];
+    assert_eq!(metric,json!({"sum":{"field":"tickets.price"}}));
+    let data=json!({"sales":{"nested.tickets":{"items":{"rows":{"buckets":[{"key":"EU","doc_count":2,
+        "cols":{"buckets":[{"key":1,"key_as_string":"true","doc_count":2,"metric":{"value":75}}]}}]}}}}});
+    assert_eq!(map.extract(&scopes,&data)["rows"][0]["cells"][0],json!({"key":true,"count":2,"value":75}));
+    assert!(Heatmap{col_field:"device",..map}.aggregation(&scopes).is_err());
 }

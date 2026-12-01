@@ -1,5 +1,7 @@
 //! Scalar analytics on root-level fields with an explicit time window.
 mod period;
+mod heatmap;
+pub use heatmap::{Heatmap, Scopes};
 pub use period::Period;
 use serde_json::{Value, json};
 
