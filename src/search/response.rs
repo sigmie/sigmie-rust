@@ -3,8 +3,11 @@ use serde_json::{Value, json};
 pub(super) fn check(v: &Value) -> Result<(), String> {
     let shards = &v["_shards"];
     let clusters = &v["_clusters"];
-    if !v["error"].is_null() || v["status"].as_u64().unwrap_or(200) >= 400 {
+    if !v["error"].is_null() {
         return Err(v["error"].to_string());
+    }
+    if let Some(status) = v["status"].as_u64().filter(|status| *status >= 400) {
+        return Err(format!("Search returned HTTP {status}."));
     }
     if v["timed_out"] == true
         || shards["failed"].as_u64().unwrap_or(0) > 0
@@ -20,6 +23,41 @@ pub(super) fn check(v: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+/// Preserve object-shaped hit metadata when reading JSON exported from PHP arrays.
+fn normalize_hit_maps(hit: &mut Value) {
+    for key in ["_source", "fields", "highlight", "inner_hits"] {
+        if let Some(value) = hit.get_mut(key) && value.is_array() {
+            let Value::Array(items) = value.take() else { unreachable!() };
+            *value = Value::Object(items.into_iter().enumerate()
+                .map(|(index, item)| (index.to_string(), item)).collect());
+        }
+    }
+    if let Some(groups) = hit.get_mut("inner_hits").and_then(Value::as_object_mut) {
+        for group in groups.values_mut() {
+            if let Some(hits) = group.pointer_mut("/hits/hits").and_then(Value::as_array_mut) {
+                for hit in hits { normalize_hit_maps(hit); }
+            }
+        }
+    }
+}
+
+pub(super) fn summary(response: &Value) -> Value {
+    let hits = &response["hits"];
+    let mut rows = hits["hits"].as_array().cloned().unwrap_or_default();
+    for hit in &mut rows { normalize_hit_maps(hit); }
+    let total = &hits["total"];
+    let mut summary = json!({
+        "hits": rows, "total": total.as_u64().or_else(|| total["value"].as_u64()),
+        "total_relation": total["relation"], "max_score": hits["max_score"],
+        "timed_out": response["timed_out"].as_bool().unwrap_or(false),
+        "processing_time_ms": response["took"].as_u64().unwrap_or(0),
+    });
+    for key in ["_shards", "terminated_early"] {
+        if let Some(value) = response.get(key) { summary[key] = value.clone(); }
+    }
+    summary
+}
+
 pub(super) fn hide_vectors(hit: &mut Value) {
     if let Some(source) = hit.get_mut("_source").and_then(Value::as_object_mut) {
         source.remove("_embeddings");

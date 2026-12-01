@@ -861,3 +861,37 @@ fn custom_metric_and_facet_collisions() {
         json!({"dell":2})
     );
 }
+
+#[test]
+fn formats_mixed_multi_search_responses_and_rejects_failed_slots() {
+    use sigmie::{engine::Engine, search::{MultiSearch, Properties, Search}};
+    let properties = Properties::default();
+    let mut batch = MultiSearch::new();
+    batch.add("characters","keyword",Search::new(&properties))
+        .raw("characters","all",json!({"query":{"match_all":{}}}));
+    let hit = json!({"_id":"1","_source":{"name":"Mickey"}});
+    let raw = json!({"responses":[
+        {"hits":{"hits":[hit],"total":{"value":1,"relation":"eq"}}},
+        {"hits":{"hits":[hit,{"_id":"2","_source":{"name":"Donald"},"fields":[],"inner_hits":{
+            "comments":{"hits":{"hits":[{"_source":[],"highlight":[]}]}}
+        }}],"total":2},"took":3,"_shards":{"successful":1,"total":1},"terminated_early":false}
+    ]});
+    let results = batch.format_response(Engine::Elasticsearch, &raw).unwrap();
+    let second = &results.results[1].1;
+    assert_eq!(results.results[0].1["hits"][0]["_source"]["name"], "Mickey");
+    assert_eq!(second["total"], 2);
+    assert_eq!(second["processing_time_ms"],3);
+    assert_eq!(second["_shards"],raw["responses"][1]["_shards"]);
+    assert_eq!(second["timed_out"],false);
+    assert_eq!(second["hits"].as_array().unwrap().len(),2);
+    assert_eq!(second["hits"][1]["fields"],json!({}));
+    assert_eq!(second["hits"][1]["inner_hits"]["comments"]["hits"]["hits"][0],
+        json!({"_source":{},"highlight":{}}));
+    assert!(results.results.get(2).is_none());
+    for failure in [json!({"timed_out":true}),json!({"status":404}),json!({"error":{"type":"missing"}})] {
+        let mut failed = raw.clone();
+        failed["responses"][1] = failure;
+        assert!(batch.format_response(Engine::OpenSearch, &failed).is_err());
+    }
+    assert!(batch.format_response(Engine::Elasticsearch,&json!({"responses":[]})).is_err());
+}

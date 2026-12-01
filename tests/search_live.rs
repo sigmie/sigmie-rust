@@ -396,3 +396,39 @@ async fn lazy_multi_search_visits_each_entry_in_order() -> Result<(), Box<dyn st
     for index in created { client.delete_index(index).await?; }
     result
 }
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH or SIGMIE_TEST_OPENSEARCH"]
+// PHP MultiSearchTest::legacy_multisearch_formatter_formats_elasticsearch_responses
+async fn formats_existing_multi_search_engine_response() -> Result<(), Box<dyn std::error::Error>> {
+    use sigmie::{engine::{Client,Document,Engine,MultiSearchRequest,Refresh}, search::{MultiSearch,Search}};
+    let engine = if std::env::var_os("SIGMIE_TEST_OPENSEARCH").is_some() { Engine::OpenSearch } else { Engine::Elasticsearch };
+    let client = Client::new(&endpoint(), engine)?;
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let index = format!("sigmie-format-{}-{nonce}", std::process::id());
+    client.create_index(&index,&json!({"number_of_replicas":0}),&json!({"properties":{"name":{"type":"text"}}})).await?;
+    let result = async {
+        let docs = ["Mickey","Donald"].map(|name| Document::new(json!({"name":name})).with_id(name));
+        client.collection(&index).with_refresh(Refresh::Immediate).merge(&docs).await?;
+        let props = Properties::new([Field::new("name","text")]);
+        let mut search = Search::new(&props);
+        search.query("Mickey");
+        search.size = 1;
+        let query = json!({"query":{"match_all":{}}});
+        let bodies = [MultiSearchRequest::new(&index,search.build(false)?.value),
+            MultiSearchRequest::new(&index,query.clone())];
+        let responses: Vec<_> = client.multi_search(&bodies).await?.into_iter().map(|r| r.into_raw()).collect();
+        let mut batch = MultiSearch::new();
+        batch.add(&index,"keyword",search).raw(&index,"all",query);
+        let formatted = batch.format_response(engine,&json!({"responses":responses}))?;
+        let all = &formatted.results[1].1;
+        assert_eq!(formatted.results[0].1["hits"][0]["_source"]["name"],"Mickey");
+        assert_eq!(all["total"],2);
+        assert_eq!(all["timed_out"],false);
+        assert_eq!(all["hits"].as_array().unwrap().len(),2);
+        assert!(formatted.results.get(2).is_none());
+        Ok::<(),Box<dyn std::error::Error>>(())
+    }.await;
+    client.delete_index(&index).await?;
+    result
+}

@@ -69,6 +69,31 @@ impl<'a> MultiSearch<'a> {
         Ok(())
     }
 
+    /// Format an existing engine multi-search response in the order of this batch.
+    /// Raw query entries use Sigmie's compact search summary.
+    pub fn format_response(&self, engine: crate::engine::Engine, raw: &Value) -> Result<MultiSearchResults, String> {
+        super::response::check(raw)?;
+        let responses = raw["responses"].as_array().ok_or("Expected multi-search responses.")?;
+        if responses.len() != self.entries.len() {
+            return Err("Multi-search response count differs from request.".into());
+        }
+        let mut results = Vec::with_capacity(responses.len());
+        for ((name, _, entry), response) in self.entries.iter().zip(responses) {
+            if !response.is_object() { return Err("Expected a search response object.".into()); }
+            super::response::check(response)?;
+            let value = match entry {
+                Entry::Search(search) => {
+                    let status = response["status"].as_u64().unwrap_or(200);
+                    search.bound_to(engine).format_response(response, None,
+                        u16::try_from(status).map_err(|_| "Invalid HTTP status.")?)?
+                }
+                Entry::Raw(_) => super::response::summary(response),
+            };
+            results.push((name.clone(), value));
+        }
+        Ok(MultiSearchResults { results })
+    }
+
     pub async fn execute(&self, client: &Client) -> Result<MultiSearchResults, Error> {
         let mut requests = vec![];
         let mut plans = vec![];

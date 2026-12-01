@@ -211,8 +211,8 @@ impl<'a> Search<'a> {
         super::response::check(hits)?;
         let facet_response = facet_response.unwrap_or(hits);
         super::response::check(facet_response)?;
-        let mut found = hits["hits"]["hits"].as_array().cloned().unwrap_or_default();
-        for hit in &mut found {
+        let mut out = super::response::summary(hits);
+        for hit in out["hits"].as_array_mut().expect("search summary contains a hit list") {
             if self.retrieve.is_none() && self.properties.0.is_empty() {
                 super::response::hide_vectors(hit);
             }
@@ -221,27 +221,29 @@ impl<'a> Search<'a> {
                 super::response::format_highlights(hit, self.properties, options);
             }
         }
-        let total = &hits["hits"]["total"];
-        let count = total.as_u64().or_else(|| total["value"].as_u64());
+        let count = out["total"].as_u64();
         let size = self.size as u64;
         let pages = if self.collapse.is_some()
-            || total["relation"] == "gte"
+            || out["total_relation"] == "gte"
             || hits["terminated_early"] == true
         {
             None
         } else {
             count.map(|n| if size == 0 { 1 } else { n.div_ceil(size) })
         };
-        let mut out = json!({"hits":found,"processing_time_ms":hits["took"].as_u64().unwrap_or(0),"total":count,"total_relation":total["relation"],"max_score":hits["hits"]["max_score"],"timed_out":hits["timed_out"].as_bool().unwrap_or(false),
-            "code":status,"semantic":false,"query_strings":self.inputs.iter().map(|q|&q.text).collect::<Vec<_>>(),
-            "filter_string":self.filters,"facets_string":self.facets,"sort_string":self.sort,"page":if self.search_after.is_some(){None}else{Some(self.from.checked_div(self.size).unwrap_or(0)+1)},
-            "per_page":self.size,"total_pages":pages,"errors":plan.request.errors,"autocomplete":hits["suggest"].get("autocompletion").cloned().unwrap_or_else(||json!([])),
-            "facets":super::response::facets(self.properties,&plan.facet_fields,&facet_response["aggregations"],&plan.aliases)?});
-        for key in ["_shards", "terminated_early"] {
-            if let Some(v) = hits.get(key) {
-                out[key] = v.clone();
-            }
-        }
+        out["code"] = json!(status);
+        out["semantic"] = json!(false);
+        out["query_strings"] = self.inputs.iter().map(|q| json!(q.text)).collect();
+        out["filter_string"] = json!(self.filters);
+        out["facets_string"] = json!(self.facets);
+        out["sort_string"] = json!(self.sort);
+        out["page"] = json!(self.search_after.is_none().then(|| self.from.checked_div(self.size).unwrap_or(0) + 1));
+        out["per_page"] = json!(self.size);
+        out["total_pages"] = json!(pages);
+        out["errors"] = json!(plan.request.errors);
+        out["autocomplete"] = hits["suggest"].get("autocompletion").cloned().unwrap_or_else(||json!([]));
+        out["facets"] = super::response::facets(self.properties, &plan.facet_fields,
+            &facet_response["aggregations"], &plan.aliases)?;
         Ok(out)
     }
     pub(super) fn field_queries(
