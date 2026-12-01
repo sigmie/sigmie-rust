@@ -1,0 +1,2802 @@
+{
+    "mappings": {
+        "name": {
+            "type": "text",
+            "meta": {
+                "type": "text"
+            }
+        },
+        "description": {
+            "type": "text",
+            "meta": {
+                "type": "text"
+            }
+        },
+        "category": {
+            "type": "text",
+            "meta": {
+                "type": "text"
+            },
+            "fields": {
+                "sortable": {
+                    "type": "keyword",
+                    "meta": {
+                        "type": "keyword"
+                    },
+                    "normalizer": "sortable_field_normalizer"
+                },
+                "keyword": {
+                    "type": "keyword"
+                }
+            }
+        },
+        "code": {
+            "type": "keyword",
+            "meta": {
+                "type": "keyword"
+            },
+            "normalizer": "code_field_normalizer"
+        },
+        "active": {
+            "type": "boolean",
+            "meta": {
+                "type": "boolean"
+            }
+        },
+        "stock": {
+            "type": "integer",
+            "meta": {
+                "type": "integer"
+            }
+        },
+        "price": {
+            "type": "float",
+            "meta": {
+                "type": "float"
+            }
+        },
+        "created_at": {
+            "type": "date",
+            "meta": {
+                "type": "date"
+            },
+            "format": "strict_date_optional_time_nanos"
+        },
+        "color": {
+            "type": "text",
+            "meta": {
+                "type": "category"
+            },
+            "fields": {
+                "sortable": {
+                    "type": "keyword",
+                    "meta": {
+                        "type": "keyword"
+                    },
+                    "normalizer": "sortable_field_normalizer"
+                },
+                "keyword": {
+                    "type": "keyword"
+                }
+            }
+        }
+    },
+    "index_body": {
+        "settings": {
+            "analysis": {
+                "analyzer": {
+                    "default": {
+                        "tokenizer": "standard",
+                        "char_filter": [],
+                        "filter": []
+                    }
+                },
+                "filter": [],
+                "char_filter": [],
+                "tokenizer": {
+                    "standard": {
+                        "type": "standard",
+                        "max_token_length": 255
+                    }
+                },
+                "normalizer": {
+                    "sortable_field_normalizer": {
+                        "type": "custom",
+                        "char_filter": [],
+                        "filter": [
+                            "lowercase"
+                        ]
+                    },
+                    "code_field_normalizer": {
+                        "type": "custom",
+                        "char_filter": [],
+                        "filter": [
+                            "lowercase"
+                        ]
+                    }
+                }
+            },
+            "number_of_shards": 1,
+            "number_of_replicas": 2
+        },
+        "mappings": {
+            "properties": {
+                "name": {
+                    "type": "text",
+                    "meta": {
+                        "type": "text"
+                    }
+                },
+                "description": {
+                    "type": "text",
+                    "meta": {
+                        "type": "text"
+                    }
+                },
+                "category": {
+                    "type": "text",
+                    "meta": {
+                        "type": "text"
+                    },
+                    "fields": {
+                        "sortable": {
+                            "type": "keyword",
+                            "meta": {
+                                "type": "keyword"
+                            },
+                            "normalizer": "sortable_field_normalizer"
+                        },
+                        "keyword": {
+                            "type": "keyword"
+                        }
+                    }
+                },
+                "code": {
+                    "type": "keyword",
+                    "meta": {
+                        "type": "keyword"
+                    },
+                    "normalizer": "code_field_normalizer"
+                },
+                "active": {
+                    "type": "boolean",
+                    "meta": {
+                        "type": "boolean"
+                    }
+                },
+                "stock": {
+                    "type": "integer",
+                    "meta": {
+                        "type": "integer"
+                    }
+                },
+                "price": {
+                    "type": "float",
+                    "meta": {
+                        "type": "float"
+                    }
+                },
+                "created_at": {
+                    "type": "date",
+                    "meta": {
+                        "type": "date"
+                    },
+                    "format": "strict_date_optional_time_nanos"
+                },
+                "color": {
+                    "type": "text",
+                    "meta": {
+                        "type": "category"
+                    },
+                    "fields": {
+                        "sortable": {
+                            "type": "keyword",
+                            "meta": {
+                                "type": "keyword"
+                            },
+                            "normalizer": "sortable_field_normalizer"
+                        },
+                        "keyword": {
+                            "type": "keyword"
+                        }
+                    }
+                },
+                "_embeddings": {
+                    "type": "object",
+                    "properties": {}
+                }
+            },
+            "_meta": {
+                "created_by": "sigmie",
+                "lib_version": "dev-master",
+                "language": "no_lang"
+            }
+        }
+    },
+    "index_body_lowercase_analysis": {
+        "analyzer": {
+            "default": {
+                "tokenizer": "standard",
+                "char_filter": [],
+                "filter": [
+                    "lowercase_m8kmzrey"
+                ]
+            }
+        },
+        "filter": {
+            "lowercase_m8kmzrey": {
+                "type": "lowercase"
+            }
+        },
+        "char_filter": [],
+        "tokenizer": {
+            "standard": {
+                "type": "standard",
+                "max_token_length": 255
+            }
+        },
+        "normalizer": {
+            "sortable_field_normalizer": {
+                "type": "custom",
+                "char_filter": [],
+                "filter": [
+                    "lowercase"
+                ]
+            },
+            "code_field_normalizer": {
+                "type": "custom",
+                "char_filter": [],
+                "filter": [
+                    "lowercase"
+                ]
+            }
+        }
+    },
+    "search_plain": {
+        "query": {
+            "bool": {
+                "must": [
+                    {
+                        "bool": {
+                            "filter": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "match_all": {
+                                                    "boost": 1
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    {
+                        "bool": {
+                            "should": [
+                                {
+                                    "bool": {
+                                        "should": [
+                                            {
+                                                "function_score": {
+                                                    "query": {
+                                                        "bool": {
+                                                            "should": [
+                                                                {
+                                                                    "match_none": {
+                                                                        "boost": 1
+                                                                    }
+                                                                },
+                                                                {
+                                                                    "match": {
+                                                                        "name": {
+                                                                            "query": "mickey",
+                                                                            "boost": 1,
+                                                                            "analyzer": "default"
+                                                                        }
+                                                                    }
+                                                                },
+                                                                {
+                                                                    "match": {
+                                                                        "description": {
+                                                                            "query": "mickey",
+                                                                            "boost": 1,
+                                                                            "analyzer": "default"
+                                                                        }
+                                                                    }
+                                                                },
+                                                                {
+                                                                    "match": {
+                                                                        "category": {
+                                                                            "query": "mickey",
+                                                                            "boost": 1,
+                                                                            "analyzer": "default"
+                                                                        }
+                                                                    }
+                                                                },
+                                                                {
+                                                                    "term": {
+                                                                        "code": {
+                                                                            "value": "mickey",
+                                                                            "boost": 1
+                                                                        }
+                                                                    }
+                                                                },
+                                                                {
+                                                                    "prefix": {
+                                                                        "code": {
+                                                                            "value": "mickey",
+                                                                            "boost": 1
+                                                                        }
+                                                                    }
+                                                                },
+                                                                {
+                                                                    "match": {
+                                                                        "color": {
+                                                                            "query": "mickey",
+                                                                            "boost": 1,
+                                                                            "analyzer": "default"
+                                                                        }
+                                                                    }
+                                                                },
+                                                                {
+                                                                    "term": {
+                                                                        "color.keyword": {
+                                                                            "value": "mickey",
+                                                                            "boost": 1
+                                                                        }
+                                                                    }
+                                                                },
+                                                                {
+                                                                    "match_phrase_prefix": {
+                                                                        "color": {
+                                                                            "query": "mickey",
+                                                                            "boost": 1,
+                                                                            "analyzer": "default"
+                                                                        }
+                                                                    }
+                                                                },
+                                                                {
+                                                                    "match_bool_prefix": {
+                                                                        "color": {
+                                                                            "query": "mickey",
+                                                                            "boost": 1,
+                                                                            "analyzer": "default"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            ],
+                                                            "boost": 1
+                                                        }
+                                                    },
+                                                    "boost": 1,
+                                                    "script_score": {
+                                                        "script": {
+                                                            "source": "return _score * params.multiplier;",
+                                                            "params": {
+                                                                "multiplier": 1
+                                                            }
+                                                        }
+                                                    },
+                                                    "boost_mode": "replace"
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    }
+                ],
+                "boost": 1
+            }
+        },
+        "from": 0,
+        "size": 20,
+        "min_score": 0,
+        "sort": [
+            "_score"
+        ],
+        "aggs": {
+            "all": {
+                "global": {}
+            }
+        },
+        "_source": [
+            "name",
+            "description",
+            "category",
+            "code",
+            "active",
+            "stock",
+            "price",
+            "created_at",
+            "color"
+        ],
+        "track_total_hits": true
+    },
+    "search_fields_weight": {
+        "query": {
+            "bool": {
+                "must": [
+                    {
+                        "bool": {
+                            "filter": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "match_all": {
+                                                    "boost": 1
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    {
+                        "bool": {
+                            "should": [
+                                {
+                                    "bool": {
+                                        "should": [
+                                            {
+                                                "function_score": {
+                                                    "query": {
+                                                        "bool": {
+                                                            "should": [
+                                                                {
+                                                                    "match_none": {
+                                                                        "boost": 1
+                                                                    }
+                                                                },
+                                                                {
+                                                                    "bool": {
+                                                                        "must": [
+                                                                            {
+                                                                                "match": {
+                                                                                    "name": {
+                                                                                        "query": "mickey",
+                                                                                        "boost": 1,
+                                                                                        "analyzer": "default"
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        ],
+                                                                        "boost": 2
+                                                                    }
+                                                                }
+                                                            ],
+                                                            "boost": 1
+                                                        }
+                                                    },
+                                                    "boost": 1,
+                                                    "script_score": {
+                                                        "script": {
+                                                            "source": "return _score * params.multiplier;",
+                                                            "params": {
+                                                                "multiplier": 1
+                                                            }
+                                                        }
+                                                    },
+                                                    "boost_mode": "replace"
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    }
+                ],
+                "boost": 1
+            }
+        },
+        "from": 0,
+        "size": 20,
+        "min_score": 0,
+        "sort": [
+            "_score"
+        ],
+        "aggs": {
+            "all": {
+                "global": {}
+            }
+        },
+        "_source": [
+            "name"
+        ],
+        "track_total_hits": true
+    },
+    "search_empty": {
+        "query": {
+            "bool": {
+                "must": [
+                    {
+                        "bool": {
+                            "filter": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "match_all": {
+                                                    "boost": 1
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    {
+                        "bool": {
+                            "boost": 1
+                        }
+                    }
+                ],
+                "boost": 1
+            }
+        },
+        "from": 0,
+        "size": 20,
+        "min_score": 0,
+        "sort": [
+            "_score"
+        ],
+        "aggs": {
+            "all": {
+                "global": {}
+            }
+        },
+        "_source": [
+            "name",
+            "description",
+            "category",
+            "code",
+            "active",
+            "stock",
+            "price",
+            "created_at",
+            "color"
+        ],
+        "track_total_hits": true
+    },
+    "search_filter_sort": {
+        "query": {
+            "bool": {
+                "must": [
+                    {
+                        "bool": {
+                            "filter": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "term": {
+                                                    "active": {
+                                                        "value": true,
+                                                        "boost": 1
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "range": {
+                                                    "stock": {
+                                                        "relation": "intersects",
+                                                        "boost": 1,
+                                                        "gte": "2"
+                                                    }
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    {
+                        "bool": {
+                            "boost": 1
+                        }
+                    }
+                ],
+                "boost": 1
+            }
+        },
+        "from": 1,
+        "size": 5,
+        "min_score": 0,
+        "sort": [
+            {
+                "category.sortable": "desc"
+            },
+            {
+                "price": "asc"
+            }
+        ],
+        "aggs": {
+            "all": {
+                "global": {}
+            }
+        },
+        "_source": [
+            "name",
+            "description",
+            "category",
+            "code",
+            "active",
+            "stock",
+            "price",
+            "created_at",
+            "color"
+        ],
+        "track_total_hits": true
+    },
+    "search_facets": {
+        "query": {
+            "bool": {
+                "must": [
+                    {
+                        "bool": {
+                            "filter": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "match_all": {
+                                                    "boost": 1
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    {
+                        "bool": {
+                            "boost": 1
+                        }
+                    }
+                ],
+                "boost": 1
+            }
+        },
+        "from": 0,
+        "size": 20,
+        "min_score": 0,
+        "sort": [
+            "_score"
+        ],
+        "aggs": {
+            "color": {
+                "filter": {
+                    "bool": {
+                        "must": [
+                            {
+                                "match_all": {
+                                    "boost": 1
+                                }
+                            }
+                        ],
+                        "boost": 1
+                    }
+                },
+                "aggs": {
+                    "color": {
+                        "terms": {
+                            "field": "color.keyword",
+                            "size": 10
+                        }
+                    }
+                }
+            },
+            "code": {
+                "filter": {
+                    "bool": {
+                        "must": [
+                            {
+                                "bool": {
+                                    "must": [
+                                        {
+                                            "term": {
+                                                "color.keyword": {
+                                                    "value": "red",
+                                                    "boost": 1
+                                                }
+                                            }
+                                        }
+                                    ],
+                                    "boost": 1
+                                }
+                            }
+                        ],
+                        "boost": 1
+                    }
+                },
+                "aggs": {
+                    "code": {
+                        "terms": {
+                            "field": "code",
+                            "size": 10
+                        }
+                    }
+                }
+            }
+        },
+        "_source": [
+            "name",
+            "description",
+            "category",
+            "code",
+            "active",
+            "stock",
+            "price",
+            "created_at",
+            "color"
+        ],
+        "track_total_hits": true,
+        "post_filter": {
+            "bool": {
+                "must": [
+                    {
+                        "bool": {
+                            "must": [
+                                {
+                                    "term": {
+                                        "color.keyword": {
+                                            "value": "red",
+                                            "boost": 1
+                                        }
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    }
+                ],
+                "boost": 1
+            }
+        }
+    },
+    "facet_search": {
+        "query": {
+            "bool": {
+                "must": [
+                    {
+                        "bool": {
+                            "filter": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "match_all": {
+                                                    "boost": 1
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    {
+                        "bool": {
+                            "boost": 1
+                        }
+                    }
+                ],
+                "boost": 1
+            }
+        },
+        "from": 0,
+        "size": 0,
+        "min_score": 0,
+        "sort": [
+            "_score"
+        ],
+        "aggs": {
+            "color": {
+                "filter": {
+                    "bool": {
+                        "must": [
+                            {
+                                "match_all": {
+                                    "boost": 1
+                                }
+                            }
+                        ],
+                        "boost": 1
+                    }
+                },
+                "aggs": {
+                    "color": {
+                        "terms": {
+                            "field": "color.keyword",
+                            "size": 10
+                        }
+                    }
+                }
+            },
+            "code": {
+                "filter": {
+                    "bool": {
+                        "must": [
+                            {
+                                "bool": {
+                                    "must": [
+                                        {
+                                            "term": {
+                                                "color.keyword": {
+                                                    "value": "red",
+                                                    "boost": 1
+                                                }
+                                            }
+                                        }
+                                    ],
+                                    "boost": 1
+                                }
+                            }
+                        ],
+                        "boost": 1
+                    }
+                },
+                "aggs": {
+                    "code": {
+                        "terms": {
+                            "field": "code",
+                            "size": 10
+                        }
+                    }
+                }
+            }
+        },
+        "_source": [
+            "name",
+            "description",
+            "category",
+            "code",
+            "active",
+            "stock",
+            "price",
+            "created_at",
+            "color"
+        ],
+        "track_total_hits": true,
+        "post_filter": {
+            "bool": {
+                "boost": 1
+            }
+        }
+    },
+    "search_noresults": {
+        "query": {
+            "bool": {
+                "must": [
+                    {
+                        "bool": {
+                            "filter": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "match_all": {
+                                                    "boost": 1
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    {
+                        "bool": {
+                            "should": [
+                                {
+                                    "match_none": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    }
+                ],
+                "boost": 1
+            }
+        },
+        "from": 0,
+        "size": 20,
+        "min_score": 0,
+        "sort": [
+            "_score"
+        ],
+        "aggs": {
+            "all": {
+                "global": {}
+            }
+        },
+        "_source": [
+            "name",
+            "description",
+            "category",
+            "code",
+            "active",
+            "stock",
+            "price",
+            "created_at",
+            "color"
+        ],
+        "track_total_hits": true
+    },
+    "facet_properties": {
+        "keyword": {
+            "type": "keyword",
+            "meta": {
+                "type": "keyword"
+            },
+            "normalizer": "keyword_field_normalizer"
+        },
+        "text": {
+            "type": "text",
+            "meta": {
+                "type": "text"
+            },
+            "fields": {
+                "keyword": {
+                    "type": "keyword"
+                }
+            }
+        },
+        "count": {
+            "type": "integer",
+            "meta": {
+                "type": "integer"
+            }
+        }
+    },
+    "search_stats_facets": {
+        "query": {
+            "bool": {
+                "must": [
+                    {
+                        "bool": {
+                            "filter": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "match_all": {
+                                                    "boost": 1
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    {
+                        "bool": {
+                            "should": [
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    }
+                ],
+                "boost": 1
+            }
+        },
+        "from": 0,
+        "size": 0,
+        "min_score": 0,
+        "sort": [
+            "_score"
+        ],
+        "aggs": {
+            "keyword": {
+                "filter": {
+                    "bool": {
+                        "must": [
+                            {
+                                "match_all": {
+                                    "boost": 1
+                                }
+                            }
+                        ],
+                        "boost": 1
+                    }
+                },
+                "aggs": {
+                    "keyword": {
+                        "terms": {
+                            "field": "keyword",
+                            "size": 10
+                        }
+                    }
+                }
+            },
+            "count": {
+                "filter": {
+                    "bool": {
+                        "must": [
+                            {
+                                "match_all": {
+                                    "boost": 1
+                                }
+                            }
+                        ],
+                        "boost": 1
+                    }
+                },
+                "aggs": {
+                    "count": {
+                        "stats": {
+                            "field": "count"
+                        }
+                    }
+                }
+            },
+            "text": {
+                "filter": {
+                    "bool": {
+                        "must": [
+                            {
+                                "match_all": {
+                                    "boost": 1
+                                }
+                            }
+                        ],
+                        "boost": 1
+                    }
+                },
+                "aggs": {
+                    "text": {
+                        "terms": {
+                            "field": "text.keyword",
+                            "size": 10
+                        }
+                    }
+                }
+            }
+        },
+        "_source": [
+            "keyword",
+            "text",
+            "count"
+        ],
+        "track_total_hits": true
+    },
+    "search_keyword_only": {
+        "bool": {
+            "must": [
+                {
+                    "bool": {
+                        "filter": [
+                            {
+                                "bool": {
+                                    "must": [
+                                        {
+                                            "match_all": {
+                                                "boost": 1
+                                            }
+                                        }
+                                    ],
+                                    "boost": 1
+                                }
+                            }
+                        ],
+                        "boost": 1
+                    }
+                },
+                {
+                    "bool": {
+                        "should": [
+                            {
+                                "bool": {
+                                    "should": [
+                                        {
+                                            "function_score": {
+                                                "query": {
+                                                    "bool": {
+                                                        "should": [
+                                                            {
+                                                                "match_none": {
+                                                                    "boost": 1
+                                                                }
+                                                            },
+                                                            {
+                                                                "term": {
+                                                                    "keyword": {
+                                                                        "value": "sport",
+                                                                        "boost": 1
+                                                                    }
+                                                                }
+                                                            },
+                                                            {
+                                                                "prefix": {
+                                                                    "keyword": {
+                                                                        "value": "sport",
+                                                                        "boost": 1
+                                                                    }
+                                                                }
+                                                            },
+                                                            {
+                                                                "match": {
+                                                                    "text": {
+                                                                        "query": "sport",
+                                                                        "boost": 1,
+                                                                        "analyzer": "default"
+                                                                    }
+                                                                }
+                                                            }
+                                                        ],
+                                                        "boost": 1
+                                                    }
+                                                },
+                                                "boost": 1,
+                                                "script_score": {
+                                                    "script": {
+                                                        "source": "return _score * params.multiplier;",
+                                                        "params": {
+                                                            "multiplier": 1
+                                                        }
+                                                    }
+                                                },
+                                                "boost_mode": "replace"
+                                            }
+                                        }
+                                    ],
+                                    "boost": 1
+                                }
+                            }
+                        ],
+                        "boost": 1
+                    }
+                }
+            ],
+            "boost": 1
+        }
+    },
+    "filters": {
+        "active:true": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "term": {
+                                "active": {
+                                    "value": true,
+                                    "boost": 1
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "active:false": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "term": {
+                                "active": {
+                                    "value": false,
+                                    "boost": 1
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "code:abc": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "term": {
+                                "code": {
+                                    "value": "abc",
+                                    "boost": 1
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "code:'Hello World'": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "term": {
+                                "code": {
+                                    "value": "Hello World",
+                                    "boost": 1
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "code:\"x y\"": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "term": {
+                                "code": {
+                                    "value": "x y",
+                                    "boost": 1
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "stock:5": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "term": {
+                                "stock": {
+                                    "value": "5",
+                                    "boost": 1
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "stock>=2": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "range": {
+                                "stock": {
+                                    "relation": "intersects",
+                                    "boost": 1,
+                                    "gte": "2"
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "stock<10": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "range": {
+                                "stock": {
+                                    "relation": "intersects",
+                                    "boost": 1,
+                                    "lt": "10"
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "price>1.5": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "range": {
+                                "price": {
+                                    "relation": "intersects",
+                                    "boost": 1,
+                                    "gt": "1.5"
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "stock:1..10": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "range": {
+                                "stock": {
+                                    "relation": "intersects",
+                                    "boost": 1,
+                                    "gte": "1",
+                                    "lte": "10"
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "created_at:\"2023-01-01\"..\"2023-12-31\"": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "range": {
+                                "created_at": {
+                                    "relation": "intersects",
+                                    "boost": 1,
+                                    "gte": "2023-01-01",
+                                    "lte": "2023-12-31"
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "created_at>=\"2023-05-01\"": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "range": {
+                                "created_at": {
+                                    "relation": "intersects",
+                                    "boost": 1,
+                                    "gte": "2023-05-01"
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "code:[a,b, \"c d\"]": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "terms": {
+                                "code": [
+                                    "a",
+                                    "b",
+                                    "c d"
+                                ],
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "code:*": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "exists": {
+                                "field": "code",
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "category:abc": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "term": {
+                                "category.keyword": {
+                                    "value": "abc",
+                                    "boost": 1
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "name:abc": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "match_none": {
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": [
+                {
+                    "message": "Field name is not filterable.",
+                    "field": "name"
+                },
+                {
+                    "message": "Filter string 'name:abc' couldn't be parsed."
+                }
+            ]
+        },
+        "unknown:1": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "match_none": {
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": [
+                {
+                    "message": "Field unknown does not exist.",
+                    "field": "unknown"
+                },
+                {
+                    "message": "Filter string 'unknown:1' couldn't be parsed."
+                }
+            ]
+        },
+        "_id:abc": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "ids": {
+                                "values": [
+                                    "abc"
+                                ],
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "_id:[a,b]": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "ids": {
+                                "values": [
+                                    "a",
+                                    "b"
+                                ],
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "active:true AND stock>0": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "term": {
+                                "active": {
+                                    "value": true,
+                                    "boost": 1
+                                }
+                            }
+                        },
+                        {
+                            "range": {
+                                "stock": {
+                                    "relation": "intersects",
+                                    "boost": 1,
+                                    "gt": "0"
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "code:a OR code:b": {
+            "query": {
+                "bool": {
+                    "should": [
+                        {
+                            "bool": {
+                                "must": [
+                                    {
+                                        "term": {
+                                            "code": {
+                                                "value": "a",
+                                                "boost": 1
+                                            }
+                                        }
+                                    }
+                                ],
+                                "boost": 1
+                            }
+                        },
+                        {
+                            "bool": {
+                                "must": [
+                                    {
+                                        "term": {
+                                            "code": {
+                                                "value": "b",
+                                                "boost": 1
+                                            }
+                                        }
+                                    }
+                                ],
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "active:true AND NOT stock:0": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "term": {
+                                "active": {
+                                    "value": true,
+                                    "boost": 1
+                                }
+                            }
+                        }
+                    ],
+                    "must_not": [
+                        {
+                            "term": {
+                                "stock": {
+                                    "value": "0",
+                                    "boost": 1
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "NOT code:a": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "bool": {
+                                "must_not": [
+                                    {
+                                        "term": {
+                                            "code": {
+                                                "value": "a",
+                                                "boost": 1
+                                            }
+                                        }
+                                    }
+                                ],
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "active:true AND (code:a OR code:b) AND stock>0": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "term": {
+                                "active": {
+                                    "value": true,
+                                    "boost": 1
+                                }
+                            }
+                        },
+                        {
+                            "bool": {
+                                "should": [
+                                    {
+                                        "bool": {
+                                            "must": [
+                                                {
+                                                    "term": {
+                                                        "code": {
+                                                            "value": "a",
+                                                            "boost": 1
+                                                        }
+                                                    }
+                                                }
+                                            ],
+                                            "boost": 1
+                                        }
+                                    },
+                                    {
+                                        "bool": {
+                                            "must": [
+                                                {
+                                                    "term": {
+                                                        "code": {
+                                                            "value": "b",
+                                                            "boost": 1
+                                                        }
+                                                    }
+                                                }
+                                            ],
+                                            "boost": 1
+                                        }
+                                    }
+                                ],
+                                "boost": 1
+                            }
+                        },
+                        {
+                            "range": {
+                                "stock": {
+                                    "relation": "intersects",
+                                    "boost": 1,
+                                    "gt": "0"
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "code:\"*x*\"": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "wildcard": {
+                                "code": {
+                                    "value": "*x*",
+                                    "boost": 1
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "code:'ab*'": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "wildcard": {
+                                "code": {
+                                    "value": "ab*",
+                                    "boost": 1
+                                }
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "match_all": {
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "stock:abc": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "match_none": {
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": [
+                {
+                    "message": "Invalid integer filter value 'abc' for field stock."
+                },
+                {
+                    "message": "Filter string 'stock:abc' couldn't be parsed."
+                }
+            ]
+        },
+        "code:a code:b": {
+            "exception": "Invalid filter string: 'code:a code:b'"
+        },
+        "code:a AND": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "term": {
+                                "code": {
+                                    "value": "a",
+                                    "boost": 1
+                                }
+                            }
+                        },
+                        {
+                            "match_none": {
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": [
+                {
+                    "message": "Filter string '' couldn't be parsed."
+                }
+            ]
+        },
+        "(code:a": {
+            "exception": "Invalid filter: unbalanced delimiters in '(code:a'."
+        },
+        "active:true and code:a or code:b": {
+            "query": {
+                "bool": {
+                    "should": [
+                        {
+                            "bool": {
+                                "must": [
+                                    {
+                                        "term": {
+                                            "active": {
+                                                "value": true,
+                                                "boost": 1
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "term": {
+                                            "code": {
+                                                "value": "a",
+                                                "boost": 1
+                                            }
+                                        }
+                                    }
+                                ],
+                                "boost": 1
+                            }
+                        },
+                        {
+                            "bool": {
+                                "must": [
+                                    {
+                                        "term": {
+                                            "code": {
+                                                "value": "b",
+                                                "boost": 1
+                                            }
+                                        }
+                                    }
+                                ],
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "NOT (code:a OR code:b)": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "bool": {
+                                "must_not": [
+                                    {
+                                        "bool": {
+                                            "should": [
+                                                {
+                                                    "bool": {
+                                                        "must": [
+                                                            {
+                                                                "term": {
+                                                                    "code": {
+                                                                        "value": "a",
+                                                                        "boost": 1
+                                                                    }
+                                                                }
+                                                            }
+                                                        ],
+                                                        "boost": 1
+                                                    }
+                                                },
+                                                {
+                                                    "bool": {
+                                                        "must": [
+                                                            {
+                                                                "term": {
+                                                                    "code": {
+                                                                        "value": "b",
+                                                                        "boost": 1
+                                                                    }
+                                                                }
+                                                            }
+                                                        ],
+                                                        "boost": 1
+                                                    }
+                                                }
+                                            ],
+                                            "boost": 1
+                                        }
+                                    }
+                                ],
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "created_at:2023": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "match_none": {
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": [
+                {
+                    "message": "Ambiguous date filter value '2023' for field created_at. Quote it for the year (\"2023\"), or use epoch milliseconds."
+                },
+                {
+                    "message": "Filter string 'created_at:2023' couldn't be parsed."
+                }
+            ]
+        },
+        "stock:[1,2]": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "terms": {
+                                "stock": [
+                                    "1",
+                                    "2"
+                                ],
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "category:[a,b]": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "terms": {
+                                "category.keyword": [
+                                    "a",
+                                    "b"
+                                ],
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "category:*": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "exists": {
+                                "field": "category",
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "name:*": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "exists": {
+                                "field": "name",
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": []
+        },
+        "code:a AND NOT unknown:1": {
+            "query": {
+                "bool": {
+                    "must": [
+                        {
+                            "term": {
+                                "code": {
+                                    "value": "a",
+                                    "boost": 1
+                                }
+                            }
+                        },
+                        {
+                            "match_none": {
+                                "boost": 1
+                            }
+                        }
+                    ],
+                    "boost": 1
+                }
+            },
+            "errors": [
+                {
+                    "message": "Field unknown does not exist.",
+                    "field": "unknown"
+                },
+                {
+                    "message": "Filter string 'unknown:1' couldn't be parsed."
+                }
+            ]
+        }
+    },
+    "facets": [
+        {
+            "facets": "color code",
+            "filter": "",
+            "filter_string": "",
+            "filter_errors": [],
+            "aggs": {
+                "color": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "color": {
+                            "terms": {
+                                "field": "color.keyword",
+                                "size": 10
+                            }
+                        }
+                    }
+                },
+                "code": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "code": {
+                            "terms": {
+                                "field": "code",
+                                "size": 10
+                            }
+                        }
+                    }
+                }
+            },
+            "errors": [],
+            "fields": [
+                "color",
+                "code"
+            ]
+        },
+        {
+            "facets": "color code",
+            "filter": "color:red",
+            "filter_string": "(color:red)",
+            "filter_errors": [],
+            "aggs": {
+                "color": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "color": {
+                            "terms": {
+                                "field": "color.keyword",
+                                "size": 10
+                            }
+                        }
+                    }
+                },
+                "code": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "term": {
+                                                    "color.keyword": {
+                                                        "value": "red",
+                                                        "boost": 1
+                                                    }
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "code": {
+                            "terms": {
+                                "field": "code",
+                                "size": 10
+                            }
+                        }
+                    }
+                }
+            },
+            "errors": [],
+            "fields": [
+                "color",
+                "code"
+            ]
+        },
+        {
+            "facets": "color code",
+            "filter": "color:'red' color:'blue' code:x",
+            "filter_string": "(color:'red' AND color:'blue') AND (code:x)",
+            "filter_errors": [],
+            "aggs": {
+                "color": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                },
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "term": {
+                                                    "code": {
+                                                        "value": "x",
+                                                        "boost": 1
+                                                    }
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "color": {
+                            "terms": {
+                                "field": "color.keyword",
+                                "size": 10
+                            }
+                        }
+                    }
+                },
+                "code": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "term": {
+                                                    "color.keyword": {
+                                                        "value": "red",
+                                                        "boost": 1
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "term": {
+                                                    "color.keyword": {
+                                                        "value": "blue",
+                                                        "boost": 1
+                                                    }
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                },
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "code": {
+                            "terms": {
+                                "field": "code",
+                                "size": 10
+                            }
+                        }
+                    }
+                }
+            },
+            "errors": [],
+            "fields": [
+                "color",
+                "code"
+            ]
+        },
+        {
+            "facets": "code:5",
+            "filter": "",
+            "filter_string": "",
+            "filter_errors": [],
+            "aggs": {
+                "code": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "code": {
+                            "terms": {
+                                "field": "code",
+                                "size": 5
+                            }
+                        }
+                    }
+                }
+            },
+            "errors": [],
+            "fields": [
+                "code"
+            ]
+        },
+        {
+            "facets": "code:5,asc",
+            "filter": "",
+            "filter_string": "",
+            "filter_errors": [],
+            "aggs": {
+                "code": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "code": {
+                            "terms": {
+                                "field": "code",
+                                "order": {
+                                    "_key": "asc"
+                                },
+                                "size": 5
+                            }
+                        }
+                    }
+                }
+            },
+            "errors": [],
+            "fields": [
+                "code"
+            ]
+        },
+        {
+            "facets": "stock code",
+            "filter": "stock>2 code:a",
+            "filter_string": "(stock>2) AND (code:a)",
+            "filter_errors": [],
+            "aggs": {
+                "stock": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                },
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "term": {
+                                                    "code": {
+                                                        "value": "a",
+                                                        "boost": 1
+                                                    }
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "stock": {
+                            "stats": {
+                                "field": "stock"
+                            }
+                        }
+                    }
+                },
+                "code": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "range": {
+                                                    "stock": {
+                                                        "relation": "intersects",
+                                                        "boost": 1,
+                                                        "gt": "2"
+                                                    }
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                },
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "code": {
+                            "terms": {
+                                "field": "code",
+                                "size": 10
+                            }
+                        }
+                    }
+                }
+            },
+            "errors": [],
+            "fields": [
+                "stock",
+                "code"
+            ]
+        },
+        {
+            "facets": "nope code",
+            "filter": "",
+            "filter_string": "",
+            "filter_errors": [],
+            "aggs": {
+                "code": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "code": {
+                            "terms": {
+                                "field": "code",
+                                "size": 10
+                            }
+                        }
+                    }
+                }
+            },
+            "errors": [
+                {
+                    "message": "Field nope does not exist.",
+                    "field": "nope"
+                }
+            ],
+            "fields": [
+                "code"
+            ]
+        },
+        {
+            "facets": "name",
+            "filter": "",
+            "filter_string": "",
+            "filter_errors": [],
+            "aggs": [],
+            "errors": [
+                {
+                    "message": "The field 'name' does not support facets.",
+                    "field": "name"
+                }
+            ],
+            "fields": []
+        },
+        {
+            "facets": "code",
+            "filter": "code:a AND code:b",
+            "filter_string": "",
+            "filter_errors": [
+                {
+                    "message": "Facet filter string cannot contain logical operators (AND, OR, AND NOT): 'code:a AND code:b'"
+                }
+            ],
+            "aggs": {
+                "code": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "code": {
+                            "terms": {
+                                "field": "code",
+                                "size": 10
+                            }
+                        }
+                    }
+                }
+            },
+            "errors": [],
+            "fields": [
+                "code"
+            ]
+        },
+        {
+            "facets": "code",
+            "filter": "(code:a)",
+            "filter_string": "",
+            "filter_errors": [
+                {
+                    "message": "Facet filter string cannot contain parenthetic expressions: '(code:a)'"
+                }
+            ],
+            "aggs": {
+                "code": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "code": {
+                            "terms": {
+                                "field": "code",
+                                "size": 10
+                            }
+                        }
+                    }
+                }
+            },
+            "errors": [],
+            "fields": [
+                "code"
+            ]
+        },
+        {
+            "facets": "code active",
+            "filter": "active:true",
+            "filter_string": "(active:true)",
+            "filter_errors": [],
+            "aggs": {
+                "code": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "term": {
+                                                    "active": {
+                                                        "value": true,
+                                                        "boost": 1
+                                                    }
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "code": {
+                            "terms": {
+                                "field": "code",
+                                "size": 10
+                            }
+                        }
+                    }
+                }
+            },
+            "errors": [
+                {
+                    "message": "The field 'active' does not support facets.",
+                    "field": "active"
+                }
+            ],
+            "fields": [
+                "code"
+            ]
+        },
+        {
+            "facets": "color",
+            "filter": "NOT color:red",
+            "filter_string": "(NOT color:red)",
+            "filter_errors": [],
+            "aggs": {
+                "color": {
+                    "filter": {
+                        "bool": {
+                            "must": [
+                                {
+                                    "match_all": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    "aggs": {
+                        "color": {
+                            "terms": {
+                                "field": "color.keyword",
+                                "size": 10
+                            }
+                        }
+                    }
+                }
+            },
+            "errors": [],
+            "fields": [
+                "color"
+            ]
+        }
+    ],
+    "sorts": {
+        "category:desc": {
+            "sort": [
+                {
+                    "category.sortable": "desc"
+                }
+            ],
+            "errors": []
+        },
+        "category:asc price:asc": {
+            "sort": [
+                {
+                    "category.sortable": "asc"
+                },
+                {
+                    "price": "asc"
+                }
+            ],
+            "errors": []
+        },
+        "category": {
+            "sort": [
+                {
+                    "category.sortable": "asc"
+                }
+            ],
+            "errors": []
+        },
+        "_score": {
+            "sort": [
+                "_score"
+            ],
+            "errors": []
+        },
+        "_score:desc": {
+            "sort": [
+                {
+                    "_score": "desc"
+                }
+            ],
+            "errors": []
+        },
+        "_score:asc": {
+            "sort": [],
+            "errors": [
+                {
+                    "message": "_score cannot be sorted in ascending order. Use '_score:desc' or '_score' instead.",
+                    "field": "_score",
+                    "direction": "asc"
+                }
+            ]
+        },
+        "_doc": {
+            "sort": [
+                "_doc"
+            ],
+            "errors": []
+        },
+        "_doc:desc": {
+            "sort": [
+                {
+                    "_doc": "desc"
+                }
+            ],
+            "errors": []
+        },
+        "name:asc": {
+            "sort": [],
+            "errors": [
+                {
+                    "message": "Field name is not sortable.",
+                    "field": "name"
+                }
+            ]
+        },
+        "unknown:asc": {
+            "sort": [],
+            "errors": [
+                {
+                    "message": "Field unknown does not exist.",
+                    "field": "unknown"
+                }
+            ]
+        },
+        "stock:up": {
+            "sort": [],
+            "errors": [
+                {
+                    "message": "Invalid direction 'up' for field 'stock'. Use 'asc' or 'desc'.",
+                    "field": "stock",
+                    "direction": "up"
+                }
+            ]
+        },
+        "price asc": {
+            "sort": [
+                {
+                    "price": "asc"
+                }
+            ],
+            "errors": [
+                {
+                    "message": "Invalid sort 'price asc': attach the direction to its field with a colon, e.g. 'field:asc' (not 'field asc'). Use 'field:asc' or 'field:desc', and separate multiple sorts with spaces, e.g. 'price:asc name:desc'.",
+                    "token": "asc"
+                }
+            ]
+        },
+        "": {
+            "sort": [
+                "_score"
+            ],
+            "errors": []
+        },
+        "created_at:desc stock": {
+            "sort": [
+                {
+                    "created_at": "desc"
+                },
+                {
+                    "stock": "asc"
+                }
+            ],
+            "errors": []
+        },
+        "code:asc": {
+            "sort": [
+                {
+                    "code": "asc"
+                }
+            ],
+            "errors": []
+        },
+        "active:desc": {
+            "sort": [
+                {
+                    "active": "desc"
+                }
+            ],
+            "errors": []
+        }
+    }
+}

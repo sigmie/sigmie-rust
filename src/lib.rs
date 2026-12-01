@@ -1,0 +1,2 @@
+//! Sigmie search for Elasticsearch and OpenSearch.
+pub mod vector;
