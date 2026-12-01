@@ -1,8 +1,10 @@
 //! Analytics widgets over an explicit time window.
 mod breakdown;
 mod dashboard;
+mod grouped_metrics;
 pub use breakdown::{Breakdown, Direction, MultiBreakdown};
 pub use dashboard::{Dashboard, Widget};
+pub use grouped_metrics::{GroupedMetric, GroupedMetrics};
 mod period;
 mod heatmap;
 mod retention;
@@ -39,7 +41,11 @@ impl<'a> Metric<'a> {
     }
 
     pub fn aggregation(self) -> Value {
-        let (name, field) = self.parts();
+        self.aggregation_on(self.parts().1)
+    }
+
+    fn aggregation_on(self, field: &str) -> Value {
+        let (name, _) = self.parts();
         match self {
             Self::CountDocumentsWith(_) => json!({"filter":{"exists":{"field":field,"boost":1}}}),
             Self::CountValues(_) => json!({"value_count":{"field":field}}),

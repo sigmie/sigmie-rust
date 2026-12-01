@@ -538,3 +538,457 @@ async fn union_breakdown_combines_fields_once_per_document() -> Result<(),Box<dy
     client.delete_index(&index).await?;
     result
 }
+
+fn grouped_metrics_fixture<'a>(name: &'a str, group_by: &'a str, metrics: &'a [sigmie::analytics::GroupedMetric<'a>]) -> sigmie::analytics::GroupedMetrics<'a> {
+    use sigmie::analytics::{Direction, GroupedMetrics};
+    GroupedMetrics {
+        name, date_field:"created_at", from:"2024-01-01", to:"2024-01-04", group_by, metrics,
+        sort_metric:"count", limit:10.try_into().unwrap(), direction:Direction::Descending,
+        min_count:None, bucket_aliases:&[], aliases_only:false,
+    }
+}
+
+fn grouped_row_keys(widget: &Value) -> Vec<&str> {
+    widget["rows"].as_array().unwrap().iter().map(|row| row["key"].as_str().unwrap()).collect()
+}
+
+async fn grouped_metrics_index(label: &str, mappings: &Value) -> Result<(sigmie::engine::Client, String),Box<dyn std::error::Error>> {
+    use sigmie::engine::{Client, Engine};
+    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?,Engine::Elasticsearch)?;
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let index = format!("sigmie-grouped-{label}-{}-{nonce}",std::process::id());
+    client.create_index(&index,&json!({"number_of_replicas":0}),&json!({"properties":mappings})).await?;
+    Ok((client,index))
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+async fn grouped_metrics_ranks_sales_and_merges_alias_populations() -> Result<(),Box<dyn std::error::Error>> {
+    use sigmie::analytics::{Dashboard, Direction, GroupedMetric, GroupedMetrics, Widget};
+    use sigmie::engine::{Document, Refresh};
+    use sigmie::search::Properties;
+
+    let mappings = json!({"created_at":{"type":"date"},"amount":{"type":"integer"},
+        "product":{"type":"text","fields":{"keyword":{"type":"keyword"}}}});
+    let (client,index) = grouped_metrics_index("sales", &mappings).await?;
+    let result = async {
+        let collection = client.collection(&index).with_refresh(Refresh::Immediate);
+        let docs = [(1,100,"A"),(1,50,"B"),(2,200,"A"),(3,30,"B"),(3,70,"A")].map(|(day,amount,product)|
+            Document::new(json!({"created_at":format!("2024-01-{day:02}"),"amount":amount,"product":product})));
+        collection.merge(&docs).await?;
+
+        let avg = GroupedMetric {key:"avg_amount",label:Some("Average amount"),metric:Some(Metric::Avg("amount"))};
+        let count = GroupedMetric {key:"count",label:Some("Count"),metric:None};
+        let orders = GroupedMetric {key:"orders",label:Some("Orders"),metric:None};
+        let revenue = GroupedMetric {key:"revenue",label:None,metric:Some(Metric::Sum("amount"))};
+        let count_and_avg = [count,avg];
+        let revenue_only = [revenue];
+        let missing = [GroupedMetric {key:"avg",label:None,metric:Some(Metric::Avg("unmapped"))}];
+        let mut dashboard = Dashboard::default();
+        dashboard.properties = Properties::from_raw(&mappings);
+        let configurations: [(_, &[_], _, _); 6] = [
+            ("ranked",&count_and_avg,"count",2),
+            ("custom_count",&[orders,avg],"orders",2),
+            ("fallback_count",&[avg,orders],"count",2),
+            ("fallback_metric",&revenue_only,"count",2),
+            ("default_metrics",&[],"count",2),
+            ("minimum",&count_and_avg,"count",3),
+        ];
+        for (name,metrics,sort_metric,min_count) in configurations {
+            dashboard.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric,min_count:Some(min_count),
+                ..grouped_metrics_fixture(name,"product",metrics)}));
+        }
+        dashboard.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:"avg",
+            ..grouped_metrics_fixture("unmeasured","product",&missing)}));
+        let base = dashboard.execute(&client,&index).await?;
+
+        let aliases: &[(&str,&[Value])] = &[("Failed",&[json!("Cancelled by Driver"),json!("Incomplete")])];
+        let collision_metrics = ["key", "key_as_string", "doc_count", "limit", "pipeline_limit",
+            "pipeline_limit_pipeline", "population_0", "metric_6b6579", "_key", "_count", "amount.sum"]
+            .map(|key| GroupedMetric {key,..revenue});
+        let mut dashboard = Dashboard::default();
+        dashboard.properties = Properties::from_raw(&mappings);
+        for key in ["key","_key","_count","limit","amount.sum"] {
+            dashboard.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:key,limit:1.try_into()?,
+                ..grouped_metrics_fixture(key,"product",&collision_metrics)}));
+        }
+        let rankings = dashboard.execute(&client,&index).await?;
+
+        collection.merge(&[
+            Document::new(json!({"created_at":"2024-01-02","product":"Cancelled by Driver"})),
+            Document::new(json!({"created_at":"2024-01-02","product":"Cancelled by Driver"})),
+            Document::new(json!({"created_at":"2024-01-02","product":"Incomplete","amount":10})),
+            Document::new(json!({"created_at":"2024-01-02","product":"missing"})),
+        ]).await?;
+        let mut dashboard = Dashboard::default();
+        dashboard.properties = Properties::from_raw(&mappings);
+        dashboard.add(Widget::GroupedMetrics(GroupedMetrics {bucket_aliases:aliases,
+            ..grouped_metrics_fixture("aliased","product",&count_and_avg)}));
+        dashboard.add(Widget::GroupedMetrics(GroupedMetrics {bucket_aliases:aliases, aliases_only:true, min_count:Some(4),
+            ..grouped_metrics_fixture("no_alias","product",&count_and_avg)}));
+        let median = [GroupedMetric {key:"metric_present",label:None,metric:Some(Metric::Median("amount"))}];
+        let max = [GroupedMetric {key:"biggest",label:None,metric:Some(Metric::Max("amount"))}];
+        dashboard.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:"metric_present",limit:1.try_into()?,
+            ..grouped_metrics_fixture("median","product",&median)}));
+        dashboard.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:"biggest",limit:1.try_into()?,direction:Direction::Ascending,
+            ..grouped_metrics_fixture("lowest_max","product",&max)}));
+        let aliased = dashboard.execute(&client,&index).await?;
+
+        let singletons: Vec<_> = (1..=101).map(|id| Document::new(json!({
+            "created_at":"2024-01-02","product":format!("singleton-{id}"),"amount":1000
+        }))).collect();
+        collection.merge(&singletons).await?;
+        let mut dashboard = Dashboard::default();
+        dashboard.properties = Properties::from_raw(&mappings);
+        dashboard.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:"revenue",limit:1.try_into()?,
+            min_count:Some(2),..grouped_metrics_fixture("eligible","product",&revenue_only)}));
+        let eligible = dashboard.execute(&client,&index).await?;
+        Ok::<_,Box<dyn std::error::Error>>((base,rankings,aliased,eligible))
+    }.await;
+    client.delete_index(&index).await?;
+    let (base,rankings,aliased,eligible) = result?;
+
+    let ranked = &base["ranked"];
+    assert_eq!(ranked["type"],"grouped_metrics");
+    assert_eq!(ranked["group_by"],"product.keyword");
+    assert_eq!(grouped_row_keys(ranked),["A","B"]);
+    let first = &ranked["rows"][0];
+    assert_eq!(first["count"],3);
+    assert_eq!(first["value"],3);
+    assert_eq!(first["metrics"]["count"],3);
+    assert_eq!(first["metrics"]["avg_amount"].as_f64(), Some(123.33333333333333));
+    assert_eq!(first["metric_populations"],json!({
+        "count":{"document_count":3,"value_count":3,"field":""},
+        "avg_amount":{"document_count":3,"value_count":3,"field":"amount"}
+    }));
+    assert_eq!(ranked["rows"][1]["metrics"],json!({"count":2,"avg_amount":40.0}));
+    for name in ["custom_count","fallback_count"] {
+        assert_eq!(base[name]["sort_metric"],"orders");
+        assert_eq!(grouped_row_keys(&base[name]),["A","B"]);
+        assert_eq!(base[name]["rows"][0]["metrics"]["orders"],3);
+        assert_eq!(base[name]["rows"][1]["metrics"]["orders"],2);
+    }
+    assert_eq!(base["fallback_metric"]["sort_metric"],"revenue");
+    assert_eq!(base["fallback_metric"]["rows"][0]["metrics"]["revenue"],370.0);
+    assert_eq!(base["default_metrics"]["sort_metric"],"count");
+    assert_eq!(base["default_metrics"]["rows"][0]["metrics"]["count"],3);
+    assert_eq!(grouped_row_keys(&base["minimum"]),["A"]);
+
+    for key in ["key","_key","_count","limit","amount.sum"] {
+        let row = &rankings[key]["rows"][0];
+        assert_eq!(row["key"],"A");
+        assert_eq!(row["count"],3);
+        assert_eq!(row["value"],370.0);
+        for metric in row["metrics"].as_object().unwrap().values() {
+            assert_eq!(metric,370.0);
+        }
+        assert_eq!(row["metric_populations"]["key"]["value_count"],3);
+    }
+    let rows = aliased["aliased"]["rows"].as_array().unwrap();
+    let failed = rows.iter().find(|row| row["key"] == "Failed").unwrap();
+    assert_eq!(failed["count"],3);
+    assert_eq!(failed["metrics"]["avg_amount"],10.0);
+    assert_eq!(failed["metric_populations"]["avg_amount"],json!({"document_count":3,"value_count":1,"field":"amount"}));
+    assert_eq!(failed["source_keys"],json!(["Failed","Cancelled by Driver","Incomplete"]));
+    assert!(rows.iter().all(|row| row["key"] != "Cancelled by Driver" && row["key"] != "Incomplete"));
+    assert_eq!(aliased["no_alias"]["rows"],json!([]));
+    assert_eq!(aliased["no_alias"]["bucket_aliases_only"],true);
+    assert_eq!(grouped_row_keys(&aliased["median"]),["A"]);
+    assert_eq!(grouped_row_keys(&aliased["lowest_max"]),["Incomplete"]);
+    assert_eq!(grouped_row_keys(&base["unmeasured"]),["A","B"]);
+    assert!(base["unmeasured"]["rows"].as_array().unwrap().iter().all(|row| row["value"].is_null()));
+    assert_eq!(grouped_row_keys(&eligible["eligible"]),["A"]);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+async fn grouped_metrics_counts_documents_and_values_in_their_scopes() -> Result<(),Box<dyn std::error::Error>> {
+    use sigmie::analytics::{Dashboard, Direction, GroupedMetric, GroupedMetrics, Widget};
+    use sigmie::engine::{Document, Refresh};
+    use sigmie::search::{Properties, query};
+
+    let mappings = json!({
+        "created_at":{"type":"date"},"mrr":{"type":"integer"},
+        "tickets":{"type":"nested","properties":{"category":{"type":"keyword"},"status":{"type":"keyword"},"hours":{"type":"integer"}}},
+        "subscriptions":{"type":"nested","properties":{"product":{"type":"keyword"},"amount":{"type":"integer"}}}
+    });
+    let (client,index) = grouped_metrics_index("nested",&mappings).await?;
+    let result = async {
+        let collection = client.collection(&index).with_refresh(Refresh::Immediate);
+        collection.merge(&[
+            Document::new(json!({"created_at":"2024-01-01","mrr":100,"tickets":[
+                {"category":"billing","status":"open","hours":2},{"category":"billing","status":"closed","hours":3},
+                {"category":"bug","status":"open","hours":1}],"subscriptions":[{"product":"crm","amount":30}]})),
+            Document::new(json!({"created_at":"2024-01-02","mrr":20,"tickets":[
+                {"category":"billing","status":"closed","hours":5}],"subscriptions":[{"product":"crm","amount":10},{"product":"bi","amount":5}]})),
+            Document::new(json!({"created_at":"2024-01-03","mrr":50,"tickets":[],"subscriptions":[{"product":"bi","amount":7}]})),
+        ]).await?;
+        let metrics = [
+            GroupedMetric {key:"customers",label:None,metric:None},
+            GroupedMetric {key:"mrr",label:None,metric:Some(Metric::Sum("mrr"))},
+            GroupedMetric {key:"hours",label:None,metric:Some(Metric::Sum("tickets.hours"))},
+            GroupedMetric {key:"crm",label:None,metric:Some(Metric::Sum("subscriptions.amount"))},
+        ];
+        let group = grouped_metrics_fixture("categories","tickets.category",&metrics);
+        let aliases: &[(&str,&[Value])] = &[("Active",&[json!("billing"),json!("bug")])];
+        let mut dashboard = Dashboard::default();
+        dashboard.properties = Properties::from_raw(&mappings);
+        dashboard.scopes.nested = vec!["tickets".into(),"subscriptions".into()];
+        dashboard.scopes.items.insert("subscriptions".into(),query::term("subscriptions.product",json!("crm")));
+        dashboard.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:"mrr",direction:Direction::Ascending,..group}));
+        dashboard.add(Widget::GroupedMetrics(GroupedMetrics {name:"customers",sort_metric:"customers",..group}));
+        let unfiltered = dashboard.execute(&client,&index).await?;
+        let mut filtered = Dashboard::default();
+        filtered.properties = dashboard.properties;
+        filtered.scopes = dashboard.scopes;
+        filtered.scopes.items.insert("tickets".into(),query::term("tickets.status",json!("open")));
+        filtered.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:"crm",bucket_aliases:aliases,..group}));
+        let filtered = filtered.execute(&client,&index).await?;
+        Ok::<_,Box<dyn std::error::Error>>((unfiltered,filtered))
+    }.await;
+    client.delete_index(&index).await?;
+    let (unfiltered,filtered) = result?;
+    assert_eq!(grouped_row_keys(&unfiltered["categories"]),["bug","billing"]);
+    assert_eq!(grouped_row_keys(&unfiltered["customers"]),["billing","bug"]);
+    let rows = &unfiltered["categories"]["rows"];
+    assert_eq!(rows[0]["metrics"],json!({"customers":1,"mrr":100.0,"hours":1.0,"crm":30.0}));
+    assert_eq!(rows[1],json!({"key":"billing","count":3,"value":120.0,
+        "metrics":{"customers":2,"mrr":120.0,"hours":10.0,"crm":40.0},
+        "metric_populations":{
+            "customers":{"document_count":2,"value_count":2,"field":""},
+            "mrr":{"document_count":2,"value_count":2,"field":"mrr"},
+            "hours":{"document_count":3,"value_count":3,"field":"tickets.hours"},
+            "crm":{"document_count":2,"value_count":2,"field":"subscriptions.amount"}
+        }}));
+    assert_eq!(grouped_row_keys(&filtered["categories"]),["Active"]);
+    assert_eq!(filtered["categories"]["rows"][0]["count"],2);
+    assert_eq!(filtered["categories"]["rows"][0]["metrics"],json!({"customers":1,"mrr":100.0,"hours":3.0,"crm":30.0}));
+    assert_eq!(filtered["categories"]["rows"][0]["metric_populations"]["customers"],json!({"document_count":1,"value_count":1,"field":""}));
+    Ok(())
+}
+
+#[test]
+fn grouped_metrics_preserves_nulls_integer_ranks_and_native_ties() {
+    use sigmie::analytics::{Dashboard, Direction, GroupedMetric, GroupedMetrics, Widget};
+
+    let metrics = [
+        GroupedMetric {key:"orders",label:Some("0"),metric:None},
+        GroupedMetric {key:" avg ",label:Some("   "),metric:Some(Metric::Avg("amount"))},
+    ];
+    let lone = [metrics[1]];
+    let zero = [GroupedMetric {key:"0",label:Some("Orders"),metric:None}];
+    let blank = [GroupedMetric {key:" ",label:None,metric:Some(Metric::Sum("amount"))}];
+    let aliases: &[(&str,&[Value])] = &[("0",&[json!("none")])];
+    let mut dashboard = Dashboard::default();
+    dashboard.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:"avg",
+        ..grouped_metrics_fixture("descending","product",&metrics)}));
+    dashboard.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:"avg",direction:Direction::Ascending,
+        ..grouped_metrics_fixture("ascending","product",&lone)}));
+    dashboard.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:"0",min_count:Some(0),bucket_aliases:aliases,
+        ..grouped_metrics_fixture("zero","product",&zero)}));
+    dashboard.add(Widget::GroupedMetrics(grouped_metrics_fixture("ties","product",&blank)));
+    let request = dashboard.request().unwrap();
+    assert_eq!(request["aggs"]["zero"]["aggs"]["groups"]["terms"]["min_doc_count"],0);
+    let response = dashboard.format_response(&json!({"aggregations":{
+        "descending":{"groups":{"buckets":[
+            {"key":"A","doc_count":4,"avg":{"value":null}},
+            {"key":"B","doc_count":2,"avg":{"value":10}},
+            {"key":"C","doc_count":1,"avg":{"value":3}}
+        ]}},
+        "ascending":{"groups":{"buckets":[
+            {"key":"A","doc_count":4,"avg":{"value":null}},
+            {"key":"B","doc_count":2,"avg":{"value":10}},
+            {"key":"C","doc_count":1,"avg":{"value":3}}
+        ]}},
+        "zero":{"groups":{"buckets":[
+            {"key":"a","doc_count":9007199254740992u64},
+            {"key":"z","doc_count":9007199254740993u64}
+        ]},"alias_0":{"doc_count":0}},
+        "ties":{"groups":{"buckets":[
+            {"key":2,"doc_count":1},{"key":10,"doc_count":1},
+            {"key":"10","doc_count":1},{"key":"2","doc_count":1},
+            {"key":true,"doc_count":1},{"key":false,"doc_count":1},
+            {"key":1.2345678901234567,"doc_count":1}
+        ]}}
+    }})).unwrap();
+
+    assert_eq!(grouped_row_keys(&response["descending"]),["B","C","A"]);
+    assert_eq!(grouped_row_keys(&response["ascending"]),["C","B","A"]);
+    for name in ["descending","ascending"] {
+        assert_eq!(response[name]["rows"][2]["value"],Value::Null);
+        assert_eq!(response[name]["rows"][2]["metrics"]["avg"],Value::Null);
+        assert_eq!(response[name]["rows"][2]["metric_populations"]["avg"]["value_count"],0);
+    }
+    assert_eq!(response["descending"]["rows"][2]["metrics"]["orders"],4);
+    assert_eq!(response["descending"]["metrics"],json!([
+        {"key":"orders","label":"0","metric":"count","field":""},
+        {"key":"avg","label":"avg","metric":"avg","field":"amount"}
+    ]));
+    assert_eq!(grouped_row_keys(&response["zero"]),["z","a","0"]);
+    assert_eq!(response["zero"]["bucket_aliases"],json!({"0":["none"]}));
+    assert_eq!(response["zero"]["rows"][0]["metrics"],json!({"0":9007199254740993u64}));
+    assert_eq!(response["zero"]["rows"][0]["metric_populations"],json!({
+        "0":{"document_count":9007199254740993u64,"value_count":9007199254740993u64,"field":""}
+    }));
+    assert_eq!(grouped_row_keys(&response["ties"]),["2","10","10","2","true","false","1.2345678901234567"]);
+    assert_eq!(response["ties"]["metrics"],json!([{"key":"count","label":"Count","metric":"count","field":""}]));
+}
+
+#[test]
+fn grouped_metrics_keeps_metric_aggregations_and_trimmed_alias_values() {
+    use sigmie::analytics::{Dashboard, GroupedMetric, GroupedMetrics, Widget};
+
+    let count = GroupedMetric {key:"orders",label:None,metric:None};
+    let names = ["key","metric_6b6579","population_0","limit","pipeline_limit","pipeline_limit_pipeline","metric_present","pipeline_metric_present"];
+    let metrics = names.map(|key| GroupedMetric {key,label:None,metric:Some(Metric::Avg("amount"))});
+    let count_only = [count];
+    let count_key = [GroupedMetric {key:"count",..metrics[0]}];
+    let aliases: &[(&str,&[Value])] = &[
+        ("EU",&[json!("Germany")]),(" EU",&[json!("France")]),
+        ("Inactive",&[json!(false),json!(true)]),
+    ];
+    let mut dashboard = Dashboard::default();
+    dashboard.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:"key",
+        ..grouped_metrics_fixture("collisions","product",&metrics)}));
+    dashboard.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:"orders",bucket_aliases:aliases,
+        ..grouped_metrics_fixture("trimmed","product",&count_only)}));
+    dashboard.add(Widget::GroupedMetrics(grouped_metrics_fixture("custom_count","product",&count_key)));
+    let request = dashboard.request().unwrap();
+
+    let terms = &request["aggs"]["collisions"]["aggs"]["groups"];
+    assert_eq!(terms["terms"]["order"],json!([{"pipeline_metric_present_pipeline":"desc"},{"metric_6b6579_metric":"desc"}]));
+    let aggs = &terms["aggs"];
+    assert_eq!(aggs["metric_6b6579_metric"],json!({"avg":{"field":"amount"}}));
+    assert_eq!(aggs["metric_6b6579"],json!({"avg":{"field":"amount"}}));
+    assert_eq!(aggs["population_0"],json!({"avg":{"field":"amount"}}));
+    assert_eq!(aggs["population_0_population"],json!({"value_count":{"field":"amount"}}));
+    assert_eq!(aggs["limit"],json!({"avg":{"field":"amount"}}));
+    assert_eq!(aggs["pipeline_limit_pipeline_pipeline"]["bucket_sort"]["size"],10);
+    assert_eq!(request["aggs"]["custom_count"]["aggs"]["groups"]["terms"]["order"],
+        json!([{"metric_present":"desc"},{"count":"desc"}]));
+
+    let aggs = &request["aggs"]["trimmed"]["aggs"];
+    assert_eq!(aggs["groups"]["terms"]["order"],json!({"_count":"desc"}));
+    assert_eq!(aggs["groups"]["terms"]["exclude"],json!(["EU","Germany","France","Inactive",false,true]));
+    assert_eq!(aggs["alias_0"]["filter"]["terms"]["product"],json!(["EU","Germany","France"]));
+    assert_eq!(aggs["alias_1"]["filter"]["terms"]["product"],json!(["Inactive",false,true]));
+    let response = dashboard.format_response(&json!({"aggregations":{"trimmed":{"alias_0":{"doc_count":2}}}})).unwrap();
+    assert_eq!(response["trimmed"]["rows"][0]["key"],"EU");
+    assert_eq!(response["trimmed"]["rows"][0]["source_keys"],json!(["EU","Germany","France"]));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+async fn grouped_metrics_supports_mapped_terms_and_explicit_field_counts() -> Result<(),Box<dyn std::error::Error>> {
+    use sigmie::analytics::{Dashboard, Direction, GroupedMetric, GroupedMetrics, Widget};
+    use sigmie::engine::{Document, Refresh};
+    use sigmie::search::Properties;
+
+    let mappings = json!({
+        "created_at":{"type":"date","format":"strict_date_optional_time_nanos"},
+        "group":{"type":"keyword"},
+        "code":{"type":"keyword"},
+        "status":{"type":"integer"},"number":{"type":"integer"},"active":{"type":"boolean"},
+        "amount":{"type":"integer"},"rank_amount":{"type":"integer"},
+        "rank_group":{"type":"keyword"},"rank_value":{"type":"integer"},
+        "normalized":{"type":"keyword","normalizer":"lowercase"},
+        "category":{"type":"text","fields":{"keyword":{"type":"keyword","normalizer":"lowercase"}}},
+        "message":{"type":"text","fields":{"keyword":{"type":"keyword","ignore_above":2}}},
+        "padded":{"type":"keyword"},"tied_text":{"type":"keyword"},"tied_number":{"type":"integer"}
+    });
+    let (client,index) = grouped_metrics_index("terms",&mappings).await?;
+    let result = async {
+        let collection = client.collection(&index).with_refresh(Refresh::Immediate);
+        collection.merge(&[
+            Document::new(json!({"created_at":["2024-01-01","2024-01-02"],"group":"a","rank_amount":1,"rank_group":"present","rank_value":7,
+                "status":200,"number":1,"active":false,"normalized":"ΟΣ","category":"A",
+                "amount":[2,2,3],"message":"a long message","padded":"a","tied_text":"2","tied_number":10})),
+            Document::new(json!({"created_at":"2024-01-01","group":"a","rank_amount":2,
+                "status":201,"number":2,"normalized":"οσ","message":"ok","padded":" a " })),
+            Document::new(json!({"created_at":"2024-01-01","group":"b","rank_amount":100,"code":["x","y"],
+                "status":404,"number":3,"active":true,"normalized":"other","category":"b",
+                "amount":[4,5],"padded":" a ","tied_text":"10","tied_number":2})),
+            Document::new(json!({"created_at":"2024-01-02","group":"z","rank_amount":50,"rank_group":"missing"})),
+        ]).await?;
+        let aliases: [(&str,&[(&str,&[Value])],bool); 9] = [
+            ("normalized",&[("Merged",&[json!("ΟΣ")])],false),
+            ("category",&[("Combined",&[json!("A")])],false),
+            ("padded",&[("Padded",&[json!(" a ")])],false),
+            ("status",&[("Success",&[json!(200),json!(201)])],false),
+            ("number",&[("10",&[json!(1),json!(2)])],true),
+            ("overflow",&[("99999999999999",&[json!(1)])],true),
+            ("opening",&[("Opening day",&[json!("2024-01-01")])],true),
+            ("dates",&[("Opening day",&[json!("2024-01-01")])],false),
+            ("boolean_alias",&[("Enabled",&[json!(true)])],false),
+        ];
+        let mut dashboard = Dashboard::default();
+        dashboard.properties = Properties::from_raw(&mappings);
+        for (name,bucket_aliases,aliases_only) in aliases {
+            let group_by = match name {
+                "overflow" => "number",
+                "opening" | "dates" => "created_at",
+                "boolean_alias" => "active",
+                _ => name,
+            };
+            dashboard.add(Widget::GroupedMetrics(GroupedMetrics {bucket_aliases,aliases_only,to:"2024-01-02",
+                ..grouped_metrics_fixture(name,group_by,&[])}));
+        }
+        for field in ["active","tied_text","tied_number"] {
+            dashboard.add(Widget::GroupedMetrics(grouped_metrics_fixture(field,field,&[])));
+        }
+        let counts = [
+            [GroupedMetric {key:"codes",label:None,metric:Some(Metric::CountValues("code"))}],
+            [GroupedMetric {key:"message",label:None,metric:Some(Metric::CountValues("message"))}],
+            [GroupedMetric {key:"values",label:None,metric:Some(Metric::CountValues("amount"))}],
+            [GroupedMetric {key:"_count",label:None,metric:Some(Metric::Sum("rank_amount"))}],
+            [GroupedMetric {key:"_key",label:None,metric:Some(Metric::Sum("rank_amount"))}],
+            [GroupedMetric {key:"biggest",label:None,metric:Some(Metric::Max("rank_value"))}],
+        ];
+        for (i,metric) in counts.iter().enumerate() {
+            let key = metric[0].key;
+            let group_by = if key == "biggest" { "rank_group" } else { "group" };
+            let direction = if i == counts.len() - 1 { Direction::Ascending } else { Direction::Descending };
+            dashboard.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:key,limit:1.try_into()?,direction,
+                ..grouped_metrics_fixture(key,group_by,metric)}));
+        }
+        Ok::<_,Box<dyn std::error::Error>>(dashboard.execute(&client,&index).await?)
+    }.await;
+    client.delete_index(&index).await?;
+    let output = result?;
+
+    assert_eq!(grouped_row_keys(&output["normalized"]),["Merged","other"]);
+    assert_eq!(output["normalized"]["rows"][0]["count"],2);
+    assert_eq!(grouped_row_keys(&output["category"]),["b","Combined"]);
+    assert_eq!(output["category"]["group_by"],"category.keyword");
+    assert_eq!(grouped_row_keys(&output["padded"]),["Padded","a"]);
+    assert_eq!(output["padded"]["rows"][0]["count"],2);
+    assert_eq!(grouped_row_keys(&output["status"]),["Success","404"]);
+    assert_eq!(output["status"]["rows"][0]["count"],2);
+    assert_eq!(output["status"]["rows"][0]["source_keys"],json!(["200","201"]));
+    assert_eq!(grouped_row_keys(&output["number"]),["10"]);
+    assert_eq!(output["number"]["rows"][0]["count"],2);
+    assert_eq!(grouped_row_keys(&output["overflow"]),["99999999999999"]);
+    assert_eq!(output["overflow"]["rows"][0]["source_keys"],json!(["1"]));
+    assert_eq!(grouped_row_keys(&output["opening"]),["Opening day"]);
+    assert_eq!(output["opening"]["rows"][0]["count"],3);
+    assert_eq!(grouped_row_keys(&output["dates"]),["Opening day","2024-01-02T00:00:00.000Z"]);
+    assert_eq!(grouped_row_keys(&output["active"]),["false","true"]);
+    assert_eq!(grouped_row_keys(&output["boolean_alias"]),["false","Enabled"]);
+    assert_eq!(output["boolean_alias"]["rows"][1]["source_keys"],json!([true]));
+    assert_eq!(grouped_row_keys(&output["tied_text"]),["10","2"]);
+    assert_eq!(grouped_row_keys(&output["tied_number"]),["2","10"]);
+
+    assert_eq!(grouped_row_keys(&output["codes"]),["b"]);
+    assert_eq!(output["codes"]["rows"][0]["metrics"]["codes"],2);
+    assert_eq!(output["codes"]["rows"][0]["metric_populations"]["codes"],json!({"document_count":1,"value_count":2,"field":"code"}));
+    assert_eq!(grouped_row_keys(&output["message"]),["a"]);
+    assert_eq!(output["message"]["rows"][0]["metrics"]["message"],2);
+    assert_eq!(output["message"]["rows"][0]["metric_populations"]["message"]["field"],"message");
+    assert_eq!(grouped_row_keys(&output["values"]),["a"]);
+    assert_eq!(output["values"]["rows"][0]["metrics"]["values"],3);
+    assert_eq!(grouped_row_keys(&output["_count"]),["b"]);
+    assert_eq!(grouped_row_keys(&output["_key"]),["b"]);
+    assert_eq!(grouped_row_keys(&output["biggest"]),["present"]);
+    Ok(())
+}

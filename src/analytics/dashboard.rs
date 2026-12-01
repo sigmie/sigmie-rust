@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::{Breakdown, MultiBreakdown, Funnel, Geo, Heatmap, Histogram, Kpi, NumericSummary, Retention, Scopes, Table, Trend};
+use super::{Breakdown, MultiBreakdown, Funnel, Geo, GroupedMetrics, Heatmap, Histogram, Kpi, NumericSummary, Retention, Scopes, Table, Trend};
 use crate::{engine::{Client, Error}, search::Properties};
 
 pub enum Widget<'a> {
@@ -20,6 +20,7 @@ pub enum Widget<'a> {
     Breakdown(Breakdown<'a>),
     MultiBreakdown(MultiBreakdown<'a>),
     UnionBreakdown(MultiBreakdown<'a>),
+    GroupedMetrics(GroupedMetrics<'a>),
 }
 
 impl<'a> Widget<'a> {
@@ -30,6 +31,7 @@ impl<'a> Widget<'a> {
             Self::Summary(w) => w.name, Self::Histogram(w) => w.name, Self::Funnel(w) => w.name,
             Self::Geo(w) => w.name, Self::Table(w) => w.name, Self::Heatmap(w) => w.name,
             Self::Retention(w) => w.name, Self::Breakdown(w) => w.name, Self::MultiBreakdown(w) | Self::UnionBreakdown(w) => w.name,
+            Self::GroupedMetrics(w) => w.name,
         }
     }
 }
@@ -71,6 +73,7 @@ impl<'a> Dashboard<'a> {
                 Widget::Breakdown(w) => w.aggregation(&self.scopes),
                 Widget::UnionBreakdown(w) => w.union_aggregation(&self.scopes,&self.properties)?,
                 Widget::MultiBreakdown(w) => w.aggregation(&self.scopes,&self.properties)?,
+                Widget::GroupedMetrics(w) => w.aggregation(&self.scopes, &self.properties),
             };
             if let Value::Object(named) = raw {
                 for (name, mut bucket) in named {
@@ -99,6 +102,7 @@ impl<'a> Dashboard<'a> {
                 Widget::Retention(w) => w.extract(&self.scopes,aggs), Widget::Breakdown(w) => w.extract(&self.scopes,aggs),
                 Widget::UnionBreakdown(w) => w.extract_union(&self.scopes,&self.properties,aggs)?,
                 Widget::MultiBreakdown(w) => w.extract(&self.scopes,&self.properties,aggs)?,
+                Widget::GroupedMetrics(w) => w.extract(&self.scopes, &self.properties, aggs),
             };
         }
         Ok(result)
