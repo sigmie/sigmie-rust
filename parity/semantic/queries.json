@@ -1,0 +1,582 @@
+{
+    "knn_and_exact": {
+        "query": {
+            "bool": {
+                "must": [
+                    {
+                        "bool": {
+                            "filter": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "term": {
+                                                    "brand": {
+                                                        "value": "book",
+                                                        "boost": 1
+                                                    }
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    {
+                        "bool": {
+                            "should": [
+                                {
+                                    "match_none": {
+                                        "boost": 1
+                                    }
+                                },
+                                {
+                                    "nested": {
+                                        "path": "_embeddings.description.exact_dims4_dot_product_script",
+                                        "score_mode": "avg",
+                                        "query": {
+                                            "function_score": {
+                                                "query": {
+                                                    "exists": {
+                                                        "field": "_embeddings.description.exact_dims4_dot_product_script.vector",
+                                                        "boost": 1
+                                                    }
+                                                },
+                                                "boost": 1,
+                                                "script_score": {
+                                                    "script": {
+                                                        "source": "double value = dotProduct(params.query_vector, '_embeddings.description.exact_dims4_dot_product_script.vector'); return value < 0 ? 1 / (1 + -value) : value + 1;",
+                                                        "params": {
+                                                            "query_vector": [
+                                                                1,
+                                                                0,
+                                                                0,
+                                                                0
+                                                            ]
+                                                        }
+                                                    }
+                                                },
+                                                "boost_mode": "multiply"
+                                            }
+                                        },
+                                        "boost": 0.5,
+                                        "ignore_unmapped": true
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    }
+                ],
+                "boost": 1
+            }
+        },
+        "from": 0,
+        "size": 20,
+        "min_score": 0,
+        "sort": [
+            "_score"
+        ],
+        "aggs": {
+            "all": {
+                "global": {}
+            }
+        },
+        "_source": [
+            "title",
+            "description",
+            "cover",
+            "brand"
+        ],
+        "knn": [
+            {
+                "field": "_embeddings.title.m3_efc19_dims4_cosine_avg",
+                "query_vector": [
+                    1,
+                    0,
+                    0,
+                    0
+                ],
+                "k": 10000,
+                "filter": {
+                    "bool": {
+                        "must": [
+                            {
+                                "term": {
+                                    "brand": {
+                                        "value": "book",
+                                        "boost": 1
+                                    }
+                                }
+                            }
+                        ],
+                        "boost": 1
+                    }
+                },
+                "num_candidates": 10000,
+                "boost": 0.5
+            },
+            {
+                "field": "_embeddings.title.m3_efc19_dims4_cosine_avg_2",
+                "query_vector": [
+                    1,
+                    0,
+                    0,
+                    0
+                ],
+                "k": 10000,
+                "filter": {
+                    "bool": {
+                        "must": [
+                            {
+                                "term": {
+                                    "brand": {
+                                        "value": "book",
+                                        "boost": 1
+                                    }
+                                }
+                            }
+                        ],
+                        "boost": 1
+                    }
+                },
+                "num_candidates": 10000,
+                "boost": 0.5
+            }
+        ],
+        "track_total_hits": true
+    },
+    "image": {
+        "query": {
+            "bool": {
+                "must": [
+                    {
+                        "bool": {
+                            "filter": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "match_all": {
+                                                    "boost": 1
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    {
+                        "bool": {
+                            "should": [
+                                {
+                                    "match_none": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    }
+                ],
+                "boost": 1
+            }
+        },
+        "from": 0,
+        "size": 20,
+        "min_score": 0,
+        "sort": [
+            "_score"
+        ],
+        "aggs": {
+            "all": {
+                "global": {}
+            }
+        },
+        "_source": [
+            "title",
+            "description",
+            "cover",
+            "brand"
+        ],
+        "knn": [
+            {
+                "field": "_embeddings.cover.m2_efc8_dims4_l2_norm_concat",
+                "query_vector": [
+                    1,
+                    0,
+                    0,
+                    0
+                ],
+                "k": 10000,
+                "filter": {
+                    "bool": {
+                        "must": [
+                            {
+                                "match_all": {
+                                    "boost": 1
+                                }
+                            }
+                        ],
+                        "boost": 1
+                    }
+                },
+                "num_candidates": 10000,
+                "boost": 1
+            }
+        ],
+        "track_total_hits": true
+    },
+    "unmatched_dimensions": {
+        "query": {
+            "bool": {
+                "must": [
+                    {
+                        "bool": {
+                            "filter": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "match_all": {
+                                                    "boost": 1
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    {
+                        "bool": {
+                            "should": [
+                                {
+                                    "match_none": {
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    }
+                ],
+                "boost": 1
+            }
+        },
+        "from": 0,
+        "size": 20,
+        "min_score": 0,
+        "sort": [
+            "_score"
+        ],
+        "aggs": {
+            "all": {
+                "global": {}
+            }
+        },
+        "_source": [
+            "title",
+            "description",
+            "cover",
+            "brand"
+        ],
+        "track_total_hits": true
+    },
+    "elasticsearch_mapping": {
+        "_embeddings": {
+            "type": "object",
+            "properties": {
+                "title": {
+                    "type": "object",
+                    "properties": {
+                        "m3_efc19_dims4_cosine_avg": {
+                            "type": "dense_vector",
+                            "dims": 4,
+                            "index": true,
+                            "similarity": "cosine",
+                            "index_options": {
+                                "type": "hnsw",
+                                "m": 3,
+                                "ef_construction": 19
+                            }
+                        },
+                        "m3_efc19_dims4_cosine_avg_2": {
+                            "type": "dense_vector",
+                            "dims": 4,
+                            "index": true,
+                            "similarity": "cosine",
+                            "index_options": {
+                                "type": "hnsw",
+                                "m": 3,
+                                "ef_construction": 19
+                            }
+                        }
+                    }
+                },
+                "description": {
+                    "type": "object",
+                    "properties": {
+                        "exact_dims4_dot_product_script": {
+                            "type": "nested",
+                            "properties": {
+                                "vector": {
+                                    "type": "dense_vector",
+                                    "dims": 4,
+                                    "index": false
+                                }
+                            }
+                        }
+                    }
+                },
+                "cover": {
+                    "type": "object",
+                    "properties": {
+                        "m2_efc8_dims4_l2_norm_concat": {
+                            "type": "dense_vector",
+                            "dims": 4,
+                            "index": true,
+                            "similarity": "l2_norm",
+                            "index_options": {
+                                "type": "hnsw",
+                                "m": 2,
+                                "ef_construction": 8
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "opensearch_knn_and_exact": {
+        "query": {
+            "bool": {
+                "must": [
+                    {
+                        "bool": {
+                            "filter": [
+                                {
+                                    "bool": {
+                                        "must": [
+                                            {
+                                                "term": {
+                                                    "brand": {
+                                                        "value": "book",
+                                                        "boost": 1
+                                                    }
+                                                }
+                                            }
+                                        ],
+                                        "boost": 1
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    },
+                    {
+                        "bool": {
+                            "should": [
+                                {
+                                    "match_none": {
+                                        "boost": 1
+                                    }
+                                },
+                                {
+                                    "knn": {
+                                        "_embeddings.title.m3_efc19_dims4_cosine_avg": {
+                                            "vector": [
+                                                1,
+                                                0,
+                                                0,
+                                                0
+                                            ],
+                                            "k": 10000,
+                                            "filter": {
+                                                "bool": {
+                                                    "must": [
+                                                        {
+                                                            "term": {
+                                                                "brand": {
+                                                                    "value": "book",
+                                                                    "boost": 1
+                                                                }
+                                                            }
+                                                        }
+                                                    ],
+                                                    "boost": 1
+                                                }
+                                            },
+                                            "boost": 0.5
+                                        }
+                                    }
+                                },
+                                {
+                                    "knn": {
+                                        "_embeddings.title.m3_efc19_dims4_cosine_avg_2": {
+                                            "vector": [
+                                                1,
+                                                0,
+                                                0,
+                                                0
+                                            ],
+                                            "k": 10000,
+                                            "filter": {
+                                                "bool": {
+                                                    "must": [
+                                                        {
+                                                            "term": {
+                                                                "brand": {
+                                                                    "value": "book",
+                                                                    "boost": 1
+                                                                }
+                                                            }
+                                                        }
+                                                    ],
+                                                    "boost": 1
+                                                }
+                                            },
+                                            "boost": 0.5
+                                        }
+                                    }
+                                },
+                                {
+                                    "nested": {
+                                        "path": "_embeddings.description.exact_dims4_dot_product_script",
+                                        "score_mode": "avg",
+                                        "query": {
+                                            "function_score": {
+                                                "query": {
+                                                    "exists": {
+                                                        "field": "_embeddings.description.exact_dims4_dot_product_script.vector",
+                                                        "boost": 1
+                                                    }
+                                                },
+                                                "boost": 1,
+                                                "script_score": {
+                                                    "script": {
+                                                        "source": "float[] vector = doc[params.field].value;\ndouble product = 0;\nfor (int i = 0; i < vector.length; i++) {\n    product += vector[i] * params.query_vector[i];\n}\nreturn product < 0 ? 1 / (1 - product) : product + 1;",
+                                                        "params": {
+                                                            "query_vector": [
+                                                                1,
+                                                                0,
+                                                                0,
+                                                                0
+                                                            ],
+                                                            "field": "_embeddings.description.exact_dims4_dot_product_script.vector"
+                                                        }
+                                                    }
+                                                },
+                                                "boost_mode": "multiply"
+                                            }
+                                        },
+                                        "boost": 0.5,
+                                        "ignore_unmapped": true
+                                    }
+                                }
+                            ],
+                            "boost": 1
+                        }
+                    }
+                ],
+                "boost": 1
+            }
+        },
+        "from": 0,
+        "size": 20,
+        "min_score": 0,
+        "sort": [
+            "_score"
+        ],
+        "aggs": {
+            "all": {
+                "global": {}
+            }
+        },
+        "_source": [
+            "title",
+            "description",
+            "cover",
+            "brand"
+        ],
+        "track_total_hits": true
+    },
+    "opensearch_mapping": {
+        "_embeddings": {
+            "type": "object",
+            "properties": {
+                "title": {
+                    "type": "object",
+                    "properties": {
+                        "m3_efc19_dims4_cosine_avg": {
+                            "type": "knn_vector",
+                            "dimension": 4,
+                            "method": {
+                                "name": "hnsw",
+                                "space_type": "cosinesimil",
+                                "engine": "lucene",
+                                "parameters": {
+                                    "m": 3,
+                                    "ef_construction": 19
+                                }
+                            }
+                        },
+                        "m3_efc19_dims4_cosine_avg_2": {
+                            "type": "knn_vector",
+                            "dimension": 4,
+                            "method": {
+                                "name": "hnsw",
+                                "space_type": "cosinesimil",
+                                "engine": "lucene",
+                                "parameters": {
+                                    "m": 3,
+                                    "ef_construction": 19
+                                }
+                            }
+                        }
+                    }
+                },
+                "description": {
+                    "type": "object",
+                    "properties": {
+                        "exact_dims4_dot_product_script": {
+                            "type": "nested",
+                            "properties": {
+                                "vector": {
+                                    "type": "knn_vector",
+                                    "dimension": 4
+                                }
+                            }
+                        }
+                    }
+                },
+                "cover": {
+                    "type": "object",
+                    "properties": {
+                        "m2_efc8_dims4_l2_norm_concat": {
+                            "type": "knn_vector",
+                            "dimension": 4,
+                            "method": {
+                                "name": "hnsw",
+                                "space_type": "l2",
+                                "engine": "lucene",
+                                "parameters": {
+                                    "m": 2,
+                                    "ef_construction": 8
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
