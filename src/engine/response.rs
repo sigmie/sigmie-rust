@@ -12,6 +12,7 @@ pub enum Error {
     Validation(String),
     Embedding(Box<SemanticError>),
     Transport(reqwest::Error),
+    NoLiveNodes,
     InvalidResponse(&'static str),
     Lifecycle(String),
     LifecycleRecovery {
@@ -82,6 +83,7 @@ impl fmt::Display for Error {
                 write!(formatter, "{cause}. Index lifecycle recovery failed: {recovery}")
             }
             Self::Transport(error) => write!(formatter, "engine transport failed: {error}"),
+            Self::NoLiveNodes => formatter.write_str("no live engine nodes"),
             Self::Engine(error) => match &error.kind {
                 Some(kind) => write!(
                     formatter,

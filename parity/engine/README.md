@@ -42,6 +42,12 @@ The test comments identify the Rust check for each PHP method below.
 
 - `a_cloud_id_keeps_the_elasticsearch_port`
 - `test_create_for_cloud_rejects_a_missing_elasticsearch_id`
+- `test_async_network_failure_retires_the_failed_node`
+- `test_async_node_selection_failure_rejects_the_promise`
+- `test_async_transfer_error_preserves_its_cause_and_keeps_the_node`
+- `test_host_scheme_is_case_insensitive`
+- `test_shared_handler_keeps_network_errors_on_their_own_client`
+- `test_spaces_between_hosts_do_not_change_the_nodes`
 - `test_a_rollover_with_unmet_conditions_returns_its_status`
 - `test_an_unfollowed_redirect_is_a_failed_request`
 - `test_audit_date_math_slash_stays_inside_the_index_path_segment`
@@ -104,7 +110,6 @@ The [collection write tests](../collection/README.md) cover validation, embeddin
 | Area | Remaining work |
 | --- | --- |
 | Collection shape | Port the independent in-memory PHP collection utilities and keyed-array conversions used by PHP consumers. The engine collection returns Rust vectors. |
-| Connection management | Port multi-node selection and health tracking. Cloud and serverless constructors use an API key. Serverless rebuild behavior has wire-test coverage. |
 | Search formatting | Port PHP-specific named result grouping, formatter injection, and conversion of raw inner hits into Sigmie match lists. The client preserves each search response and its raw hit metadata. |
 | Administrative coverage | Run the remaining PHP transport, mapping, template, rebuild, and resource cases against Rust equivalents. Only the cases listed above have direct checks here. |
 

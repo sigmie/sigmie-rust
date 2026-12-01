@@ -1,4 +1,4 @@
-use std::{io::Read, time::Duration};
+use std::{collections::VecDeque, io::Read, sync::{Arc, Mutex}, time::Duration};
 
 use base64::{Engine as _, engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig}};
 use flate2::read::MultiGzDecoder;
@@ -24,10 +24,10 @@ enum Authentication {
     Authorization(HeaderValue),
 }
 
-/// An asynchronous client for one engine endpoint. Clones share the connection pool.
+/// An asynchronous engine client. Clones share node health and HTTP connections.
 #[derive(Clone)]
 pub struct Client {
-    endpoint: Url,
+    nodes: Arc<Mutex<VecDeque<Url>>>,
     http: reqwest::Client,
     engine: Engine,
     authentication: Option<Authentication>,
@@ -107,12 +107,19 @@ impl Client {
     }
 
     pub fn new(endpoint: &str, engine: Engine) -> Result<Self, Error> {
+        Self::from_hosts([endpoint], engine)
+    }
+
+    /// Rotate through hosts in order. Pass a comma-separated setting as `hosts.split(',')`.
+    /// A connection failure retires that host for the lifetime of the pool.
+    /// The caller receives the original failure, including for writes.
+    pub fn from_hosts<'a>(hosts: impl IntoIterator<Item = &'a str>, engine: Engine) -> Result<Self, Error> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|error| Error::Transport(error.without_url()))?;
-        Self::with_http_client(endpoint, engine, http)
+        Self::with_pool(hosts, engine, http)
     }
 
     /// Supply a preconfigured pool, for example to trust an engine's own TLS certificate.
@@ -121,22 +128,18 @@ impl Client {
         engine: Engine,
         http: reqwest::Client,
     ) -> Result<Self, Error> {
-        let endpoint = Url::parse(endpoint)
-            .map_err(|_| Error::InvalidInput("expected an absolute HTTP or HTTPS engine URL"))?;
-        if !matches!(endpoint.scheme(), "http" | "https")
-            || endpoint.host().is_none()
-            || !endpoint.username().is_empty()
-            || endpoint.password().is_some()
-            || endpoint.query().is_some()
-            || endpoint.fragment().is_some()
-        {
-            return Err(Error::InvalidInput(
-                "expected an HTTP or HTTPS engine URL with no credentials, query, or fragment",
-            ));
-        }
+        Self::with_pool([endpoint], engine, http)
+    }
 
+    /// Use a configured HTTP client with a separate set of live engine nodes.
+    pub fn with_pool<'a>(hosts: impl IntoIterator<Item = &'a str>, engine: Engine, http: reqwest::Client) -> Result<Self, Error> {
+        let nodes: VecDeque<_> = hosts.into_iter().map(str::trim).filter(|s| !s.is_empty())
+            .map(parse_endpoint).collect::<Result<_, _>>()?;
+        if nodes.is_empty() {
+            return Err(Error::InvalidInput("expected at least one engine host"));
+        }
         Ok(Self {
-            endpoint,
+            nodes: Arc::new(Mutex::new(nodes)),
             http,
             engine,
             authentication: None,
@@ -192,6 +195,17 @@ impl Client {
 
     pub async fn info(&self) -> Result<Value, Error> {
         Ok(self.send(Method::GET, "/", &[], Body::Empty).await?.json)
+    }
+
+    pub async fn is_connected(&self) -> bool {
+        self.info().await.is_ok()
+    }
+
+    fn next_node(&self) -> Result<Url, Error> {
+        let mut nodes = self.nodes.lock().expect("node pool lock");
+        let node = nodes.front().ok_or(Error::NoLiveNodes)?.clone();
+        nodes.rotate_left(1);
+        Ok(node)
     }
 
     pub async fn search(&self, index: &str, body: &Value) -> Result<SearchResponse, Error> {
@@ -265,7 +279,8 @@ impl Client {
         query: &[(&str, &str)],
         body: Body<'_>,
     ) -> Result<Response, Error> {
-        let mut url = self.endpoint.clone();
+        let node = self.next_node()?;
+        let mut url = node.clone();
         let full_path = format!("{}{path}", url.path().trim_end_matches('/'));
         url.set_path(&full_path);
 
@@ -295,7 +310,12 @@ impl Client {
         let response = request
             .send()
             .await
-            .map_err(|error| Error::Transport(error.without_url()))?;
+            .map_err(|error| {
+                if error.is_connect() {
+                    self.nodes.lock().expect("node pool lock").retain(|live| live != &node);
+                }
+                Error::Transport(error.without_url())
+            })?;
         let status = response.status().as_u16();
         let gzip = response
             .headers()
@@ -327,6 +347,26 @@ impl Client {
         response.check()?;
         Ok(true)
     }
+}
+
+fn parse_endpoint(host: &str) -> Result<Url, Error> {
+    let invalid = Error::InvalidInput("expected an HTTP or HTTPS host without credentials, query, or fragment");
+    let absolute;
+    let url = if host.contains("://") {
+        host
+    } else {
+        if host.starts_with('/') {
+            return Err(invalid);
+        }
+        absolute = format!("http://{host}");
+        &absolute
+    };
+    let endpoint = Url::parse(url).ok().filter(|url| {
+        matches!(url.scheme(), "http" | "https") && url.host().is_some()
+            && url.username().is_empty() && url.password().is_none()
+            && url.query().is_none() && url.fragment().is_none()
+    });
+    endpoint.ok_or(invalid)
 }
 
 pub(super) fn push_line(ndjson: &mut String, value: &Value) {
@@ -403,9 +443,10 @@ mod tests {
         ] {
             let payload = STANDARD.encode(format!("{domain}${elasticsearch}$kibana:9244"));
             let client = Client::for_cloud(&format!("deploy:{payload}"), "test-key").unwrap();
-            assert_eq!(client.endpoint.host_str(), Some("abc.us-east-1.aws.found.io"));
-            assert_eq!(client.endpoint.port_or_known_default(), Some(expected_port));
-            assert_eq!(client.endpoint.scheme(), "https");
+            let endpoint = client.next_node().unwrap();
+            assert_eq!(endpoint.host_str(), Some("abc.us-east-1.aws.found.io"));
+            assert_eq!(endpoint.port_or_known_default(), Some(expected_port));
+            assert_eq!(endpoint.scheme(), "https");
             assert!(matches!(client.authentication, Some(Authentication::Authorization(h)) if h == "ApiKey test-key" && h.is_sensitive()));
         }
     }
@@ -425,7 +466,7 @@ mod tests {
         let client = Client::for_serverless("https://serverless.example", "test-key").unwrap();
         assert_eq!(client.engine(), Engine::Elasticsearch);
         assert!(client.is_serverless());
-        assert_eq!(client.endpoint.host_str(), Some("serverless.example"));
+        assert_eq!(client.next_node().unwrap().host_str(), Some("serverless.example"));
         assert!(matches!(client.authentication, Some(Authentication::Authorization(h)) if h == "ApiKey test-key"));
     }
 }

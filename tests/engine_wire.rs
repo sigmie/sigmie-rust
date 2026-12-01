@@ -74,6 +74,11 @@ fn fixture_with_headers(
     engine: Engine,
     responses: Vec<(u16, &'static str, Vec<u8>)>,
 ) -> (Client, JoinHandle<Vec<Request>>) {
+    let (endpoint, server) = serve(responses);
+    (Client::new(&endpoint, engine).unwrap(), server)
+}
+
+fn serve(responses: Vec<(u16, &'static str, Vec<u8>)>) -> (String, JoinHandle<Vec<Request>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = thread::spawn(move || {
@@ -98,7 +103,53 @@ fn fixture_with_headers(
             request
         }).collect()
     });
-    (Client::new(&endpoint, engine).unwrap(), server)
+    (endpoint, server)
+}
+
+#[tokio::test]
+async fn node_rotation_shares_health_across_clones_and_keeps_http_errors_live() {
+    let (first, a) = serve(vec![(503, "", b"{}".to_vec()), (200, "", br#"{"node":"a"}"#.to_vec())]);
+    let (second, b) = serve(vec![(200, "", br#"{"node":"b"}"#.to_vec())]);
+    let offline = tokio::net::TcpSocket::new_v4().unwrap();
+    offline.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let settings = format!("{}, {}/Elastic, {}", offline.local_addr().unwrap(), first.replace("http:", "HTTP:"), second);
+    let client = Client::from_hosts(settings.split(','), Engine::Elasticsearch).unwrap();
+    assert!(matches!(client.info().await, Err(Error::Transport(cause)) if cause.is_connect()));
+    assert!(!client.clone().is_connected().await);
+    assert_eq!(client.info().await.unwrap()["node"], "b");
+    assert_eq!(client.clone().info().await.unwrap()["node"], "a");
+    assert!(a.join().unwrap().iter().all(|request| request.line == "GET /Elastic/ HTTP/1.1"));
+    assert_eq!(b.join().unwrap()[0].line, "GET / HTTP/1.1");
+}
+
+#[tokio::test]
+async fn separate_clients_keep_their_own_failed_nodes_and_transport_causes() {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = socket.local_addr().unwrap().to_string();
+    let http = reqwest::Client::new();
+    let a = Client::with_http_client(&address, Engine::Elasticsearch, http.clone()).unwrap();
+    let b = Client::with_http_client(&address, Engine::Elasticsearch, http).unwrap();
+    for client in [a, b] {
+        assert!(matches!(client.info().await, Err(Error::Transport(cause)) if cause.is_connect()));
+        assert!(matches!(client.info().await, Err(Error::NoLiveNodes)));
+    }
+}
+
+#[tokio::test]
+async fn interrupted_response_body_keeps_the_node_available() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(&listener.local_addr().unwrap().to_string(), Engine::Elasticsearch).unwrap();
+    let server = thread::spawn(move || {
+        for body in ["{", "{}"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{body}").unwrap();
+        }
+    });
+    assert!(matches!(client.info().await, Err(Error::Transport(cause)) if !cause.is_connect()));
+    assert!(client.is_connected().await);
+    server.join().unwrap();
 }
 
 #[tokio::test]
