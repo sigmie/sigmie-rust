@@ -53,7 +53,7 @@ php parity/search/coverage.php --open > parity/search/open-cases.txt
 
 [open-cases.txt](open-cases.txt) lists all 1,051 distinct upstream case IDs without a mapping in this ledger across its 24 search-related test classes. The list includes cases that touch collection, semantic or analytics work tracked by other suites.
 
-- Stored template scenarios still awaiting coverage include highlighted hits, completion suggestions, missing scripts and default facet execution.
+All 36 upstream TemplateTest case IDs have corresponding Rust checks, including highlighted hits, completion suggestions, missing scripts and default facet execution.
 - Multi-search supports eager, lazy and callback iteration for raw and keyword entries. The standalone response formatter supports raw and keyword entries. Analytics entries compile and format their dashboard widgets in the same batch.
 - The query, aggregation and analysis builders accept arbitrary native JSON. Several PHP fluent conveniences and widgets still require callers to supply native options. The remaining aggregation and query cases identify which combinations lack verification.
 - Date validation covers selected calendar, ISO, epoch and date-math formats. PHP date-object conversion, engine-specific date boundary behavior, and Unicode case folding require additional parity work.
