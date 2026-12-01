@@ -20,7 +20,7 @@ pub use mapping::{Field, Properties};
 pub use sort::parse_sort;
 
 mod template;
-pub use template::SearchTemplate;
+pub use template::{SearchTemplate, StoredTemplate};
 
 mod multi;
 pub use multi::{MultiSearch, MultiSearchHits, MultiSearchResults};

@@ -1,9 +1,11 @@
 //! Stored keyword and hybrid search templates and their runtime parameters.
 use super::{Search, query};
+use crate::engine::{Client, Error, SearchResponse};
 use crate::semantic::{SemanticField, SemanticSearch};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+#[derive(Clone)]
 pub struct SearchTemplate<'a> {
     pub search: Search<'a>,
     pub filterable: bool,
@@ -23,6 +25,12 @@ impl<'a> SearchTemplate<'a> {
             semantic_fields: Vec::new(),
             semantic_threshold: 0.01,
         }
+    }
+
+    pub async fn save<'b>(&self, client: &'b Client, id: &'b str) -> Result<StoredTemplate<'b>, Error> {
+        let template = Self { search: self.search.bound_to(client.engine()), ..self.clone() };
+        client.put_search_script(id, &template.stored_script().map_err(Error::Validation)?).await?;
+        Ok(client.stored_template(id))
     }
 
     /// The stored script body accepted by PUT /_scripts/{id}.
@@ -67,6 +75,11 @@ impl<'a> SearchTemplate<'a> {
         {
             params.insert("sort".into(), json!([sort]));
         }
+        if let Some(Value::Array(entries)) = params.get_mut("facets") {
+            let facets = std::mem::take(entries).into_iter().enumerate()
+                .map(|(index, value)| (index.to_string(), value)).collect();
+            params.insert("facets".into(), Value::Object(facets));
+        }
         let mut flags = json!({});
         for name in ["sort", "facets", "filters", "size", "from", "minscore"] {
             flags[name] = json!(params.contains_key(name));
@@ -77,6 +90,9 @@ impl<'a> SearchTemplate<'a> {
 
     pub fn source(&self) -> Result<String, String> {
         let mut defaults = self.search.clone();
+        if defaults.autocomplete_prefix.is_some() {
+            defaults.autocomplete_prefix = Some(INPUT.into());
+        }
         let fixed_filters = std::mem::take(&mut defaults.filter_clauses);
         let mut body = defaults.make_search()?;
         let fields = self
@@ -354,5 +370,49 @@ fn render(v: &Value, path: &str, replace: &impl Fn(&str, &Value) -> Option<Strin
                 .join(",")
         ),
         _ => literal(v),
+    }
+}
+
+/// A stored Sigmie search template on a particular engine.
+pub struct StoredTemplate<'a> {
+    client: &'a Client,
+    id: &'a str,
+}
+
+impl Client {
+    pub fn stored_template<'a>(&'a self, id: &'a str) -> StoredTemplate<'a> {
+        StoredTemplate { client: self, id }
+    }
+}
+
+impl StoredTemplate<'_> {
+    fn request(&self, params: Value) -> Result<Value, Error> {
+        Ok(json!({"id":self.id,"params":SearchTemplate::params(params).map_err(Error::Validation)?}))
+    }
+
+    pub async fn run(&self, index: &str, params: Value) -> Result<SearchResponse, Error> {
+        self.client.search_template(index, &self.request(params)?).await
+    }
+
+    pub async fn render(&self, params: Value) -> Result<Option<Value>, Error> {
+        match self.client.render_template(&self.request(params)?).await {
+            Ok(mut value) => value.get_mut("template_output").map(Value::take).map(Some)
+                .ok_or(Error::InvalidResponse("template render has no output")),
+            Err(error) if error.kind() == Some("resource_not_found_exception") => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn source(&self) -> Result<Option<String>, Error> {
+        self.client.get_search_script(self.id).await?.map(|raw| raw["script"]["source"].as_str()
+            .map(str::to_owned).ok_or(Error::InvalidResponse("stored script has no source"))).transpose()
+    }
+
+    pub async fn delete(&self) -> Result<bool, Error> {
+        match self.client.delete_search_script(self.id).await {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == Some("resource_not_found_exception") => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 }

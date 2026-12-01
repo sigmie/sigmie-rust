@@ -8,12 +8,12 @@ The search port builds native JSON and runs keyword requests through the engine 
 | `parse_filter`, `parse_sort`, `parse_facets` | Parse typed and nested operands, ordering, geo clauses and disjunctive facet selections. |
 | `query`, `aggregation`, `analysis` | Build low-level JSON, register analyzers and normalizers, configure field pipelines, and restore stored analysis settings. |
 | `Search` | Build hit and facet requests, execute a keyword search, format facets, page metadata, highlights and nested matches. |
-| `SearchTemplate` | Build stored keyword and hybrid templates. Set `semantic_fields` to the index vector definitions. Pass runtime text or vectors through `SearchTemplate::params` for render and execution. |
+| `SearchTemplate` | Build stored keyword and hybrid templates. Set `semantic_fields` to the index vector definitions. Save with `SearchTemplate::save`. The returned handle prepares parameters for render and execution and can retrieve or delete the stored source. |
 | `MultiSearch` | Batch keyword searches and raw JSON, or iterate entries in order using a paged cursor or callback. |
 
 ## Evidence
 
-[cases.tsv](cases.tsv) maps 328 distinct upstream PHPUnit case IDs to Rust checks. For recorded parser, validation and restoration calls, the check compares the Rust result to PHP's actual result. A row establishes the behavior exercised by its Rust test. A snapshot of one operation does not establish every assertion in its parent PHPUnit scenario.
+[cases.tsv](cases.tsv) maps 341 distinct upstream PHPUnit case IDs to Rust checks. For recorded parser, validation and restoration calls, the check compares the Rust result to PHP's actual result. A row establishes the behavior exercised by its Rust test. A snapshot of one operation does not establish every assertion in its parent PHPUnit scenario.
 
 | Reference | Checked inputs |
 | --- | ---: |
@@ -23,7 +23,7 @@ The search port builds native JSON and runs keyword requests through the engine 
 | Stored analysis settings | 15 upstream provider cases |
 | Specialized requests | 22 field mappings and query shapes, plus 7 nested facet configurations |
 
-Twenty-three offline tests run with the bundled PHP captures and shared request goldens. Nine live tests cover engine behavior. They simulate mappings and analysis settings, analyze sample text, render Mustache search templates and index real documents. The stored hybrid test checks candidate filters, dimension matching, threshold scoring and pagination. The indexed keyword test checks nested hit offsets, disjunctive facet counts, grouped multi-search results and retrieval through a 65,537-value filter.
+Twenty-three offline tests run with the bundled PHP captures and shared request goldens. Eleven live tests cover engine behavior. They simulate mappings and analysis settings, analyze sample text, render Mustache search templates and index real documents. The stored hybrid test checks candidate filters, dimension matching, threshold scoring and pagination. The indexed keyword test checks nested hit offsets, disjunctive facet counts, grouped multi-search results and retrieval through a 65,537-value filter.
 
 ```bash
 cargo test --offline --test search
@@ -51,7 +51,7 @@ php parity/search/coverage.php --open > parity/search/open-cases.txt
 
 ## Remaining parity work
 
-[open-cases.txt](open-cases.txt) lists all 1,064 distinct upstream case IDs without a mapping in this ledger across its 24 search-related test classes. The list includes cases that touch collection, semantic or analytics work tracked by other suites.
+[open-cases.txt](open-cases.txt) lists all 1,051 distinct upstream case IDs without a mapping in this ledger across its 24 search-related test classes. The list includes cases that touch collection, semantic or analytics work tracked by other suites.
 
 - Stored template scenarios still awaiting coverage include highlighted hits, completion suggestions, missing scripts and default facet execution.
 - Multi-search supports eager, lazy and callback iteration for raw and keyword entries. The standalone response formatter supports raw and keyword entries. Analytics entries compile and format their dashboard widgets in the same batch.

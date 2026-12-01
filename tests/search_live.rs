@@ -645,3 +645,159 @@ async fn render_scoped_hybrid_template() {
     assert_eq!(clauses.as_array().unwrap().len(),1);
     assert_eq!(clauses[0]["match"]["plain"]["query"], "words");
 }
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH or SIGMIE_TEST_OPENSEARCH"]
+// PHP TemplateTest::test_template_highlights_requested_fields_with_custom_tags
+// PHP TemplateTest::test_template_highlighting_accepts_a_list_of_attributes
+// PHP TemplateTest::saved_template_highlights_elasticsearch_hits
+// PHP TemplateTest::saved_template_returns_elasticsearch_completion_suggestions
+// PHP TemplateTest::test_empty_sort_and_facet_named_is_empty_render_as_supplied
+// PHP TemplateTest::search_template_api_call_returns_elasticsearch_hits
+// PHP TemplateTest::missing_saved_template_returns_null_or_false_from_elasticsearch
+// PHP TemplateTest::test_saved_template_runs_with_empty_facets
+// PHP TemplateTest::test_fixed_query_clauses_keep_literal_template_syntax
+// PHP TemplateTest::test_disabled_keyword_search_omits_template_text_matches
+async fn stored_template_lifecycle_and_literal_filters() -> Result<(),Box<dyn std::error::Error>> {
+    use sigmie::{engine::{Client,Document,Engine,Refresh},search::{Search,SearchTemplate}};
+    let engine = if std::env::var_os("SIGMIE_TEST_OPENSEARCH").is_some() {Engine::OpenSearch} else {Engine::Elasticsearch};
+    let client = Client::new(&endpoint(), engine)?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let index = format!("sigmie-template-lifecycle-{}-{stamp}",std::process::id());
+    let saved = client.stored_template(&index);
+    assert!(saved.source().await?.is_none());
+    assert!(saved.render(json!({})).await?.is_none());
+    assert!(!saved.delete().await?);
+    let literal = "@size(1)@endsize";
+    client.create_index(&index,&json!({"number_of_replicas":0}),&json!({"properties":{
+        "label":{"type":"keyword"},"title":{"type":"text"},"autocomplete":{"type":"completion"},literal:{"type":"text"}}})).await?;
+    let result = async {
+        let props = Properties::new([Field::new("label","case_sensitive_keyword"),Field::new(literal,"text")]);
+        let mut template = SearchTemplate::new(Search::new(&props));
+        template.save(&client,&index).await?;
+        assert_eq!(saved.run(&index,json!({})).await?.total().unwrap().value,0);
+        template.search.facets = "label".into();
+        template.save(&client,&index).await?;
+        assert!(saved.run(&index,json!({})).await?.raw()["aggregations"].get("label").is_some());
+        assert!(saved.run(&index,json!({"facets":[]})).await?.raw()["aggregations"].get("label").is_none());
+        let docs = [("braces","{{label}}"),("marker",literal),("other","other")].map(|(id,label)|
+            Document::new(json!({"label":label,literal:"kept"})).with_id(id));
+        client.collection(&index).with_refresh(Refresh::Immediate).merge(&docs).await?;
+        template.search.retrieve = Some(vec![literal.into()]);
+        template.search.filter_clauses.push(json!({"terms":{"label":["{{label}}",literal]}}));
+        template.save(&client,&index).await?;
+        assert_eq!(saved.source().await?.unwrap(),template.source()?);
+        let response = saved.run(&index,json!({"label":"other"})).await?;
+        let hits = response.hits()?;
+        let mut ids = Vec::new();
+        for hit in hits { assert_eq!(hit.document.source,json!({literal:"kept"})); ids.push(hit.document.id.unwrap()); }
+        ids.sort();
+        assert_eq!(ids,["braces","marker"]);
+        let facets = json!({"isEmpty":{"max":{"field":"price"}}});
+        let rendered = saved.render(json!({"sort":[],"facets":facets})).await?.unwrap();
+        assert_eq!(rendered["sort"],json!([]));
+        assert_eq!(rendered["aggs"],facets);
+        template.search.no_keyword_search = true;
+        template.save(&client,&index).await?;
+        assert!(saved.render(json!({"query_string":"star"})).await?.unwrap()
+            .pointer("/query/bool/must/1/bool/should/0/match_none").is_some());
+        let props = Properties::new([Field::new("title","text"),Field::new("autocomplete","completion")]);
+        let documents = [("matching","Search Template Guide","Star Wars"),("missing","Other Topic","Star Trek"),
+            ("search-guide","Search Guide","Dune")].map(|(id,title,suggestion)|
+            Document::new(json!({"title":title,"autocomplete":suggestion})).with_id(id));
+        client.collection(&index).with_refresh(Refresh::Immediate).merge(&documents).await?;
+        let mut template = SearchTemplate::new(Search::new(&props));
+        template.search.fields = Some(vec!["title".into()]);
+        template.search.highlighting(&["title"],"<mark>","</mark>");
+        template.save(&client,&index).await?;
+        let highlight = &saved.render(json!({"query_string":"guide"})).await?.unwrap()["highlight"]["fields"]["title"];
+        assert_eq!(highlight["pre_tags"],json!(["<mark>"]));
+        assert_eq!(highlight["post_tags"],json!(["</mark>"]));
+        let result = saved.run(&index,json!({"query_string":"Template"})).await?;
+        assert_eq!(result.hits()?[0].raw["_id"],"matching");
+        template.search.highlighting(&["title"],"<em>","</em>");
+        template.save(&client,&index).await?;
+        let hits = saved.run(&index,json!({"query_string":"Search"})).await?.hits()?;
+        let guide = hits.iter().find(|h| h.raw["_id"] == "search-guide").unwrap();
+        assert_eq!(guide.highlight["title"][0],"<em>Search</em> Guide");
+        template.search.fields = Some(vec![]);
+        template.search.autocomplete_prefix = Some(String::new());
+        template.search.autocomplete_fuzzy = (2,1);
+        template.search.autocomplete_size = 2;
+        template.save(&client,&index).await?;
+        let result = saved.run(&index,json!({"query_string":"Sta"})).await?;
+        let suggestions = result.raw()["suggest"]["autocompletion"][0]["options"].as_array().unwrap();
+        assert_eq!(suggestions.iter().map(|s|s["text"].as_str().unwrap()).collect::<Vec<_>>(),["Star Trek","Star Wars"]);
+        Ok::<(),Box<dyn std::error::Error>>(())
+    }.await;
+    let deleted = saved.delete().await;
+    client.delete_index(&index).await?;
+    assert!(deleted?);
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH or SIGMIE_TEST_OPENSEARCH"]
+// PHP TemplateTest::saved_template_matches_nested_elasticsearch_documents
+// PHP TemplateTest::saved_template_runs_against_elasticsearch_with_default_filters_sort_and_facets
+// PHP TemplateTest::test_template_applies_the_mapped_boost_to_hit_scores
+async fn stored_template_defaults_nested_matches_and_boosts() -> Result<(),Box<dyn std::error::Error>> {
+    use sigmie::{engine::{Client,Document,Engine,Refresh},search::{Search,SearchTemplate}};
+    let engine = if std::env::var_os("SIGMIE_TEST_OPENSEARCH").is_some() {Engine::OpenSearch} else {Engine::Elasticsearch};
+    let client = Client::new(&endpoint(), engine)?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let index = format!("sigmie-template-defaults-{}-{stamp}",std::process::id());
+    let saved = client.stored_template(&index);
+    let nested = Field::container("contact","nested",Properties::new([Field::new("name","name")]));
+    let props = Properties::new([Field::new("name","name"),Field::new("category","category"),Field::new("price","price"),
+        nested.clone(),Field::new("priority","boost")]);
+    let definition = Analysis::default().index_body(&props,1,0);
+    client.create_index(&index,&definition["settings"],&definition["mappings"]).await?;
+    let result = async {
+        let docs = [
+            ("budget-laptop","Budget Laptop","electronics",500,"Pluto",1),
+            ("premium-laptop","Premium Laptop","electronics",1500,"Donald",3),
+            ("office-desk","Office Desk","furniture",300,"Donald",1),
+        ].map(|(id,name,category,price,contact,priority)| Document::new(json!({
+            "name":name,"category":category,"price":price,"contact":[{"name":contact}],"priority":priority
+        })).with_id(id));
+        client.collection(&index).with_refresh(Refresh::Immediate).merge(&docs).await?;
+        let mut template = SearchTemplate::new(Search::new(&props));
+        template.search.fields = Some(vec!["name".into()]);
+        template.search.filters = "category:'electronics'".into();
+        template.search.facets = "category".into();
+        template.search.sort = "price:desc".into();
+        template.search.size = 2;
+        template.save(&client,&index).await?;
+        let rendered = saved.render(json!({})).await?.unwrap();
+        assert_eq!(rendered["size"],2);
+        assert_eq!(rendered["sort"],json!([{"price":"desc"}]));
+        let result = saved.run(&index,json!({})).await?;
+        assert_eq!(result.total().unwrap().value,2);
+        let ids:Vec<_> = result.hits()?.into_iter().map(|h|h.document.id.unwrap()).collect();
+        assert_eq!(ids,["premium-laptop","budget-laptop"]);
+        let buckets = &result.raw()["aggregations"]["category"]["category"]["buckets"];
+        assert_eq!(buckets[0]["key"],"electronics");
+        assert_eq!(buckets[0]["doc_count"],2);
+        let props = Properties::new([nested]);
+        let mut template = SearchTemplate::new(Search::new(&props));
+        template.search.fields = Some(vec!["contact.name".into()]);
+        template.save(&client,&index).await?;
+        let hits = saved.run(&index,json!({"query_string":"Pluto"})).await?.hits()?;
+        assert_eq!(hits.len(),1);
+        assert_eq!(hits[0].raw["_id"],"budget-laptop");
+        let boost = Properties::new([Field::new("priority","boost")]);
+        SearchTemplate::new(Search::new(&boost)).save(&client,&index).await?;
+        let scores:std::collections::BTreeMap<_,_> = saved.run(&index,json!({})).await?.hits()?.into_iter()
+            .map(|hit|(hit.document.id.unwrap(),hit.score.unwrap())).collect();
+        assert!(scores["budget-laptop"] > 0.);
+        assert!((3.*scores["budget-laptop"] - scores["premium-laptop"]).abs() < 0.0001);
+        Ok::<(),Box<dyn std::error::Error>>(())
+    }.await;
+    let deleted = saved.delete().await;
+    client.delete_index(&index).await?;
+    result?;
+    assert!(deleted?);
+    assert!(saved.source().await?.is_none());
+    Ok(())
+}
