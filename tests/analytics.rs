@@ -1,4 +1,4 @@
-use sigmie::analytics::{Kpi, Metric, NumericSummary, SummaryKind, Histogram};
+use sigmie::analytics::{Kpi, Metric, NumericSummary, SummaryKind, Histogram, Trend, Interval};
 use serde_json::{Value, json};
 
 #[test]
@@ -60,17 +60,27 @@ async fn php_sales_kpi_and_delta() -> Result<(),Box<dyn std::error::Error>> {
         let spread = NumericSummary {name:"amount_spread",kind:SummaryKind::Percentiles(&[50.,95.]),..stats};
         let amounts = Histogram {name:"amounts",field:"amount",date_field:sum.date_field,from:sum.from,to:sum.to,interval:100u32.try_into()?,metric:None};
         let averages = Histogram {name:"avg_by_amount",metric:Some(Metric::Avg("amount")),..amounts};
+        let daily = Trend {name:"daily",date_field:sum.date_field,from:"2024-01-01T00:00:00Z".parse()?,
+            to:"2024-01-04T00:00:00Z".parse()?,metric:sum.metric,interval:Interval::Day,time_zone:None,min_doc_count:0};
+        let growth = Trend {name:"growth",..daily};
+        let monthly = Trend {name:"monthly",interval:Interval::Month,..daily};
         let mut aggs = serde_json::Map::new();
-        for widget in [amounts.aggregation(),averages.aggregation(),stats.aggregation(),spread.aggregation(),sum.aggregation(),unique.aggregation(),count.aggregation(),delta.delta_aggregation("2023-12-31","2024-01-02")] {
+        for widget in [growth.cumulative_aggregation(),daily.aggregation(),monthly.aggregation(),amounts.aggregation(),averages.aggregation(),stats.aggregation(),spread.aggregation(),sum.aggregation(),unique.aggregation(),count.aggregation(),delta.delta_aggregation("2023-12-31","2024-01-02")] {
             aggs.extend(widget.as_object().unwrap().clone());
         }
         let response: Value = client.post(format!("{index}/_search")).json(&json!({"size":0,"aggs":aggs}))
             .send().await?.error_for_status()?.json().await?;
         let a = &response["aggregations"];
-        Ok::<_,Box<dyn std::error::Error>>((sum.extract(a),unique.extract(a),count.extract(a),delta.extract_delta(a),stats.extract(a),spread.extract(a),amounts.extract(a)?,averages.extract(a)?))
+        Ok::<_,Box<dyn std::error::Error>>((sum.extract(a),unique.extract(a),count.extract(a),delta.extract_delta(a),stats.extract(a),spread.extract(a),amounts.extract(a)?,averages.extract(a)?,daily.extract(a),monthly.extract(a),growth.extract_cumulative(a)))
     }.await;
     client.delete(&index).send().await?.error_for_status()?;
-    let (sum,unique,count,delta,stats,spread,amounts,averages) = results?;
+    let (sum,unique,count,delta,stats,spread,amounts,averages,daily,monthly,growth) = results?;
+    assert_eq!(growth["series"].as_array().unwrap().iter().map(|b| b["value"].as_f64().unwrap()).collect::<Vec<_>>(),[150.,350.,450.]);
+    assert_eq!(monthly["interval"],"Month");
+    assert_eq!(monthly["series"].as_array().unwrap().len(),1);
+    assert_eq!(monthly["series"][0]["value"],450.0);
+    let series = daily["series"].as_array().unwrap();
+    assert_eq!(series.iter().map(|b| b["value"].as_f64().unwrap()).collect::<Vec<_>>(),[150.,200.,100.]);
     assert_eq!(amounts["buckets"],json!([{"label":0.0,"count":3},{"label":100.0,"count":1},{"label":200.0,"count":1}]));
     assert_eq!(averages["rows"],json!([{"key":0.0,"value":50.0,"count":3},{"key":100.0,"value":100.0,"count":1},{"key":200.0,"value":200.0,"count":1}]));
     assert_eq!(sum["value"],450.0);
@@ -97,4 +107,22 @@ fn fills_sparse_distribution_and_rejects_excessive_span() {
     assert_eq!(rows[1],json!({"label":20.0,"count":0}));
     assert_eq!(rows[69999],json!({"label":700000.0,"count":1}));
     assert!(amounts.extract(&buckets(1000010.0)).is_err());
+}
+
+#[test]
+fn histogram_window_bounds() {
+    for (from,to,min,max) in [
+        ("2024-01-01T00:00:00.250Z","2024-01-01T00:00:00.900Z",1704067200250i64,1704067200899i64),
+        ("2024-01-01T00:00:00Z","2024-01-03T00:00:00.750Z",1704067200000,1704240000749),
+        ("2024-01-01T00:00:00Z","2024-01-03T00:00:00Z",1704067200000,1704239999999),
+        ("2024-01-01T00:00:00.000100Z","2024-01-01T00:00:00.000900Z",1704067200000,1704067200000),
+        ("1969-12-31T23:59:59Z","1969-12-31T23:59:59.100Z",-1000,-901),
+        ("1969-12-31T23:59:59.100Z","1969-12-31T23:59:59.900Z",-900,-101),
+        ("1960-01-01T00:00:00.250Z","1960-02-01T00:00:00Z",-315619199750,-312940800001),
+    ] {
+        let trend = Trend {name:"span",date_field:"created_at",from:from.parse().unwrap(),to:to.parse().unwrap(),
+            metric:Metric::Sum("amount"),interval:Interval::Day,time_zone:None,min_doc_count:0};
+        assert_eq!(trend.aggregation()["span"]["aggs"]["series"]["date_histogram"]["extended_bounds"],
+            json!({"min":min as i64,"max":max as i64}));
+    }
 }

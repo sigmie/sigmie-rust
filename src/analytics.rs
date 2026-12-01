@@ -230,3 +230,91 @@ impl Histogram<'_> {
         Ok(json!({"type":"distribution","field":self.field,"interval":interval,"buckets":rows}))
     }
 }
+
+#[derive(Clone, Copy, Debug)]
+pub enum Interval<'a> {
+    Minute, Hour, Day, Week, Month, Quarter, Year, Fixed(&'a str),
+}
+
+impl<'a> Interval<'a> {
+    fn parts(self) -> (&'static str, &'a str, &'a str) {
+        let (value, label) = match self {
+            Self::Minute => ("1m","Minute"), Self::Hour => ("1h","Hour"),
+            Self::Day => ("1d","Day"), Self::Week => ("1w","Week"),
+            Self::Month => ("1M","Month"), Self::Quarter => ("1q","Quarter"),
+            Self::Year => ("1y","Year"), Self::Fixed(value) => return ("fixed_interval",value,value),
+        };
+        ("calendar_interval",value,label)
+    }
+}
+
+/// Compute a metric per time bucket, using a half-open date range.
+pub struct Trend<'a> {
+    pub name: &'a str,
+    pub date_field: &'a str,
+    pub from: chrono::DateTime<chrono::FixedOffset>,
+    pub to: chrono::DateTime<chrono::FixedOffset>,
+    pub metric: Metric<'a>,
+    pub interval: Interval<'a>,
+    pub time_zone: Option<&'a str>,
+    pub min_doc_count: u64,
+}
+
+impl Trend<'_> {
+    pub fn aggregation(&self) -> Value {
+        let (kind, interval, _) = self.interval.parts();
+        let from = self.from.to_rfc3339();
+        let to = self.to.to_rfc3339();
+        let date_script = "Instant from = Instant.parse(params.from);
+Instant to = Instant.parse(params.to);
+List dates = new ArrayList();
+for (def date : doc[params.field]) {
+    Instant time = date.toInstant();
+    if (!time.isBefore(from) && time.isBefore(to)) {
+        dates.add(time.toEpochMilli());
+    }
+}
+return dates;";
+        let first = self.from.timestamp_millis();
+        let last = self.to.timestamp_millis() - i64::from(self.to.timestamp_subsec_nanos() % 1_000_000 == 0);
+        let mut hist = json!({kind:interval,"min_doc_count":self.min_doc_count,
+            "script":{"source":date_script,"params":{"field":self.date_field,"from":from,"to":to}}
+        });
+        hist["extended_bounds"] = json!({"min":first, "max":last.max(first)});
+        if let Some(zone) = self.time_zone { hist["time_zone"] = json!(zone); }
+        window(self.name,self.date_field,&from,&to,json!({"series":{
+            "date_histogram":hist,"aggs":{"metric":self.metric.aggregation()}
+        }}))
+    }
+
+    pub fn cumulative_aggregation(&self) -> Value {
+        let mut aggregation = self.aggregation();
+        let series = &mut aggregation[aggregation_name(self.name)]["aggs"]["series"];
+        series["date_histogram"]["min_doc_count"] = json!(0);
+        let path = match self.metric {
+            Metric::CountDocumentsWith(_) => "metric>_count",
+            Metric::Median(_) => "metric.50",
+            _ => "metric",
+        };
+        series["aggs"]["cumulative"] = json!({"cumulative_sum":{"buckets_path":path}});
+        aggregation
+    }
+
+    pub fn extract(&self, aggregations: &Value) -> Value {
+        self.series(aggregations, false)
+    }
+
+    pub fn extract_cumulative(&self, aggregations: &Value) -> Value {
+        self.series(aggregations, true)
+    }
+
+    fn series(&self, aggregations: &Value, cumulative: bool) -> Value {
+        let (_,_,interval) = self.interval.parts();
+        let (metric,field) = self.metric.parts();
+        let buckets = aggregations[aggregation_name(self.name)]["series"]["buckets"].as_array();
+        let series:Vec<_> = buckets.into_iter().flatten().map(|b|json!({
+            "label":b["key_as_string"],"value":if cumulative { Metric::Sum("").value(&b["cumulative"]) } else { self.metric.value(&b["metric"]) }
+        })).collect();
+        json!({"type":if cumulative { "cumulative" } else { "trend" },"metric":metric,"field":field,"interval":interval,"series":series})
+    }
+}
