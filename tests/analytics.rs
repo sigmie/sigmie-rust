@@ -126,3 +126,26 @@ fn histogram_window_bounds() {
             json!({"min":min as i64,"max":max as i64}));
     }
 }
+
+#[test]
+fn named_periods_follow_local_calendar_transitions() {
+    use chrono::{NaiveDateTime, TimeZone};
+    use chrono_tz::Tz;
+    use sigmie::analytics::Period::*;
+    for (period,zone,at,expected_from,expected_to) in [
+        (Today, "America/Toronto", "1919-03-31 12:00", "1919-03-31T00:30:00-04:00", "1919-04-01T00:00:00-04:00"),
+        (Today, "America/Toronto", "1919-03-29 23:45", "1919-03-29T00:00:00-05:00", "1919-03-30T00:00:00-05:00"),
+        (Last7Days, "Pacific/Apia", "2011-12-29 12:00", "2011-12-23T00:00:00-10:00", "2011-12-31T00:00:00+14:00"),
+        (Last7Days, "Africa/Cairo", "2024-04-25 12:00", "2024-04-19T00:00:00+02:00", "2024-04-26T01:00:00+03:00"),
+        (Last30Days, "Africa/Cairo", "2024-04-25 12:00", "2024-03-27T00:00:00+02:00", "2024-04-26T01:00:00+03:00"),
+        (Last90Days, "Africa/Cairo", "2024-04-25 12:00", "2024-01-27T00:00:00+02:00", "2024-04-26T01:00:00+03:00"),
+        (Today, "America/Havana", "2024-11-03 12:00", "2024-11-03T00:00:00-04:00", "2024-11-04T00:00:00-05:00"),
+        (LastQuarter, "Asia/Tokyo", "2024-05-15 10:00", "2024-01-01T00:00:00+09:00", "2024-04-01T00:00:00+09:00"),
+        (ThisWeek, "Asia/Tokyo", "2024-05-15 10:00", "2024-05-13T00:00:00+09:00", "2024-05-20T00:00:00+09:00"),
+    ] {
+        let zone:Tz = zone.parse().unwrap();
+        let at = NaiveDateTime::parse_from_str(at,"%Y-%m-%d %H:%M").unwrap();
+        let (from,to) = period.resolve(zone.from_local_datetime(&at).unwrap()).unwrap();
+        assert_eq!((from.to_rfc3339(),to.to_rfc3339()),(expected_from.into(),expected_to.into()));
+    }
+}

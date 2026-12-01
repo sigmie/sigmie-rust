@@ -6,6 +6,7 @@ license = "MIT"
 description = "Typed search for Elasticsearch and OpenSearch"
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
 flate2 = "1"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }

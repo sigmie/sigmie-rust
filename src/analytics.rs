@@ -1,4 +1,6 @@
 //! Scalar analytics on root-level fields with an explicit time window.
+mod period;
+pub use period::Period;
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy)]
