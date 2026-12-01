@@ -1,4 +1,4 @@
-use sigmie::analytics::{Kpi, Metric, NumericSummary, SummaryKind};
+use sigmie::analytics::{Kpi, Metric, NumericSummary, SummaryKind, Histogram};
 use serde_json::{Value, json};
 
 #[test]
@@ -58,17 +58,21 @@ async fn php_sales_kpi_and_delta() -> Result<(),Box<dyn std::error::Error>> {
         let delta = Kpi {name:"delta",from:"2024-01-02",..sum};
         let stats = NumericSummary {name:"order_size",field:"amount",date_field:sum.date_field,from:sum.from,to:sum.to,kind:SummaryKind::Stats};
         let spread = NumericSummary {name:"amount_spread",kind:SummaryKind::Percentiles(&[50.,95.]),..stats};
+        let amounts = Histogram {name:"amounts",field:"amount",date_field:sum.date_field,from:sum.from,to:sum.to,interval:100u32.try_into()?,metric:None};
+        let averages = Histogram {name:"avg_by_amount",metric:Some(Metric::Avg("amount")),..amounts};
         let mut aggs = serde_json::Map::new();
-        for widget in [stats.aggregation(),spread.aggregation(),sum.aggregation(),unique.aggregation(),count.aggregation(),delta.delta_aggregation("2023-12-31","2024-01-02")] {
+        for widget in [amounts.aggregation(),averages.aggregation(),stats.aggregation(),spread.aggregation(),sum.aggregation(),unique.aggregation(),count.aggregation(),delta.delta_aggregation("2023-12-31","2024-01-02")] {
             aggs.extend(widget.as_object().unwrap().clone());
         }
         let response: Value = client.post(format!("{index}/_search")).json(&json!({"size":0,"aggs":aggs}))
             .send().await?.error_for_status()?.json().await?;
         let a = &response["aggregations"];
-        Ok::<_,Box<dyn std::error::Error>>((sum.extract(a),unique.extract(a),count.extract(a),delta.extract_delta(a),stats.extract(a),spread.extract(a)))
+        Ok::<_,Box<dyn std::error::Error>>((sum.extract(a),unique.extract(a),count.extract(a),delta.extract_delta(a),stats.extract(a),spread.extract(a),amounts.extract(a)?,averages.extract(a)?))
     }.await;
     client.delete(&index).send().await?.error_for_status()?;
-    let (sum,unique,count,delta,stats,spread) = results?;
+    let (sum,unique,count,delta,stats,spread,amounts,averages) = results?;
+    assert_eq!(amounts["buckets"],json!([{"label":0.0,"count":3},{"label":100.0,"count":1},{"label":200.0,"count":1}]));
+    assert_eq!(averages["rows"],json!([{"key":0.0,"value":50.0,"count":3},{"key":100.0,"value":100.0,"count":1},{"key":200.0,"value":200.0,"count":1}]));
     assert_eq!(sum["value"],450.0);
     assert_eq!(unique["value"],2);
     assert_eq!(count["value"],5);
@@ -79,4 +83,18 @@ async fn php_sales_kpi_and_delta() -> Result<(),Box<dyn std::error::Error>> {
     assert!(spread["percentiles"]["50"].as_f64().unwrap() > 0.);
     assert!(spread["percentiles"]["95"].is_number());
     Ok(())
+}
+
+#[test]
+fn fills_sparse_distribution_and_rejects_excessive_span() {
+    let amounts = Histogram { name:"amounts",date_field:"created_at",field:"amount",
+        from:"2024-01-01",to:"2024-01-02",interval:10u32.try_into().unwrap(),metric:None };
+    let buckets = |end| json!({"amounts":{"buckets":{"buckets":[{"key":10.0,"doc_count":1},{"key":end,"doc_count":1}]}}});
+    let result = amounts.extract(&buckets(700000.0)).unwrap();
+    let rows = result["buckets"].as_array().unwrap();
+    assert_eq!(rows.len(), 70_000);
+    assert_eq!(rows[0],json!({"label":10.0,"count":1}));
+    assert_eq!(rows[1],json!({"label":20.0,"count":0}));
+    assert_eq!(rows[69999],json!({"label":700000.0,"count":1}));
+    assert!(amounts.extract(&buckets(1000010.0)).is_err());
 }

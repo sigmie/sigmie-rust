@@ -164,3 +164,69 @@ impl NumericSummary<'_> {
         }
     }
 }
+
+/// Numeric buckets for a field. With a metric, return only populated buckets.
+pub struct Histogram<'a> {
+    pub name: &'a str,
+    pub date_field: &'a str,
+    pub from: &'a str,
+    pub to: &'a str,
+    pub field: &'a str,
+    pub interval: std::num::NonZeroU32,
+    pub metric: Option<Metric<'a>>,
+}
+
+impl Histogram<'_> {
+    pub fn aggregation(&self) -> Value {
+        let mut buckets = json!({"histogram":{"field":self.field,"interval":self.interval.get(),"min_doc_count":1}});
+        if let Some(metric) = self.metric {
+            buckets["aggs"] = json!({"metric":metric.aggregation()});
+        }
+        window(self.name,self.date_field,self.from,self.to,json!({"buckets":buckets}))
+    }
+
+    pub fn extract(&self, aggregations: &Value) -> Result<Value, &'static str> {
+        let raw = &aggregations[aggregation_name(self.name)]["buckets"]["buckets"];
+        let buckets = match raw {
+            Value::Null => &[][..],
+            Value::Array(buckets) => buckets.as_slice(),
+            _ => return Err("Expected histogram buckets to be an array"),
+        };
+        let interval = self.interval.get();
+        if let Some(metric) = self.metric {
+            let (metric_name, field) = metric.parts();
+            let mut rows = Vec::new();
+            let mut series = Vec::new();
+            for bucket in buckets {
+                let count = bucket["doc_count"].as_u64().unwrap_or(0);
+                if count == 0 { continue; }
+                let key = &bucket["key"];
+                let value = metric.value(&bucket["metric"]);
+                rows.push(json!({"key":key,"value":value,"count":count}));
+                series.push(json!({"label":key,"value":value,"count":count}));
+            }
+            return Ok(json!({"type":"histogram_metric","field":field,"metric":metric_name,
+                "bucket_field":self.field,"interval":interval,"series":series,"rows":rows}));
+        }
+
+        let mut rows = Vec::new();
+        let mut last_step = None;
+        for bucket in buckets {
+            let key = bucket["key"].as_f64().ok_or("Expected numeric histogram key")?;
+            let step = (key / f64::from(interval)).round();
+            if let Some(previous) = last_step {
+                let distance: f64 = step - previous;
+                if distance <= 0. { return Err("Expected ascending histogram keys"); }
+                if distance > (100_000 - rows.len()) as f64 {
+                    return Err("Histogram exceeds 100,000 buckets. Use a larger interval.");
+                }
+                for n in 1..distance as usize {
+                    rows.push(json!({"label":(previous+n as f64)*f64::from(interval),"count":0}));
+                }
+            }
+            rows.push(json!({"label":bucket["key"],"count":bucket["doc_count"].as_u64().unwrap_or(0)}));
+            last_step = Some(step);
+        }
+        Ok(json!({"type":"distribution","field":self.field,"interval":interval,"buckets":rows}))
+    }
+}
