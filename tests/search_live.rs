@@ -432,3 +432,216 @@ async fn formats_existing_multi_search_engine_response() -> Result<(), Box<dyn s
     client.delete_index(&index).await?;
     result
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable instance for stored template execution"]
+// PHP TemplateTest::saved_template_can_return_no_results_for_empty_queries
+// PHP TemplateTest::saved_template_without_search_fields_returns_no_elasticsearch_hits
+// PHP TemplateTest::test_template_respects_disabled_keyword_search
+// PHP TemplateTest::test_disabled_filter_and_sort_overrides_keep_the_configured_defaults
+// PHP TemplateTest::test_hybrid_template_keeps_low_scoring_keyword_hits_by_default
+// PHP TemplateTest::test_blank_template_embedding_uses_the_empty_query_fallback
+// PHP TemplateTest::test_saved_semantic_template_searches_by_a_numeric_embedding
+// PHP TemplateTest::test_saved_semantic_template_keeps_candidates_for_its_default_offset
+// PHP TemplateTest::test_saved_semantic_template_accepts_an_embedding_without_a_query_string
+// PHP TemplateTest::saved_semantic_template_runs_against_elasticsearch_hits
+// PHP SearchCorrectnessTest::test_template_filters_vector_candidates_before_ranking
+// PHP SearchCorrectnessTest::test_semantic_template_neighbors_cover_runtime_pages
+// PHP SearchCorrectnessTest::test_nested_vector_template_scores_each_matching_vector
+// PHP SearchCorrectnessTest::test_template_weights_vector_matches
+// PHP SearchCorrectnessTest::test_a_semantic_template_respects_explicit_zero_min_score
+async fn execute_stored_hybrid_template() {
+    use sigmie::engine::{Client, Document, Engine};
+    use sigmie::search::{Search, SearchTemplate, query};
+    use sigmie::semantic::{SemanticField, VectorField, embedding_mapping};
+    let engine = if std::env::var_os("SIGMIE_TEST_OPENSEARCH").is_some() {
+        Engine::OpenSearch
+    } else {
+        Engine::Elasticsearch
+    };
+    let client = Client::new(&endpoint(), engine).unwrap();
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let index = format!("sigmie-hybrid-template-{}-{stamp}", std::process::id());
+    let request = |params| json!({"id":index, "params": SearchTemplate::params(params).unwrap()});
+    let hits = |params| {
+        let body = request(params);
+        let (client, index) = (&client, &index);
+        async move {
+            client.search_template(index, &body).await.unwrap().hits().unwrap().into_iter()
+                .map(|hit| hit.document.id.unwrap()).collect::<Vec<_>>()
+        }
+    };
+
+    let props = Properties::new([
+        Field::new("title", "text"), Field::new("category", "case_sensitive_keyword"),
+        Field::new("visible", "boolean"),
+    ]);
+    let title = SemanticField::new("title", [
+        VectorField::accuracy(1, 4).unwrap(), VectorField::accuracy(7, 3).unwrap(),
+    ]);
+    let approximate = title.vectors[0].name(&title.kind);
+    let exact = title.vectors[1].name(&title.kind);
+    let mut definition = Analysis::default().index_body(&props, 1, 0);
+    definition["mappings"]["properties"]["_embeddings"] =
+        embedding_mapping(std::slice::from_ref(&title), engine).unwrap();
+    if engine == Engine::OpenSearch {
+        definition["settings"]["index.knn"] = json!(true);
+    }
+    client.create_index(&index, &definition["settings"], &definition["mappings"]).await.unwrap();
+    let collection = client.collection(&index);
+    let document = |id, title, category, visible, vector: &[i32], samples: Value| {
+        Document::new(json!({"title":title,"category":category,"visible":visible,
+            "_embeddings":{"title":{&approximate:vector,&exact:samples}}})).with_id(id)
+    };
+    collection.merge(&[
+        document("first","Atlas guide","book",true,&[1,0,0,0],json!([{"vector":[1,0,0]},{"vector":[0,1,0]}])),
+        document("second","Other notes","book",true,&[0,1,0,0],json!([{"vector":[-1,0,0]}])),
+        document("outside","Outside category","other",true,&[1,0,0,0],json!([])),
+        document("hidden","Hidden document","book",false,&[1,0,0,0],json!([])),
+    ]).await.unwrap();
+    collection.refresh().await.unwrap();
+
+    let mut template = SearchTemplate::new(Search::new(&props));
+    template.search.engine = engine;
+    template.search.fields = Some(vec!["title".into()]);
+    template.search.filters = "category:book".into();
+    template.search.filter_clauses.push(query::term("visible", true));
+    template.semantic_fields = vec![title];
+    template.semantic_threshold = 0.9;
+    client.put_search_script(&index, &template.stored_script().unwrap()).await.unwrap();
+
+    let vector = json!({"_embeddings_title":[1,0,0,0],"query_string":"nomatch"});
+    assert_eq!(hits(vector.clone()).await, ["first"]);
+    assert!(hits(json!({"_embeddings_title":[1,0],"query_string":"nomatch"})).await.is_empty());
+    assert_eq!(hits(json!({"_embeddings_title":[1,0,0]})).await, ["first"]);
+    let rendered = client.render_template(&request(vector.clone())).await.unwrap();
+    let must = &rendered["template_output"]["query"]["bool"]["must"];
+    let score = &must[1]["bool"]["should"][0]["function_score"];
+    assert_eq!(score["boost_mode"], "replace");
+    let knn = &score["query"]["bool"]["should"][0]["bool"]["should"][0]["knn"];
+    let knn = if engine == Engine::OpenSearch { &knn[format!("_embeddings.title.{approximate}")] } else { knn };
+    assert_eq!(knn["k"], 10_000);
+    assert_eq!(knn["filter"]["bool"]["must"], json!([must[0],must[2]]));
+    assert!(!must.to_string().contains(&exact));
+    let override_filter = json!({"_embeddings_title":[1,0,0,0],"filters":{"term":{"category":"other"}}});
+    assert_eq!(hits(override_filter.clone()).await, ["outside"]);
+    assert_eq!(hits(json!({"_embeddings_title":[1,0,0,0],"filters":[]})).await.len(), 2);
+
+    template.semantic_threshold = 0.01;
+    client.put_search_script(&index, &template.stored_script().unwrap()).await.unwrap();
+    assert_eq!(hits(json!({})).await.len(), 2);
+    assert_eq!(hits(json!({"_embeddings_title":" \t"})).await.len(), 2);
+    assert_eq!(hits(json!({"_embeddings_title":"Atlas"})).await, ["first"]);
+    assert_eq!(hits(json!({"query_string":"guide","_embeddings_title":"\"Atlas guide\""})).await, ["first"]);
+
+    template.search.no_keyword_search = true;
+    template.search.offset(1).size = 1;
+    client.put_search_script(&index, &template.stored_script().unwrap()).await.unwrap();
+    assert_eq!(hits(json!({"_embeddings_title":[1,0,0,0]})).await, ["second"]);
+    assert!(hits(json!({"from":0,"query_string":"Atlas"})).await.is_empty());
+
+    template.search.no_keyword_search = false;
+    template.search.offset(0);
+    template.search.weights.insert("title".into(), 0.001);
+    client.put_search_script(&index, &template.stored_script().unwrap()).await.unwrap();
+    let query = json!({"query_string":"Atlas"});
+    let weak = client.search_template(&index, &request(query)).await.unwrap().hits().unwrap();
+    assert_eq!(weak[0].document.id.as_deref(), Some("first"));
+    assert!(weak[0].score.unwrap() < 0.01);
+    assert!(hits(json!({"query_string":"Atlas","minscore":0.01})).await.is_empty());
+    let rendered = client.render_template(&request(vector.clone())).await.unwrap();
+    let knn = &rendered["template_output"]["query"]["bool"]["must"][1]["bool"]["should"][0]
+        ["function_score"]["query"]["bool"]["should"][0]["bool"]["should"][0]["knn"];
+    let boost = if engine == Engine::OpenSearch { &knn[format!("_embeddings.title.{approximate}")]["boost"] } else { &knn["boost"] };
+    assert_eq!(boost, 0.001);
+    template.search.min_score = 0.01;
+    client.put_search_script(&index, &template.stored_script().unwrap()).await.unwrap();
+    assert!(hits(json!({"query_string":"Atlas"})).await.is_empty());
+    assert_eq!(hits(json!({"query_string":"Atlas","minscore":0})).await, ["first"]);
+
+    template.search.min_score = 0.0;
+    template.search.weights.clear();
+    template.search.no_results_on_empty = true;
+    template.search.sort = "category:asc".into();
+    template.filterable = false;
+    template.sortable = false;
+    client.put_search_script(&index, &template.stored_script().unwrap()).await.unwrap();
+    assert!(hits(json!({"query_string":"  "})).await.is_empty());
+    assert_eq!(hits(override_filter).await, ["first"]);
+    let params = json!({"_embeddings_title":[1,0,0,0],"sort":[{"category":"desc"}]});
+    let rendered = client.render_template(&request(params)).await.unwrap();
+    assert_eq!(rendered["template_output"]["sort"],json!([{"category":"asc"}]));
+    template.search.fields = Some(vec![]);
+    client.put_search_script(&index, &template.stored_script().unwrap()).await.unwrap();
+    assert!(hits(json!({"query_string":"Atlas","_embeddings_title":[1,0,0,0]})).await.is_empty());
+
+    client.delete_search_script(&index).await.unwrap();
+    client.delete_index(&index).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable instance for template rendering"]
+// PHP TemplateTest::test_nested_and_flat_semantic_field_parameters_are_distinct
+// PHP TemplateTest::test_template_parameter_for_field_with_a_plus_sign
+// PHP TemplateTest::test_semantic_template_searches_only_selected_fields
+// PHP TemplateTest::test_semantic_template_without_semantic_fields_keeps_keyword_matching
+// PHP TemplateTest::test_template_without_semantic_fields_still_requires_a_keyword_match
+// PHP SearchCorrectnessTest::test_template_semantic_search_respects_the_field_scope
+// PHP SearchCorrectnessTest::test_template_text_embedding_searches_in_the_field_nested_scope
+// PHP SearchCorrectnessTest::test_template_text_embedding_fallback_uses_the_mapped_query
+// PHP SearchCorrectnessTest::test_semantic_template_interpolates_unicode_text
+async fn render_scoped_hybrid_template() {
+    use sigmie::engine::{Client, Engine};
+    use sigmie::search::{Search, SearchTemplate, query};
+    use sigmie::semantic::{SemanticField, VectorField};
+    let engine = if std::env::var_os("SIGMIE_TEST_OPENSEARCH").is_some() {
+        Engine::OpenSearch
+    } else {
+        Engine::Elasticsearch
+    };
+    let client = Client::new(&endpoint(), engine).unwrap();
+    let props = Properties::new([
+        Field::new("authorname","text"), Field::new("title+subtitle","text"),
+        Field::container("author","nested",Properties::new([
+            Field::new("name","text").with_queries(|_, path, text| {
+                vec![
+                    query::prefix(&format!("{path}.raw"), text.to_lowercase()),
+                    json!({"terms":{format!("{path}.raw"):[text, "{{literal}}"]}}),
+                ]
+            })
+        ])),
+        Field::new("東京","text"), Field::new("ignored","text"), Field::new("plain","text"),
+    ]);
+    let mut template = SearchTemplate::new(Search::new(&props));
+    template.search.engine = engine;
+    let selected = ["authorname", "author.name", "title+subtitle", "東京"];
+    template.search.fields = Some(selected.iter().map(|name| name.to_string()).collect());
+    template.semantic_fields = selected.into_iter().chain(["ignored"]).map(|name| {
+        SemanticField::new(name, [VectorField::accuracy(1,4).unwrap()])
+    }).collect();
+    let source = template.source().unwrap();
+    assert!(!source.contains("_embeddings_ignored"));
+    let params = SearchTemplate::params(json!({
+        "query_string":"words", "_embeddings_ignored":"excluded",
+        "_embeddings_authorname":"flat", "_embeddings_author%2Ename":"NÉSTED",
+        "_embeddings_title+subtitle":"with plus", "_embeddings_東京":"本 \"東京\""
+    })).unwrap();
+    let result = client.render_template(&json!({"source":source,"params":params})).await.unwrap();
+    let alternatives = &result["template_output"]["query"]["bool"]["must"][1]["bool"]["should"][0]
+        ["function_score"]["query"]["bool"]["should"];
+    assert_eq!(alternatives.as_array().unwrap().len(),4);
+    let first = |i: usize| &alternatives[i]["bool"]["should"][0];
+    assert_eq!(first(0)["match"]["authorname"]["query"], "flat");
+    assert_eq!(first(1)["nested"]["path"], "author");
+    assert_eq!(first(1)["nested"]["query"]["prefix"]["author.name.raw"]["value"], "nésted");
+    let custom = &alternatives[1]["bool"]["should"][1]["nested"]["query"]["terms"]["author.name.raw"];
+    assert_eq!(custom, &json!(["NÉSTED", "{{literal}}"]));
+    assert_eq!(first(2)["match"]["title+subtitle"]["query"], "with plus");
+    assert_eq!(first(3)["match"]["東京"]["query"], "本 \"東京\"");
+
+    template.search.fields = Some(vec!["plain".into()]);
+    let result = client.render_template(&json!({"source":template.source().unwrap(),"params":params})).await.unwrap();
+    let clauses = &result["template_output"]["query"]["bool"]["must"][1]["bool"]["should"];
+    assert_eq!(clauses.as_array().unwrap().len(),1);
+    assert_eq!(clauses[0]["match"]["plain"]["query"], "words");
+}

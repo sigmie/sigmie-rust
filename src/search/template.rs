@@ -1,5 +1,6 @@
-//! Stored keyword search templates and their runtime parameters.
+//! Stored keyword and hybrid search templates and their runtime parameters.
 use super::{Search, query};
+use crate::semantic::{SemanticField, SemanticSearch};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -7,6 +8,10 @@ pub struct SearchTemplate<'a> {
     pub search: Search<'a>,
     pub filterable: bool,
     pub sortable: bool,
+    /// Use the same vector definitions as the index mapping. Search.fields limits their scope.
+    pub semantic_fields: Vec<SemanticField>,
+    /// A semantic score must exceed this value. Search.min_score applies to the combined score.
+    pub semantic_threshold: f64,
 }
 
 impl<'a> SearchTemplate<'a> {
@@ -15,6 +20,8 @@ impl<'a> SearchTemplate<'a> {
             search,
             filterable: true,
             sortable: true,
+            semantic_fields: Vec::new(),
+            semantic_threshold: 0.01,
         }
     }
 
@@ -23,17 +30,36 @@ impl<'a> SearchTemplate<'a> {
         Ok(json!({"script":{"lang":"mustache","source":self.source()?}}))
     }
 
-    /// Request parameters for a saved or inline template.
+    /// Prepare parameters for both rendering and execution. Supply text or a numeric vector
+    /// under `_embeddings_<field path>`, escaping percent signs as `%25` and dots as `%2E`.
     pub fn params(mut parameters: Value) -> Result<Value, String> {
         let params = parameters
             .as_object_mut()
             .ok_or("Expected a template parameter object.")?;
-        let text = params
-            .get("query_string")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_owned();
+        let mut dimensions = json!({});
+        let mut lowercase = json!({});
+        for (name, value) in params.iter_mut() {
+            if name != "query_string" && !name.starts_with("_embeddings_") {
+                continue;
+            }
+            if let Value::String(text) = value {
+                if text.chars().all(|c| c == '\0' || c.is_whitespace()) {
+                    text.clear();
+                }
+                lowercase[name] = json!(text.to_lowercase());
+            } else if name.starts_with("_embeddings_")
+                && let Some(values) = value.as_array()
+            {
+                dimensions[name] = json!({values.len().to_string(): true});
+            }
+        }
+        if !params.get("query_string").is_some_and(Value::is_string) {
+            params.insert("query_string".into(), json!(""));
+        }
+        let boolean = lowercase["query_string"].as_str().unwrap_or("").trim();
+        params.insert("_sigmie_boolean_field".into(), json!({hex(boolean):true}));
+        params.insert("_sigmie_embedding_dimensions".into(), dimensions);
+        params.insert("_sigmie_lowercase".into(), lowercase);
         if let Some(sort) = params
             .get("sort")
             .and_then(Value::as_str)
@@ -46,15 +72,6 @@ impl<'a> SearchTemplate<'a> {
             flags[name] = json!(params.contains_key(name));
         }
         params.insert("_sigmie_supplied".into(), flags);
-        params.insert(
-            "_sigmie_lowercase".into(),
-            json!({"query_string":text.to_lowercase()}),
-        );
-        params.insert(
-            "_sigmie_boolean_field".into(),
-            json!({hex(&text.to_lowercase()):true}),
-        );
-        params.insert("query_string".into(), json!(text));
         Ok(parameters)
     }
 
@@ -69,9 +86,10 @@ impl<'a> SearchTemplate<'a> {
             .into_iter()
             .map(|(name, _)| name)
             .collect::<Vec<_>>();
+        let fields = self.search.fields.as_ref().unwrap_or(&fields);
         let mut keyword = Vec::new();
         if !self.search.no_keyword_search {
-            for name in self.search.fields.as_ref().unwrap_or(&fields) {
+            for name in fields {
                 let (field, _) = self
                     .search
                     .properties
@@ -87,14 +105,9 @@ impl<'a> SearchTemplate<'a> {
                         ));
                     }
                 } else {
-                    for q in self.search.field_queries(name, INPUT, 1.0)? {
-                        keyword.push(query_text(&q));
-                    }
+                    keyword.extend(self.text_queries(name, "query_string")?);
                 }
             }
-        }
-        if keyword.is_empty() {
-            keyword.push(literal(&query::match_none()));
         }
         let mut paths = BTreeMap::new();
         let base = if body["query"].get("function_score").is_some() {
@@ -118,19 +131,51 @@ impl<'a> SearchTemplate<'a> {
         for filter in &fixed_filters {
             must.push(query::boolean(vec![], vec![], vec![], vec![filter.clone()]));
         }
-        let empty = if self.search.no_keyword_search || self.search.no_results_on_empty {
-            query::match_none()
+        let match_none = literal(&query::match_none());
+        let allow_empty = !self.search.no_keyword_search && !self.search.no_results_on_empty;
+        let keyword = if keyword.is_empty() {
+            match_none.clone()
         } else {
-            query::match_all()
+            keyword.join(",")
         };
-        paths.insert(
-            format!("{must_path}/1/bool/should"),
-            conditional(
-                "query_string",
-                &format!("[{}]", keyword.join(",")),
-                &literal(&empty),
-            ),
-        );
+        let semantic_fields: Vec<_> = self
+            .semantic_fields
+            .iter()
+            .filter(|f| !f.vectors.is_empty() && fields.contains(&f.path))
+            .collect();
+        let should = if semantic_fields.is_empty() {
+            let empty = if allow_empty {
+                literal(&query::match_all())
+            } else {
+                match_none.clone()
+            };
+            conditional("query_string", &format!("[{keyword}]"), &empty)
+        } else {
+            let filters = must
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != 1)
+                .map(|(index, clause)| {
+                    render(clause, &format!("{must_path}/{index}"), &|p, _| {
+                        paths.get(p).cloned()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let candidate = format!(r#"{{"bool":{{"must":[{filters}]}}}}"#);
+            let semantic = self.semantic_clause(&semantic_fields, &candidate)?;
+            let mut fallback = String::new();
+            if allow_empty {
+                fallback = format!("{},", literal(&query::match_all()));
+                for field in &semantic_fields {
+                    let tag = embedding_tag(&field.path);
+                    fallback = format!("{{{{^{tag}}}}}{fallback}{{{{/{tag}}}}}");
+                }
+            }
+            let tail = conditional("query_string", &keyword, &format!("{fallback}{match_none}"));
+            format!("[{semantic},{tail}]")
+        };
+        paths.insert(format!("{must_path}/1/bool/should"), should);
         // A template with no facet configuration renders an empty aggregation object.
         if self.search.facets.is_empty() && self.search.aggregations.is_empty() {
             body["aggs"] = json!({});
@@ -152,9 +197,108 @@ impl<'a> SearchTemplate<'a> {
                 r#""{{query_string}}""#.into(),
             );
         }
-        Ok(render(&body, "", &paths))
+        Ok(render(&body, "", &|p, _| paths.get(p).cloned()))
+    }
+
+    fn text_queries(&self, name: &str, tag: &str) -> Result<Vec<String>, String> {
+        let clauses = self.search.field_queries(name, INPUT, 1.0)?;
+        let custom = self.search.properties.resolve(name).is_some_and(|(field, _)| field.has_custom_queries());
+        let raw = format!("{{{{{tag}}}}}");
+        let lower = conditional(&format!("_sigmie_lowercase.{tag}"), "{{.}}", &raw);
+        let lowercase_input = INPUT.to_ascii_lowercase();
+        Ok(clauses.iter().map(|clause| render(clause, "", &|path, node| {
+            let text = node.as_str()?;
+            // Built-in queries have named operands. A custom query may embed its input anywhere.
+            if !custom && !matches!(path.rsplit('/').next(), Some("value" | "query")) {
+                return None;
+            }
+            if !text.contains(INPUT) && !text.contains(&lowercase_input) {
+                return None;
+            }
+            Some(literal(node).split(INPUT).map(|part| part.replace(&lowercase_input, &lower))
+                .collect::<Vec<_>>().join(&raw))
+        })).collect())
+    }
+
+    fn semantic_clause(
+        &self,
+        fields: &[&SemanticField],
+        candidate_filter: &str,
+    ) -> Result<String, String> {
+        if !self.semantic_threshold.is_finite() {
+            return Err("Semantic threshold must be finite.".into());
+        }
+        let search = SemanticSearch {
+            engine: self.search.engine,
+            ..Default::default()
+        };
+        let vector_slot = json!(["$template_vector"]);
+        let filter_slot = json!(["$template_filter"]);
+        let mut alternatives = Vec::new();
+        for field in fields {
+            let tag = embedding_tag(&field.path);
+            let boost = field.weight * self.search.weights.get(&field.path).copied().unwrap_or(1.0);
+            if !boost.is_finite() {
+                return Err("Semantic weight must be finite.".into());
+            }
+            let mut clauses = String::new();
+            for (vector, name) in field.named_vectors() {
+                let path = format!("_embeddings.{}.{name}", field.path);
+                let clause = search
+                    .vector_clause(
+                        field,
+                        vector,
+                        &path,
+                        vector_slot.clone(),
+                        &filter_slot,
+                        boost,
+                    )
+                    .map_err(|error| error.to_string())?;
+                let source = render(&clause, "", &|_, node| {
+                    if node == &vector_slot {
+                        Some(to_json(&tag))
+                    } else if node == &filter_slot {
+                        Some(candidate_filter.to_owned())
+                    } else {
+                        None
+                    }
+                });
+                let flag = format!("_sigmie_embedding_dimensions.{tag}.{}", vector.dimensions);
+                clauses.push_str(&format!("{{{{#{flag}}}}}{source},{{{{/{flag}}}}}"));
+            }
+            let text = self.text_queries(&field.path, &tag)?.join(",");
+            if !text.is_empty() {
+                clauses.push_str(&format!(
+                    "{{{{^{tag}.size}}}}{{{{#{tag}}}}}{text},{{{{/{tag}}}}}{{{{/{tag}.size}}}}"
+                ));
+            }
+            clauses.push_str(&literal(&query::match_none()));
+            alternatives.push(format!(r#"{{"bool":{{"should":[{clauses}]}}}}"#));
+        }
+        let mut score = query::function_score(
+            query::should(vec![Value::Null]),
+            "return _score > params.threshold ? _score : 0;",
+            json!({"threshold":self.semantic_threshold}),
+            "replace",
+        );
+        if self.semantic_threshold >= 0.0 {
+            // The engine scores in f32. Drop rejected hits without shifting positive scores.
+            score["function_score"]["min_score"] = json!(f32::from_bits(1) as f64);
+        }
+        Ok(render(&score, "", &|path, _| {
+            (path == "/function_score/query/bool/should")
+                .then(|| format!("[{}]", alternatives.join(",")))
+        }))
     }
 }
+
+fn embedding_tag(path: &str) -> String {
+    format!(
+        "_embeddings_{}",
+        path.replace('%', "%25").replace('.', "%2E")
+    )
+}
+
 const INPUT: &str = "@SIGMIE_TEMPLATE_TEXT_INPUT";
 fn hex(input: &str) -> String {
     input
@@ -169,8 +313,11 @@ fn literal(v: &Value) -> String {
 fn conditional(flag: &str, yes: &str, no: &str) -> String {
     format!("{{{{#{flag}}}}}{yes}{{{{/{flag}}}}}{{{{^{flag}}}}}{no}{{{{/{flag}}}}}")
 }
+fn to_json(name: &str) -> String {
+    format!("{{{{#toJson}}}}{name}{{{{/toJson}}}}")
+}
 fn parameter(name: &str, default: &str) -> String {
-    let value = format!("{{{{#toJson}}}}{name}{{{{/toJson}}}}");
+    let value = to_json(name);
     // Empty lists, empty objects and zero are valid overrides.
     let supplied = format!("_sigmie_supplied.{name}");
     let direct = format!(
@@ -178,45 +325,9 @@ fn parameter(name: &str, default: &str) -> String {
     );
     conditional(&supplied, &value, &direct)
 }
-fn query_text(v: &Value) -> String {
-    // Only operands of generated field queries carry the input. Field names and analyzer names stay literal.
-    match v {
-        Value::Object(o) => format!(
-            "{{{}}}",
-            o.iter()
-                .map(|(k, v)| {
-                    let value =
-                        if matches!(k.as_str(), "query" | "value") && v.as_str() == Some(INPUT) {
-                            r#""{{query_string}}""#.into()
-                        } else if matches!(k.as_str(), "query" | "value")
-                            && v.as_str().is_some_and(|s| s == INPUT.to_ascii_lowercase())
-                        {
-                            format!(
-                                "\"{}\"",
-                                conditional(
-                                    "_sigmie_lowercase.query_string",
-                                    "{{.}}",
-                                    "{{query_string}}"
-                                )
-                            )
-                        } else {
-                            query_text(v)
-                        };
-                    format!("{}:{value}", literal(&json!(k)))
-                })
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        Value::Array(a) => format!(
-            "[{}]",
-            a.iter().map(query_text).collect::<Vec<_>>().join(",")
-        ),
-        _ => literal(v),
-    }
-}
-fn render(v: &Value, path: &str, paths: &BTreeMap<String, String>) -> String {
-    if let Some(raw) = paths.get(path) {
-        return raw.clone();
+fn render(v: &Value, path: &str, replace: &impl Fn(&str, &Value) -> Option<String>) -> String {
+    if let Some(raw) = replace(path, v) {
+        return raw;
     }
     match v {
         Value::Object(o) => format!(
@@ -228,7 +339,7 @@ fn render(v: &Value, path: &str, paths: &BTreeMap<String, String>) -> String {
                     render(
                         v,
                         &format!("{path}/{}", k.replace('~', "~0").replace('/', "~1")),
-                        paths
+                        replace
                     )
                 ))
                 .collect::<Vec<_>>()
@@ -238,7 +349,7 @@ fn render(v: &Value, path: &str, paths: &BTreeMap<String, String>) -> String {
             "[{}]",
             a.iter()
                 .enumerate()
-                .map(|(i, v)| render(v, &format!("{path}/{i}"), paths))
+                .map(|(i, v)| render(v, &format!("{path}/{i}"), replace))
                 .collect::<Vec<_>>()
                 .join(",")
         ),

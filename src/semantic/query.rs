@@ -201,7 +201,6 @@ impl SemanticSearch {
             |facet| dsl::boolean(vec![], vec![], vec![], vec![self.filter.clone(), facet.clone()]),
         );
         let top_level = self.engine == SemanticEngine::Elasticsearch && self.document_boost.is_none() && self.collapse_top == 0;
-        let k = self.candidate_window.max(self.collapse_top.saturating_add(1)).clamp(1, 10_000);
 
         for input in inputs {
             for field in fields {
@@ -225,7 +224,6 @@ impl SemanticSearch {
                         query.len() == vector.dimensions && !query.is_empty() && query.iter().all(|coordinate| coordinate.is_finite())
                     }) else { continue };
 
-                    vector.validate_engine(self.engine)?;
                     let similarity = vector.effective_similarity(&field.kind);
                     let query = if vector.normalize && (!caller_vector || similarity == Similarity::DotProduct)
                         && !is_normalized(query, 0.0001) {
@@ -233,30 +231,44 @@ impl SemanticSearch {
                     } else {
                         query.to_vec()
                     };
-                    let field_path = format!("_embeddings.{}.{name}", field.path);
-                    if vector.strategy() == Strategy::ScriptScore {
-                        result.query.push(exact_query(self.engine, &field_path, query, similarity, vector.normalize && vector.boosted_by.is_none(), boost));
+                    let path = format!("_embeddings.{}.{name}", field.path);
+                    let mut clause = self.vector_clause(field, vector, &path, json!(query), &candidate_filter, boost)?;
+                    if top_level && vector.strategy() != Strategy::ScriptScore {
+                        result.knn.push(clause["knn"].take());
                     } else {
-                        let query = match self.engine {
-                            SemanticEngine::Elasticsearch => json!({
-                                "field": field_path, "query_vector": query, "k": k,
-                                "num_candidates": (k * 10).clamp(1000, 10_000),
-                                "filter": candidate_filter, "boost": boost
-                            }),
-                            SemanticEngine::OpenSearch => json!({field_path: {
-                                "vector": query, "k": k, "filter": candidate_filter, "boost": boost
-                            }}),
-                        };
-                        if top_level {
-                            result.knn.push(query);
-                        } else {
-                            result.query.push(json!({"knn": query}));
-                        }
+                        result.query.push(clause);
                     }
                 }
             }
         }
         Ok(result)
+    }
+
+    pub(crate) fn vector_clause(
+        &self,
+        field: &SemanticField,
+        vector: &VectorField,
+        path: &str,
+        operand: Value,
+        filter: &Value,
+        boost: f64,
+    ) -> Result<Value> {
+        vector.validate_engine(self.engine)?;
+        if vector.strategy() == Strategy::ScriptScore {
+            return Ok(exact_query(self.engine, path, operand, vector.effective_similarity(&field.kind),
+                vector.normalize && vector.boosted_by.is_none(), boost));
+        }
+        let k = self.candidate_window.max(self.collapse_top.saturating_add(1)).clamp(1, 10_000);
+        Ok(match self.engine {
+            SemanticEngine::Elasticsearch => json!({"knn":{
+                "field": path, "query_vector": operand, "k": k,
+                "num_candidates": (k * 10).clamp(1000, 10_000),
+                "filter": filter, "boost": boost
+            }}),
+            SemanticEngine::OpenSearch => json!({"knn":{path:{
+                "vector": operand, "k": k, "filter": filter, "boost": boost
+            }}}),
+        })
     }
 
     /// Build the main query with keyword clauses supplied by the text search.
@@ -308,7 +320,7 @@ fn pool_name(vector: &VectorField) -> &str {
 fn exact_query(
     engine: SemanticEngine,
     path: &str,
-    vector: Vec<f64>,
+    vector: Value,
     similarity: Similarity,
     normalized: bool,
     boost: f64,

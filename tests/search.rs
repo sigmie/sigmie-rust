@@ -913,3 +913,47 @@ fn union_terms_uses_the_same_script_for_arbitrary_field_names() {
     assert_eq!(terms["order"],json!({"metric":"desc"}));
     assert_eq!(result["aggs"]["metric"]["sum"]["field"],"prize");
 }
+
+#[test]
+// PHP SearchCorrectnessTest::test_opensearch_semantic_template_guards_vectors_by_dimension
+// PHP SearchCorrectnessTest::test_blank_template_query_uses_the_empty_search_fallback
+// PHP SearchCorrectnessTest::test_unicode_template_embedding_parameter_expands
+// PHP SearchCorrectnessTest::test_embedding_template_tags_match_literal_field_names
+// PHP SearchCorrectnessTest::test_literal_embedding_marker_survives_source_selection
+// PHP SearchCorrectnessTest::test_score_scripts_receive_exact_numeric_parameters
+fn stored_hybrid_template_parameters_and_source() {
+    use sigmie::engine::Engine;
+    use sigmie::search::{Field, Properties, Search, SearchTemplate};
+    use sigmie::semantic::{SemanticField, VectorField};
+
+    let props = Properties::new([Field::new("東京", "text"), Field::new("cost[net]", "text")]);
+    let mut template = SearchTemplate::new(Search::new(&props));
+    template.search.engine = Engine::OpenSearch;
+    template.search.retrieve = Some(vec!["@_embeddings_東京".into()]);
+    template.semantic_threshold = 0.9999999999999999;
+    for name in ["東京", "cost[net]"] {
+        template.semantic_fields.push(SemanticField::new(name, [
+            VectorField::accuracy(1, 128).unwrap(), VectorField::accuracy(1, 256).unwrap(),
+        ]));
+    }
+    let source = template.stored_script().unwrap();
+    let source = source["script"]["source"].as_str().unwrap();
+    for tag in ["_embeddings_東京", "_embeddings_cost[net]"] {
+        assert!(source.contains(&format!("{{{{#toJson}}}}{tag}{{{{/toJson}}}}")));
+        for dims in [128, 256] {
+            assert!(source.contains(&format!("{{{{#_sigmie_embedding_dimensions.{tag}.{dims}}}}}")));
+        }
+    }
+    assert!(source.contains(r#""_source":["@_embeddings_東京"]"#));
+    assert!(source.contains(r#""threshold":0.9999999999999999"#));
+
+    let params = SearchTemplate::params(json!({
+        "query_string":" \t\u{a0}", "_embeddings_東京":vec![1.0;128],
+        "_embeddings_cost[net]":"  CAFÉ  ","_embeddings_blank":"\0\u{2003}"
+    })).unwrap();
+    assert_eq!(params["query_string"], "");
+    assert_eq!(params["_embeddings_blank"], "");
+    assert_eq!(params["_embeddings_cost[net]"], "  CAFÉ  ");
+    assert_eq!(params["_sigmie_lowercase"]["_embeddings_cost[net]"], "  café  ");
+    assert_eq!(params["_sigmie_embedding_dimensions"], json!({"_embeddings_東京":{"128":true}}));
+}
