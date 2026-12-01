@@ -244,3 +244,85 @@ fn heatmap_preserves_nested_row_scope_and_filters_nested_items() {
     assert_eq!(map.extract(&scopes,&data)["rows"][0]["cells"][0],json!({"key":true,"count":2,"value":75}));
     assert!(Heatmap{col_field:"device",..map}.aggregation(&scopes).is_err());
 }
+
+fn retention_widget() -> sigmie::analytics::Retention<'static> {
+    sigmie::analytics::Retention {
+        name: "users", date_field: "created_at", cohort_field: "signup_at", id_field: "user_id",
+        from: "2024-01-01T00:00:00Z".parse().unwrap(), to: "2024-01-05T00:00:00Z".parse().unwrap(),
+        interval: Interval::Day, cohort_time_zone: None, time_zone: None,
+    }
+}
+
+#[test]
+fn retention_counts_distinct_users_and_shares_scope_wrappers() {
+    use sigmie::analytics::{Retention, Scopes};
+    let widget = retention_widget();
+    let raw = widget.aggregation(&Scopes::default()).unwrap();
+    let sub = &raw["users"]["aggs"]["cohorts"]["aggs"];
+    let distinct = json!({"cardinality":{"field":"user_id","precision_threshold":40000}});
+    assert_eq!(sub["size"], distinct);
+    assert_eq!(sub["periods"]["aggs"]["users"], distinct);
+
+    let scopes = Scopes { nested: vec!["tickets".into()], ..Default::default() };
+    let widget = Retention { cohort_field: "tickets.opened_at", ..widget };
+    let raw = widget.aggregation(&scopes).unwrap();
+    let root = &raw["users"]["aggs"]["nested.tickets"]["aggs"]["cohorts"]["aggs"]["reverse_nested.root"]["aggs"];
+    assert_eq!(root["size"], distinct);
+    assert_eq!(root["periods"]["aggs"]["users"], distinct);
+    assert!(Retention { id_field: "tickets.agent", ..widget }.aggregation(&scopes).is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+async fn php_cohort_retention() -> Result<(), Box<dyn std::error::Error>> {
+    use sigmie::{analytics::Scopes, engine::{Client, Document, Engine, Refresh}};
+    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?, Engine::Elasticsearch)?;
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let index = format!("sigmie-retention-{}-{nonce}", std::process::id());
+    client.create_index(&index, &json!({"number_of_replicas":0}), &json!({"properties":{
+        "created_at":{"type":"date"},"signup_at":{"type":"date"},"user_id":{"type":"keyword"},"fixture":{"type":"keyword"}
+    }})).await?;
+    let result = async {
+        let docs = [("grid",1,1,"u1"),("grid",2,1,"u1"),("grid",1,1,"u2"),("grid",2,2,"u3"),
+                    ("sparse",3,1,"a"),("sparse",3,3,"b")].map(|(fixture,activity,signup,id)| Document::new(json!({
+            "fixture":fixture,"created_at":format!("2024-01-{activity:02}"),"signup_at":format!("2024-01-{signup:02}"),"user_id":id
+        })));
+        client.collection(&index).with_refresh(Refresh::Immediate).merge(&docs).await?;
+        let scopes = Scopes::default();
+        for (fixture, end, expected) in [
+            ("grid","2024-01-03T00:00:00Z",vec![("2024-01-01",2,vec![2,1]),("2024-01-02",1,vec![1])]),
+            ("sparse","2024-01-05T00:00:00Z",vec![("2024-01-01",1,vec![0,0,1,0]),("2024-01-03",1,vec![1,0])]),
+        ] {
+            let widget = sigmie::analytics::Retention { to: end.parse()?, ..retention_widget() };
+            let response = client.search(&index, &json!({"size":0,"query":{"term":{"fixture":fixture}},
+                "aggs":widget.aggregation(&scopes)?})).await?;
+            let result = widget.extract(&scopes, &response.raw()["aggregations"]);
+            let cohorts = result["cohorts"].as_array().unwrap();
+            assert_eq!(cohorts.len(), expected.len());
+            for (cohort, (day, size, values)) in cohorts.iter().zip(expected) {
+                assert!(cohort["cohort"].as_str().unwrap().starts_with(day));
+                assert_eq!(cohort["size"], size);
+                let periods = cohort["periods"].as_array().unwrap();
+                assert!(periods[0]["label"].as_str().unwrap().starts_with(day));
+                assert_eq!(periods.iter().map(|p| p["value"].as_u64().unwrap()).collect::<Vec<_>>(), values);
+            }
+        }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }.await;
+    client.delete_index(&index).await?;
+    result
+}
+
+#[test]
+fn retention_omits_periods_before_the_cohort() {
+    use sigmie::analytics::Scopes;
+    let result = retention_widget().extract(&Scopes::default(), &json!({
+        "users":{"cohorts":{"buckets":[{"key":1704153600000_i64,"key_as_string":"2024-01-02","size":{"value":1},
+            "periods":{"buckets":[{"key":1704067200000_i64,"key_as_string":"2024-01-01"},
+                {"key":1704153600000_i64,"key_as_string":"2024-01-02","users":{"value":1}},
+                {"key":1704240000000_i64,"key_as_string":"2024-01-03"}]}}]}}
+    }));
+    assert_eq!(result["cohorts"][0]["periods"], json!([
+        {"label":"2024-01-02","value":1},{"label":"2024-01-03","value":0}
+    ]));
+}

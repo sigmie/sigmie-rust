@@ -11,7 +11,7 @@ pub struct Scopes {
 }
 
 impl Scopes {
-    fn scope(&self, field: &str) -> Option<&str> {
+    pub(super) fn scope(&self, field: &str) -> Option<&str> {
         self.nested.iter().filter(|p| field.strip_prefix(p.as_str()).is_some_and(|tail| tail.starts_with('.')))
             .max_by_key(|p|p.len()).map(String::as_str)
     }
@@ -32,14 +32,27 @@ impl Scopes {
         wrappers
     }
 
-    fn enter(&self, from: &str, to: &str, inner: Value) -> Value {
-        self.wrappers(from,to).into_iter().rev().fold(inner,|inner,(name,mut wrapper)| {
-            wrapper["aggs"]=inner;
-            json!({name:wrapper})
-        })
+    pub(super) fn insert(&self, aggs: &mut Value, from: &str, to: &str, name: &str, bucket: Value) {
+        let map = self.entered_map(aggs, from, to);
+        map[name] = bucket;
     }
 
-    fn read<'a>(&self, from: &str, to: &str, bucket: &'a Value) -> &'a Value {
+    fn entered_map<'a>(&self, aggs: &'a mut Value, from: &str, to: &str) -> &'a mut Value {
+        let mut current = aggs;
+        for (key, wrapper) in self.wrappers(from, to) {
+            let node = current.as_object_mut().expect("aggregation map").entry(key).or_insert(wrapper);
+            current = node.as_object_mut().expect("scope bucket").entry("aggs").or_insert_with(|| json!({}));
+        }
+        current
+    }
+
+    pub(super) fn enter(&self, from: &str, to: &str, inner: Value) -> Value {
+        let mut aggs = json!({});
+        *self.entered_map(&mut aggs, from, to) = inner;
+        aggs
+    }
+
+    pub(super) fn read<'a>(&self, from: &str, to: &str, bucket: &'a Value) -> &'a Value {
         self.wrappers(from,to).into_iter().fold(bucket,|b,(name,_)| &b[name])
     }
 }
