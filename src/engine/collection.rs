@@ -28,6 +28,21 @@ impl Refresh {
     }
 }
 
+pub struct HookContext<'a> {
+    pub index: &'a str,
+    pub client: &'a Client,
+    pub properties: &'a Properties,
+    pub providers: &'a HashMap<String, Arc<dyn EmbeddingProvider>>,
+}
+
+/// Batch hooks run in registration order. A failed write skips the after phase.
+pub trait CollectionHook: Send + Sync {
+    fn should_run(&self, _properties: &Properties) -> bool { true }
+    fn before_batch(&self, _context: &HookContext<'_>) -> Result<(), Error> { Ok(()) }
+    fn process_batch(&self, _documents: &mut Vec<Document>, _context: &HookContext<'_>) -> Result<(), Error> { Ok(()) }
+    fn after_batch(&self, _documents: &[Document], _context: &HookContext<'_>) -> Result<(), Error> { Ok(()) }
+}
+
 /// A collection of documents stored under an index or alias.
 #[derive(Clone)]
 pub struct Collection {
@@ -41,9 +56,16 @@ pub struct Collection {
     semantic_fields: Vec<SemanticField>,
     providers: HashMap<String, Arc<dyn EmbeddingProvider>>,
     generate_embeddings: bool,
+    hooks: Vec<Arc<dyn CollectionHook>>,
+    hook_index: Option<String>,
 }
 
 impl Client {
+    pub fn with_collection_hook(mut self, hook: Arc<dyn CollectionHook>) -> Self {
+        self.collection_hooks.push(hook);
+        self
+    }
+
     pub fn collection(&self, index: impl Into<String>) -> Collection {
         Collection {
             client: self.clone(),
@@ -56,11 +78,39 @@ impl Client {
             semantic_fields: Vec::new(),
             providers: HashMap::new(),
             generate_embeddings: true,
+            hooks: self.collection_hooks.clone(),
+            hook_index: None,
         }
     }
 }
 
 impl Collection {
+    pub fn with_hook(mut self, hook: Arc<dyn CollectionHook>) -> Self {
+        self.hooks.push(hook);
+        self
+    }
+
+    pub fn without_hooks(mut self) -> Self {
+        self.hooks.clear();
+        self
+    }
+
+    pub(super) fn with_hook_index(mut self, index: &str) -> Self {
+        self.hook_index = Some(index.into());
+        self
+    }
+
+    fn hook_context(&self) -> HookContext<'_> {
+        HookContext { index: self.hook_index.as_deref().unwrap_or(&self.index), client: &self.client,
+            properties: &self.properties, providers: &self.providers }
+    }
+
+    fn begin_hooks(&self) -> Result<Vec<&dyn CollectionHook>, Error> {
+        let hooks: Vec<_> = self.hooks.iter().filter(|h| h.should_run(&self.properties)).map(Arc::as_ref).collect();
+        for hook in &hooks { hook.before_batch(&self.hook_context())?; }
+        Ok(hooks)
+    }
+
     pub fn with_refresh(mut self, refresh: Refresh) -> Self {
         self.refresh = refresh;
         self

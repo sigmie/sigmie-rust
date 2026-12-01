@@ -17,14 +17,14 @@ pub(super) enum Snapshot {
 }
 
 impl Snapshot {
-    pub(super) fn write(self, id: String, source: Value) -> BulkOperation {
+    pub(super) fn write(&self, id: String, source: Value) -> BulkOperation {
         match self {
             Self::Missing => BulkOperation::Create { id: Some(id), source },
             Self::Found { source: before, index, revision } => {
                 let mut changes = Vec::new();
-                source_changes(&before, &source, &mut Vec::new(), &mut changes);
+                source_changes(before, &source, &mut Vec::new(), &mut changes);
                 BulkOperation::Update {
-                    id, revision: Some(revision),
+                    id, revision: Some(revision.clone()),
                     body: json!({"script":{"source": APPLY_CHANGES, "params":{"index":index,"changes":changes}}}),
                 }
             }

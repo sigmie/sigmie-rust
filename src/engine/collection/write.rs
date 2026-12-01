@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use crate::source::document_values;
-use super::{Collection, patch::{Snapshot, merge_source}};
+use super::{Collection, CollectionHook, patch::{Snapshot, merge_source}};
 use crate::{
     engine::{BulkOperation, BulkResponse, Document, Error, response::object},
     semantic::{EmbeddingPatch, FieldKind, ImageSource, SemanticField, embed_prepared, populate_combo},
@@ -19,9 +19,19 @@ impl Collection {
     }
 
     async fn store(&self, mut document: Document, replace: bool) -> Result<Document, Error> {
+        let hooks = self.begin_hooks()?;
         self.validate(&document)?;
         self.combos(&mut document.source, false, None);
         self.embed(std::slice::from_mut(&mut document.source), &[None]).await?;
+        if !hooks.is_empty() {
+            let mut docs = vec![document];
+            for hook in &hooks {
+                hook.process_batch(&mut docs, &self.hook_context())?;
+                if docs.is_empty() { return Err(Error::InvalidInput("single document hook returned no documents")); }
+                docs.truncate(1);
+            }
+            document = docs.pop().unwrap();
+        }
         let source = document.source.clone();
         let id = document.id.clone();
         let operation = if replace && id.is_some() {
@@ -30,9 +40,14 @@ impl Collection {
             BulkOperation::Create { id, source }
         };
         let response = self.client.bulk(&self.index, &[operation], self.refresh, self.require_alias).await?;
-        let item = response.items.into_iter().next().expect("single write returns one item");
-        document.id = item.id.or(document.id);
-        document.index = item.index;
+        let item = response.items.first().expect("single write returns one item");
+        document.id = item.id.clone().or(document.id);
+        document.index = item.index.clone();
+        for hook in hooks {
+            if let Err(error) = hook.after_batch(std::slice::from_ref(&document), &self.hook_context()) {
+                return Err(response.interrupted(error));
+            }
+        }
         Ok(document)
     }
 
@@ -98,6 +113,8 @@ impl Collection {
     pub async fn merge(&self, documents: &[Document]) -> Result<BulkResponse, Error> {
         let mut result = BulkResponse::default();
         if documents.is_empty() { return Ok(result); }
+        let hooks = self.begin_hooks()?;
+        let mut written = Vec::new();
         let mut reads = Vec::with_capacity(documents.len());
         let mut contextual = HashSet::new();
         for doc in documents {
@@ -112,21 +129,26 @@ impl Collection {
         let mut start = 0;
         for (pos, document) in documents.iter().enumerate() {
             if let Some(id) = document.id.as_deref() && contextual.contains(id) && !seen.insert(id) {
-                let batch = self.write_batch(&documents[start..pos], &reads[start..pos]).await;
+                let batch = self.write_batch(&documents[start..pos], &reads[start..pos], &hooks, &mut written).await;
                 append_batch(&mut result, batch)?;
                 seen.clear();
                 seen.insert(id);
                 start = pos;
             }
         }
-        let batch = self.write_batch(&documents[start..], &reads[start..]).await;
+        let batch = self.write_batch(&documents[start..], &reads[start..], &hooks, &mut written).await;
         append_batch(&mut result, batch)?;
+        for hook in hooks {
+            if let Err(error) = hook.after_batch(&written, &self.hook_context()) {
+                return Err(result.interrupted(error));
+            }
+        }
         Ok(result)
     }
 
-    async fn write_batch(&self, docs: &[Document], reads: &[Option<&str>]) -> Result<BulkResponse, Error> {
+    async fn write_batch(&self, docs: &[Document], reads: &[Option<&str>], hooks: &[&dyn CollectionHook], written: &mut Vec<Document>) -> Result<BulkResponse, Error> {
         let ids = reads.iter().copied().flatten().collect::<Vec<_>>();
-        let mut snapshots = self.snapshots(&ids).await?;
+        let snapshots = self.snapshots(&ids).await?;
         let mut sources = Vec::with_capacity(docs.len());
         let mut patches = Vec::with_capacity(docs.len());
         for doc in docs {
@@ -152,14 +174,26 @@ impl Collection {
         }
 
         self.embed(&mut sources, &patches).await?;
-        let operations: Vec<_> = docs.iter().zip(sources).map(|(doc, source)| match &doc.id {
-            None => BulkOperation::Create { id: None, source },
-            Some(id) => match snapshots.remove(id) {
-                Some(snapshot) => snapshot.write(id.clone(), source),
-                None => BulkOperation::upsert(id, source),
+        let mut prepared: Vec<Document> = docs.iter().zip(sources).map(|(doc, source)| Document {
+            id: doc.id.clone(), index: doc.index.clone(), source,
+        }).collect();
+        for hook in hooks { hook.process_batch(&mut prepared, &self.hook_context())?; }
+
+        let start = written.len();
+        if !hooks.is_empty() { written.extend_from_slice(&prepared); }
+        let operations: Vec<_> = prepared.into_iter().map(|doc| match doc.id {
+            None => BulkOperation::Create { id: None, source: doc.source },
+            Some(id) => match snapshots.get(&id) {
+                Some(snapshot) => snapshot.write(id, doc.source),
+                None => BulkOperation::upsert(id, doc.source),
             },
         }).collect();
-        self.client.bulk(&self.index, &operations, self.refresh, self.require_alias).await
+        let response = self.client.bulk(&self.index, &operations, self.refresh, self.require_alias).await?;
+        for (doc, item) in written[start..].iter_mut().zip(&response.items) {
+            doc.id = item.id.clone().or_else(|| doc.id.take());
+            doc.index.clone_from(&item.index);
+        }
+        Ok(response)
     }
 }
 

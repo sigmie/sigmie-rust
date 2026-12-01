@@ -13,7 +13,7 @@ mod response;
 mod transport;
 mod update;
 
-pub use collection::{Collection, Refresh};
+pub use collection::{Collection, CollectionHook, HookContext, Refresh};
 pub use definition::IndexDefinition;
 pub use document::{BulkItem, BulkOperation, BulkResponse, Document, Revision, SourceFilter};
 pub use index::AliasAction;

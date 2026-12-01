@@ -269,3 +269,70 @@ async fn exercise_alias(client: &Client,index: &str, fields: &[SemanticField], p
         assert_eq!(new_target.get("alias-id").await?.unwrap().source["summary"],"Old Target");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH"]
+async fn collection_hooks_transform_writes_and_receive_the_rebuild_alias() -> Result<(),Error> {
+    use sigmie::engine::{CollectionHook,HookContext,IndexDefinition};
+    struct Marker {
+        expected_index: String,
+        events: Mutex<Vec<(String,usize)>>,
+    }
+    impl CollectionHook for Marker {
+        fn should_run(&self, properties: &Properties) -> bool { properties.resolve("package_marker").is_some() }
+        fn before_batch(&self, ctx: &HookContext<'_>) -> Result<(),Error> {
+            assert_eq!(ctx.index,self.expected_index);
+            self.events.lock().unwrap().push(("before".into(),0));
+            Ok(())
+        }
+        fn process_batch(&self, docs: &mut Vec<Document>, _: &HookContext<'_>) -> Result<(),Error> {
+            self.events.lock().unwrap().push(("process".into(),docs.len()));
+            for doc in docs { doc.source["package_marker"] = json!("registered"); }
+            Ok(())
+        }
+        fn after_batch(&self, docs: &[Document], ctx: &HookContext<'_>) -> Result<(),Error> {
+            assert_eq!(ctx.index,self.expected_index);
+            assert!(docs.iter().all(|doc| doc.id.is_some() && doc.source["package_marker"] == "registered"));
+            self.events.lock().unwrap().push(("after".into(),docs.len()));
+            Ok(())
+        }
+    }
+
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let alias = format!("sigmie-hook-{}-{nonce}",std::process::id());
+    let marker = Arc::new(Marker {expected_index:alias.clone(),events:Mutex::default()});
+    let client = Client::new(&std::env::var("SIGMIE_TEST_ELASTICSEARCH").unwrap(),Engine::Elasticsearch)?
+        .with_collection_hook(marker.clone());
+    let definition = IndexDefinition::new(&json!({"number_of_replicas":0}),&json!({"properties":{
+        "title":{"type":"text"},"package_marker":{"type":"keyword"}}}))?;
+    let rebuild = client.start_rebuild(&alias,&definition).await?;
+    let physical = rebuild.name().to_owned();
+    let result = async {
+        let collection = rebuild.collection().with_refresh(Refresh::Immediate)
+            .with_properties(Properties::new([Field::new("package_marker","keyword")]));
+        let doc = |id:&str| Document::new(json!({"title":id})).with_id(id);
+        collection.merge(&[]).await?;
+        collection.merge(&[doc("batch"),Document::new(json!({"title":"generated"}))]).await?;
+        let single = collection.add(doc("single")).await?;
+        assert_eq!(single.source["package_marker"],"registered");
+        collection.replace(doc("single")).await?;
+        collection.clone().without_hooks().add(doc("original")).await?;
+        rebuild.collection().add(doc("inactive")).await?;
+        rebuild.finish(5).await?;
+        let stored = client.collection(&alias);
+        for id in ["batch","single"] {
+            assert_eq!(stored.get(id).await?.unwrap().source["package_marker"],"registered");
+        }
+        for id in ["original","inactive"] {
+            assert!(stored.get(id).await?.unwrap().source.get("package_marker").is_none());
+        }
+        assert_eq!(client.count(&alias,Some(&json!({"term":{"package_marker":"registered"}}))).await?,3);
+        assert_eq!(marker.events.lock().unwrap().as_slice(),
+            [("before".into(),0),("process".into(),2),("after".into(),2),
+             ("before".into(),0),("process".into(),1),("after".into(),1),
+             ("before".into(),0),("process".into(),1),("after".into(),1)]);
+        Ok::<(),Error>(())
+    }.await;
+    client.delete_index(&physical).await?;
+    result
+}

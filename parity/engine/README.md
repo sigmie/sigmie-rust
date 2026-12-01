@@ -90,11 +90,12 @@ The test comments identify the Rust check for each PHP method below.
 - `test_pit_search_uses_the_cluster_endpoint`
 - `test_source_paths_try_shorter_prefixes_when_the_leaf_is_absent`
 
+The [collection write tests](../collection/README.md) cover validation, embeddings, source-aware patches and lifecycle hooks.
+
 ## Open parity
 
 | Area | Remaining work |
 | --- | --- |
-| Collection writes | Connect schema validation, collection hooks, embedding generation, and source-aware, concurrency-guarded patches to the collection API. The client exposes JSON upserts and revision-guarded bulk updates. |
 | Collection shape | Port the independent in-memory PHP collection utilities and keyed-array conversions used by PHP consumers. The engine collection returns Rust vectors. |
 | Connection management | Port multi-node selection and health tracking, Elastic Cloud ID parsing, and serverless-specific behavior. The client accepts one HTTP or HTTPS endpoint and a caller-configured HTTP client. |
 | Search formatting | Port PHP-specific named result grouping, formatter injection, and conversion of raw inner hits into Sigmie match lists. The client preserves each search response and its raw hit metadata. |

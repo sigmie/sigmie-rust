@@ -266,3 +266,35 @@ async fn numeric_nested_fields_searchable_numbers_and_price_boosts_preserve_sour
     assert_eq!(*provider.0.lock().unwrap(),["123 0042 1.5","Sigourney Weaver"]);
     assert_eq!(server.join().unwrap()[0].lines()[1],doc.source);
 }
+
+#[tokio::test]
+async fn collection_hook_replacements_and_post_write_errors_keep_confirmed_ids() {
+    use sigmie::engine::{CollectionHook,HookContext};
+    use std::sync::Arc;
+    struct Replace { fail_after: bool }
+    impl CollectionHook for Replace {
+        fn process_batch(&self, documents: &mut Vec<Document>, _: &HookContext<'_>) -> Result<(),Error> {
+            *documents = vec![Document::new(json!({"title":"Enriched"}))];
+            Ok(())
+        }
+        fn after_batch(&self, documents: &[Document], _: &HookContext<'_>) -> Result<(),Error> {
+            assert_eq!(documents[0].index.as_deref(),Some("movies"));
+            if self.fail_after { return Err(Error::Validation("after hook failed".into())); }
+            Ok(())
+        }
+    }
+    for fail_after in [false,true] {
+        let (collection,server) = fixture(vec![ok("create","generated")]);
+        let result = collection.with_hook(Arc::new(Replace {fail_after})).add(patch()).await;
+        assert_eq!(server.join().unwrap()[0].lines(),[json!({"create":{}}),json!({"title":"Enriched"})]);
+        if fail_after {
+            let Error::BulkInterrupted {partial,cause} = result.unwrap_err() else { panic!("missing confirmed write"); };
+            assert_eq!(partial.items[0].id.as_deref(),Some("generated"));
+            assert!(matches!(*cause,Error::Validation(_)));
+        } else {
+            let doc = result.unwrap();
+            assert_eq!(doc.id.as_deref(),Some("generated"));
+            assert_eq!(doc.source,json!({"title":"Enriched"}));
+        }
+    }
+}

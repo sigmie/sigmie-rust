@@ -165,7 +165,7 @@ impl IndexRebuild {
     }
 
     pub fn collection(&self) -> Collection {
-        self.client.collection(self.promotion.pending_marker()).require_alias()
+        self.client.collection(self.promotion.pending_marker()).with_hook_index(self.alias()).require_alias()
     }
 
     pub async fn count(&self) -> Result<u64, Error> {

@@ -36,6 +36,8 @@ Serverless setting omission has HTTP fixture coverage. The live suite uses
 disposable Elasticsearch and OpenSearch clusters. It exercises index names
 under a unique test prefix and deletes them individually. See [Run](README.md#run).
 
+Rebuild hook alias names are verified through the [collection hook contract](../collection/cases.tsv).
+
 ## Exact upstream cases still open
 
 The lists below cover methods without a named direct Rust assertion in
@@ -80,7 +82,6 @@ whose general mechanism is covered by another test.
 - `serverless_update_omits_replicas_and_uses_5s_refresh_interval`
 - `serverless_finish_omits_replicas_and_uses_5s_refresh_interval`
 - `index_update_task_pack_unpack_and_timeout_paths_after_elasticsearch_hit`
-- `rebuild_hooks_get_the_name_of_the_index_being_rebuilt`
 - `test_rebuild_refuses_a_name_taken_by_an_index_a_write_created`
 - `rebuild_applies_properties_to_new_index`
 

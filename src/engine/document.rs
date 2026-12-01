@@ -195,7 +195,7 @@ impl BulkResponse {
         self.items.iter().filter(|item| item.failed())
     }
 
-    fn interrupted(self, cause: Error) -> Error {
+    pub(super) fn interrupted(self, cause: Error) -> Error {
         if self.items.is_empty() {
             return cause;
         }

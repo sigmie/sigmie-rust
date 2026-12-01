@@ -31,6 +31,7 @@ pub struct Client {
     engine: Engine,
     authentication: Option<Authentication>,
     serverless: bool,
+    pub(super) collection_hooks: Vec<std::sync::Arc<dyn super::CollectionHook>>,
 }
 
 #[derive(Clone, Debug)]
@@ -105,6 +106,7 @@ impl Client {
             engine,
             authentication: None,
             serverless: false,
+            collection_hooks: Vec::new(),
         })
     }
 
