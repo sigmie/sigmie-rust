@@ -1,0 +1,341 @@
+use std::{io::Read, time::Duration};
+
+use flate2::read::MultiGzDecoder;
+
+use reqwest::header::{
+    ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, HeaderValue,
+};
+use reqwest::{Method, Url};
+use serde_json::{Value, json};
+
+use super::response::{Error, SearchResponse, check_engine_error, engine_error, object};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Engine {
+    #[default]
+    Elasticsearch,
+    OpenSearch,
+}
+
+#[derive(Clone)]
+enum Authentication {
+    Basic { username: String, password: String },
+    Authorization(HeaderValue),
+}
+
+/// An asynchronous client for one engine endpoint. Clones share the connection pool.
+#[derive(Clone)]
+pub struct Client {
+    endpoint: Url,
+    http: reqwest::Client,
+    engine: Engine,
+    authentication: Option<Authentication>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MultiSearchRequest {
+    pub header: Value,
+    pub body: Value,
+}
+
+impl MultiSearchRequest {
+    pub fn new(index: &str, body: Value) -> Self {
+        Self {
+            header: if index.is_empty() || !body["pit"].is_null() {
+                json!({})
+            } else {
+                json!({ "index": index })
+            },
+            body,
+        }
+    }
+}
+
+pub(super) enum Body<'a> {
+    Empty,
+    Json(&'a Value),
+    Ndjson(String),
+}
+
+pub(super) struct Response {
+    pub status: u16,
+    pub json: Value,
+}
+
+impl Response {
+    pub fn check(&self) -> Result<(), Error> {
+        check_engine_error(self.status, &self.json)
+    }
+}
+
+impl Client {
+    pub fn new(endpoint: &str, engine: Engine) -> Result<Self, Error> {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|error| Error::Transport(error.without_url()))?;
+        Self::with_http_client(endpoint, engine, http)
+    }
+
+    /// Supply a preconfigured pool, for example to trust an engine's own TLS certificate.
+    pub fn with_http_client(
+        endpoint: &str,
+        engine: Engine,
+        http: reqwest::Client,
+    ) -> Result<Self, Error> {
+        let endpoint = Url::parse(endpoint)
+            .map_err(|_| Error::InvalidInput("expected an absolute HTTP or HTTPS engine URL"))?;
+        if !matches!(endpoint.scheme(), "http" | "https")
+            || endpoint.host().is_none()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
+        {
+            return Err(Error::InvalidInput(
+                "expected an HTTP or HTTPS engine URL with no credentials, query, or fragment",
+            ));
+        }
+
+        Ok(Self {
+            endpoint,
+            http,
+            engine,
+            authentication: None,
+        })
+    }
+
+    pub fn with_basic_auth(
+        mut self,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
+        self.authentication = Some(Authentication::Basic {
+            username: username.into(),
+            password: password.into(),
+        });
+        self
+    }
+
+    pub fn with_api_key(self, key: &str) -> Result<Self, Error> {
+        self.with_authorization("ApiKey", key)
+    }
+
+    pub fn with_bearer_token(self, token: &str) -> Result<Self, Error> {
+        self.with_authorization("Bearer", token)
+    }
+
+    fn with_authorization(mut self, scheme: &str, credential: &str) -> Result<Self, Error> {
+        if credential.is_empty() || credential.bytes().any(|byte| byte.is_ascii_whitespace()) {
+            return Err(Error::InvalidInput("invalid authentication credential"));
+        }
+        let mut header = HeaderValue::from_str(&format!("{scheme} {credential}"))
+            .map_err(|_| Error::InvalidInput("invalid authentication credential"))?;
+        header.set_sensitive(true);
+        self.authentication = Some(Authentication::Authorization(header));
+        Ok(self)
+    }
+
+    pub fn engine(&self) -> Engine {
+        self.engine
+    }
+
+    pub async fn info(&self) -> Result<Value, Error> {
+        Ok(self.send(Method::GET, "/", &[], Body::Empty).await?.json)
+    }
+
+    pub async fn search(&self, index: &str, body: &Value) -> Result<SearchResponse, Error> {
+        object(body)?;
+        let index = if body["pit"].is_null() { index } else { "" };
+        let path = target(index, "_search")?;
+        let response = self
+            .send(Method::POST, &path, &[], Body::Json(body))
+            .await?;
+        SearchResponse::decode(response.status, response.json)
+    }
+
+    pub async fn multi_search(
+        &self,
+        requests: &[MultiSearchRequest],
+    ) -> Result<Vec<SearchResponse>, Error> {
+        if requests.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut ndjson = String::new();
+        for request in requests {
+            object(&request.header)?;
+            object(&request.body)?;
+            push_line(&mut ndjson, &request.header);
+            push_line(&mut ndjson, &request.body);
+        }
+        let mut response = self
+            .send(Method::POST, "/_msearch", &[], Body::Ndjson(ndjson))
+            .await?;
+        let Some(Value::Array(items)) = response.json.get_mut("responses").map(Value::take) else {
+            return Err(Error::InvalidResponse("expected multi-search responses"));
+        };
+        if items.len() != requests.len() {
+            return Err(Error::InvalidResponse(
+                "multi-search response count differs from request",
+            ));
+        }
+
+        items
+            .into_iter()
+            .map(|item| {
+                let status = item["status"]
+                    .as_u64()
+                    .and_then(|status| u16::try_from(status).ok())
+                    .unwrap_or(response.status);
+                if !item["error"].is_null() {
+                    return Err(engine_error(status, item));
+                }
+                SearchResponse::decode(status, item)
+            })
+            .collect()
+    }
+
+    pub(super) async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Body<'_>,
+    ) -> Result<Response, Error> {
+        let response = self.exchange(method, path, query, body).await?;
+        response.check()?;
+        Ok(response)
+    }
+
+    pub(super) async fn exchange(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Body<'_>,
+    ) -> Result<Response, Error> {
+        let mut url = self.endpoint.clone();
+        let full_path = format!("{}{path}", url.path().trim_end_matches('/'));
+        url.set_path(&full_path);
+
+        let head = method == Method::HEAD;
+        let mut request = self
+            .http
+            .request(method, url)
+            .header(ACCEPT, "application/json")
+            .header(ACCEPT_ENCODING, "gzip")
+            .query(query);
+        request = match body {
+            Body::Empty => request,
+            Body::Json(body) => request.json(body),
+            Body::Ndjson(body) => request
+                .header(CONTENT_TYPE, "application/x-ndjson")
+                .body(body),
+        };
+        request = match &self.authentication {
+            Some(Authentication::Basic { username, password }) => {
+                request.basic_auth(username, Some(password))
+            }
+            Some(Authentication::Authorization(header)) => {
+                request.header(AUTHORIZATION, header.clone())
+            }
+            None => request,
+        };
+        let response = request
+            .send()
+            .await
+            .map_err(|error| Error::Transport(error.without_url()))?;
+        let status = response.status().as_u16();
+        let gzip = response
+            .headers()
+            .get(CONTENT_ENCODING)
+            .is_some_and(|encoding| encoding.as_bytes().eq_ignore_ascii_case(b"gzip"));
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| Error::Transport(error.without_url()))?;
+        let json = if head || bytes.is_empty() {
+            Value::Null
+        } else if gzip {
+            let mut decoded = Vec::new();
+            MultiGzDecoder::new(bytes.as_ref())
+                .read_to_end(&mut decoded)
+                .map_err(|_| engine_error(status, json!({ "type": "invalid_gzip_response" })))?;
+            decode_json(status, &decoded)?
+        } else {
+            decode_json(status, &bytes)?
+        };
+        Ok(Response { status, json })
+    }
+
+    pub(super) async fn exists(&self, path: &str) -> Result<bool, Error> {
+        let response = self.exchange(Method::HEAD, path, &[], Body::Empty).await?;
+        if response.status == 404 {
+            return Ok(false);
+        }
+        response.check()?;
+        Ok(true)
+    }
+}
+
+pub(super) fn push_line(ndjson: &mut String, value: &Value) {
+    ndjson.push_str(&value.to_string());
+    ndjson.push('\n');
+}
+
+pub(super) fn target(index: &str, endpoint: &str) -> Result<String, Error> {
+    if index.is_empty() {
+        return Ok(format!("/{endpoint}"));
+    }
+
+    let index = segment(index, true)?;
+    if endpoint.is_empty() {
+        return Ok(format!("/{index}"));
+    }
+
+    Ok(format!("/{index}/{endpoint}"))
+}
+
+pub(super) fn segment(value: &str, index_expression: bool) -> Result<String, Error> {
+    if matches!(value, "" | "." | "..") {
+        return Err(Error::InvalidInput("empty or dot-only URL path segment"));
+    }
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'.' | b'_' | b'~')
+            || (index_expression && matches!(byte, b'*' | b','))
+        {
+            encoded.push(char::from(byte));
+        } else {
+            use std::fmt::Write as _;
+            write!(&mut encoded, "%{byte:02X}").expect("writing to a String cannot fail");
+        }
+    }
+    Ok(encoded)
+}
+
+pub(super) fn require_target(index: &str) -> Result<(), Error> {
+    if index.is_empty() {
+        return Err(Error::InvalidInput("expected a nonempty index or alias"));
+    }
+    Ok(())
+}
+
+fn decode_json(status: u16, bytes: &[u8]) -> Result<Value, Error> {
+    match serde_json::from_slice(bytes) {
+        Ok(value) => Ok(value),
+        Err(_) if !(200..300).contains(&status) => {
+            Ok(Value::String(String::from_utf8_lossy(bytes).into_owned()))
+        }
+        Err(error) => Err(engine_error(
+            status,
+            json!({
+                "type": "invalid_json_response",
+                "reason": error.to_string(),
+            }),
+        )),
+    }
+}

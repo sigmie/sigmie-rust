@@ -1,0 +1,288 @@
+use std::{error, fmt};
+
+use serde_json::{Map, Value};
+
+use super::{BulkResponse, Document};
+
+#[derive(Debug)]
+pub enum Error {
+    InvalidInput(&'static str),
+    Transport(reqwest::Error),
+    InvalidResponse(&'static str),
+    Engine(Box<EngineError>),
+    Bulk(Box<BulkResponse>),
+    /// A later request failed after the engine returned some operation results.
+    BulkInterrupted {
+        partial: Box<BulkResponse>,
+        cause: Box<Error>,
+    },
+}
+
+#[derive(Debug)]
+pub struct EngineError {
+    pub status: u16,
+    pub kind: Option<String>,
+    pub reason: Option<String>,
+    pub payload: Value,
+}
+
+impl Error {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Engine(error) => Some(error.status),
+            Self::Bulk(response) => response.failures().next().map(|item| item.status),
+            Self::BulkInterrupted { cause, .. } => cause.status(),
+            _ => None,
+        }
+    }
+
+    pub fn kind(&self) -> Option<&str> {
+        match self {
+            Self::Engine(error) => error.kind.as_deref(),
+            Self::BulkInterrupted { cause, .. } => cause.kind(),
+            Self::Bulk(response) => response.failures().next().map(|item| {
+                item.error
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .or_else(|| item.error.as_str())
+                    .unwrap_or("bulk_item_failed")
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Engine(error) => error.reason.as_deref(),
+            Self::Bulk(response) => response.failures().next()?.error["reason"].as_str(),
+            Self::BulkInterrupted { cause, .. } => cause.reason(),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidInput(message) | Self::InvalidResponse(message) => {
+                formatter.write_str(message)
+            }
+            Self::Transport(error) => write!(formatter, "engine transport failed: {error}"),
+            Self::Engine(error) => match &error.kind {
+                Some(kind) => write!(
+                    formatter,
+                    "engine request failed ({}): {kind}",
+                    error.status
+                ),
+                None => write!(formatter, "engine request failed ({})", error.status),
+            },
+            Self::Bulk(response) => {
+                write!(
+                    formatter,
+                    "{} bulk items failed",
+                    response.failures().count()
+                )
+            }
+            Self::BulkInterrupted { partial, cause } => {
+                write!(
+                    formatter,
+                    "bulk stopped after {} item results: {cause}",
+                    partial.items.len()
+                )
+            }
+        }
+    }
+}
+
+impl error::Error for Error {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        match self {
+            Self::Transport(error) => Some(error),
+            Self::BulkInterrupted { cause, .. } => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn object(value: &Value) -> Result<&Map<String, Value>, Error> {
+    value
+        .as_object()
+        .ok_or(Error::InvalidInput("expected a JSON object"))
+}
+
+pub(super) fn engine_error(status: u16, payload: Value) -> Error {
+    let details = [
+        payload.pointer("/failures/0/cause"),
+        payload.pointer("/_shards/failures/0/reason"),
+        payload.pointer("/error/root_cause/0"),
+        payload.pointer("/error/caused_by"),
+        payload.get("error"),
+        Some(&payload),
+    ];
+    let kind = details
+        .into_iter()
+        .flatten()
+        .find_map(|detail| detail["type"].as_str().or_else(|| detail.as_str()))
+        .map(str::to_owned);
+    let reason = details
+        .into_iter()
+        .flatten()
+        .find_map(|detail| detail["reason"].as_str())
+        .map(str::to_owned);
+    Error::Engine(Box::new(EngineError {
+        status,
+        kind,
+        reason,
+        payload,
+    }))
+}
+
+pub(super) fn check_engine_error(status: u16, value: &Value) -> Result<(), Error> {
+    let error = &value["error"];
+    if !(200..300).contains(&status) || error.is_string() || error["type"].is_string() {
+        return Err(engine_error(status, value.clone()));
+    }
+    Ok(())
+}
+
+pub(super) fn failed_shards(payload: &Value) -> bool {
+    positive(&payload["_shards"]["failed"])
+}
+
+pub(super) fn incomplete_shards(payload: &Value) -> bool {
+    let shards = &payload["_shards"];
+    failed_shards(payload)
+        || shards["successful"]
+            .as_u64()
+            .zip(shards["total"].as_u64())
+            .is_some_and(|(successful, total)| successful < total)
+}
+
+pub(super) fn partial_search(payload: &Value) -> bool {
+    payload["timed_out"].as_bool() == Some(true)
+        || positive(&payload["_clusters"]["partial"])
+        || positive(&payload["_clusters"]["failed"])
+        || incomplete_shards(payload)
+}
+
+pub(super) fn positive(value: &Value) -> bool {
+    value.as_u64().unwrap_or(0) > 0
+}
+
+/// Resolve dotted paths, preferring the longest literal field name that contains the leaf.
+pub(super) fn response_value<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+    let get = |key: &str| match value {
+        Value::Object(object) => object.get(key),
+        Value::Array(items) => key.parse::<usize>().ok().and_then(|index| items.get(index)),
+        _ => None,
+    };
+    get(path).or_else(|| {
+        for (split, _) in path.rmatch_indices('.') {
+            if let Some(result) =
+                get(&path[..split]).and_then(|child| response_value(child, &path[split + 1..]))
+            {
+                return Some(result);
+            }
+        }
+        None
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchTotal {
+    pub value: u64,
+    pub relation: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub document: Document,
+    pub score: Option<f64>,
+    pub sort: Vec<Value>,
+    pub fields: Value,
+    pub highlight: Value,
+    pub inner_hits: Value,
+    pub raw: Value,
+}
+
+impl Hit {
+    fn decode(raw: &Value) -> Result<Self, Error> {
+        Ok(Self {
+            document: Document::decode(raw)?,
+            score: raw["_score"]
+                .as_f64()
+                .or_else(|| match raw["_score"].as_str()? {
+                    "Infinity" => Some(f64::INFINITY),
+                    "-Infinity" => Some(f64::NEG_INFINITY),
+                    score => score.parse().ok(),
+                }),
+            sort: raw["sort"].as_array().cloned().unwrap_or_default(),
+            fields: raw["fields"].clone(),
+            highlight: raw["highlight"].clone(),
+            inner_hits: raw["inner_hits"].clone(),
+            raw: raw.clone(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchResponse {
+    status: u16,
+    raw: Value,
+}
+
+impl SearchResponse {
+    pub(super) fn decode(status: u16, raw: Value) -> Result<Self, Error> {
+        check_engine_error(status, &raw)?;
+        if partial_search(&raw) {
+            return Err(engine_error(status, raw));
+        }
+        if !raw.is_object() {
+            return Err(Error::InvalidResponse("expected a search response object"));
+        }
+        Ok(Self { status, raw })
+    }
+
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    pub fn raw(&self) -> &Value {
+        &self.raw
+    }
+
+    pub fn into_raw(self) -> Value {
+        self.raw
+    }
+
+    pub fn total(&self) -> Option<SearchTotal> {
+        let total = &self.raw["hits"]["total"];
+        let value = total.as_u64().or_else(|| total["value"].as_u64())?;
+        let relation = total["relation"].as_str().map(str::to_owned);
+        Some(SearchTotal { value, relation })
+    }
+
+    pub fn hits(&self) -> Result<Vec<Hit>, Error> {
+        self.raw["hits"]["hits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(Hit::decode)
+            .collect()
+    }
+
+    pub fn aggregation(&self, path: &str) -> Option<&Value> {
+        response_value(&self.raw["aggregations"], path)
+    }
+
+    pub fn autocompletion(&self) -> Vec<&str> {
+        self.raw["suggest"]["autocompletion"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["options"].as_array())
+            .flatten()
+            .filter_map(|option| option["text"].as_str())
+            .collect()
+    }
+}
