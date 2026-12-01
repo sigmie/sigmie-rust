@@ -1,0 +1,5 @@
+php_case	rust_test
+AnalyticsTest::kpi_returns_a_scalar	analytics::php_sales_kpi_and_delta
+AnalyticsTest::kpi_delta_computes_period_over_period_change	analytics::php_sales_kpi_and_delta
+AnalyticsTest::stats_summarises_a_numeric_field	analytics::php_sales_kpi_and_delta
+AnalyticsTest::percentiles_returns_values	analytics::php_sales_kpi_and_delta

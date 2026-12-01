@@ -1,0 +1,163 @@
+{
+    "sum": {
+        "sales%5Bnet%5D": {
+            "filter": {
+                "range": {
+                    "date": {
+                        "relation": "intersects",
+                        "boost": 1,
+                        "gte": "2024-01-01T00:00:00+00:00",
+                        "lt": "2024-01-04T00:00:00+00:00",
+                        "format": "strict_date_optional_time_nanos"
+                    }
+                }
+            },
+            "aggs": {
+                "metric": {
+                    "sum": {
+                        "field": "amount"
+                    }
+                }
+            }
+        }
+    },
+    "avg": {
+        "sales%5Bnet%5D": {
+            "filter": {
+                "range": {
+                    "date": {
+                        "relation": "intersects",
+                        "boost": 1,
+                        "gte": "2024-01-01T00:00:00+00:00",
+                        "lt": "2024-01-04T00:00:00+00:00",
+                        "format": "strict_date_optional_time_nanos"
+                    }
+                }
+            },
+            "aggs": {
+                "metric": {
+                    "avg": {
+                        "field": "amount"
+                    }
+                }
+            }
+        }
+    },
+    "min": {
+        "sales%5Bnet%5D": {
+            "filter": {
+                "range": {
+                    "date": {
+                        "relation": "intersects",
+                        "boost": 1,
+                        "gte": "2024-01-01T00:00:00+00:00",
+                        "lt": "2024-01-04T00:00:00+00:00",
+                        "format": "strict_date_optional_time_nanos"
+                    }
+                }
+            },
+            "aggs": {
+                "metric": {
+                    "min": {
+                        "field": "amount"
+                    }
+                }
+            }
+        }
+    },
+    "max": {
+        "sales%5Bnet%5D": {
+            "filter": {
+                "range": {
+                    "date": {
+                        "relation": "intersects",
+                        "boost": 1,
+                        "gte": "2024-01-01T00:00:00+00:00",
+                        "lt": "2024-01-04T00:00:00+00:00",
+                        "format": "strict_date_optional_time_nanos"
+                    }
+                }
+            },
+            "aggs": {
+                "metric": {
+                    "max": {
+                        "field": "amount"
+                    }
+                }
+            }
+        }
+    },
+    "count": {
+        "sales%5Bnet%5D": {
+            "filter": {
+                "range": {
+                    "date": {
+                        "relation": "intersects",
+                        "boost": 1,
+                        "gte": "2024-01-01T00:00:00+00:00",
+                        "lt": "2024-01-04T00:00:00+00:00",
+                        "format": "strict_date_optional_time_nanos"
+                    }
+                }
+            },
+            "aggs": {
+                "metric": {
+                    "filter": {
+                        "exists": {
+                            "field": "date",
+                            "boost": 1
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "unique": {
+        "sales%5Bnet%5D": {
+            "filter": {
+                "range": {
+                    "date": {
+                        "relation": "intersects",
+                        "boost": 1,
+                        "gte": "2024-01-01T00:00:00+00:00",
+                        "lt": "2024-01-04T00:00:00+00:00",
+                        "format": "strict_date_optional_time_nanos"
+                    }
+                }
+            },
+            "aggs": {
+                "metric": {
+                    "cardinality": {
+                        "field": "amount",
+                        "precision_threshold": 40000
+                    }
+                }
+            }
+        }
+    },
+    "median": {
+        "sales%5Bnet%5D": {
+            "filter": {
+                "range": {
+                    "date": {
+                        "relation": "intersects",
+                        "boost": 1,
+                        "gte": "2024-01-01T00:00:00+00:00",
+                        "lt": "2024-01-04T00:00:00+00:00",
+                        "format": "strict_date_optional_time_nanos"
+                    }
+                }
+            },
+            "aggs": {
+                "metric": {
+                    "percentiles": {
+                        "field": "amount",
+                        "percents": [
+                            50
+                        ]
+                    }
+                }
+            }
+        }
+    }
+}

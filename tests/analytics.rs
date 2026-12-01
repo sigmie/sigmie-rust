@@ -1,0 +1,82 @@
+use sigmie::analytics::{Kpi, Metric, NumericSummary, SummaryKind};
+use serde_json::{Value, json};
+
+#[test]
+fn kpi_matches_php_widget_for_each_metric() {
+    let gold: Value = serde_json::from_str(include_str!("../parity/analytics/kpi.json")).unwrap();
+    for (name,metric) in [
+        ("sum",Metric::Sum("amount")), ("avg",Metric::Avg("amount")),
+        ("min",Metric::Min("amount")), ("max",Metric::Max("amount")),
+        ("count",Metric::CountDocumentsWith("date")), ("unique",Metric::Unique("amount")),
+        ("median",Metric::Median("amount"))
+    ] {
+        let kpi = Kpi { name:"sales[net]", date_field:"date", from:"2024-01-01T00:00:00+00:00",
+            to:"2024-01-04T00:00:00+00:00", metric };
+        assert_eq!(kpi.aggregation(),gold[name]);
+    }
+}
+
+#[test]
+fn kpi_extracts_typed_values_and_preserves_integer_precision() {
+    for (metric, bucket, expected) in [
+        (Metric::Sum("amount"), json!({"value":450.0}), json!(450.0)),
+        (Metric::Median("amount"), json!({"values":{"50.0":3.5}}), json!(3.5)),
+        (Metric::CountDocumentsWith("date"), json!({"doc_count":5}), json!(5)),
+        (Metric::CountValues("order"), json!({"value":9007199254740993_u64}), json!(9007199254740993_u64)),
+        (Metric::Avg("amount"), json!({"value":"NaN"}), Value::Null)
+    ] {
+        let widget = Kpi { name:"a>b", date_field:"date",from:"2024-01-01",to:"2024-01-04",metric };
+        let row = widget.extract(&json!({"a%3Eb":{"doc_count":5,"metric":bucket}}));
+        assert_eq!(row["value"], expected);
+        assert_eq!(row["count"], 5);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+async fn php_sales_kpi_and_delta() -> Result<(),Box<dyn std::error::Error>> {
+    let endpoint = std::env::var("SIGMIE_TEST_URL")?;
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let index = format!("{}/sigmie-test-kpi-{}-{nonce}", endpoint.trim_end_matches('/'), std::process::id());
+    let client = reqwest::Client::new();
+    client.put(&index).json(&json!({"mappings":{"properties":{
+        "created_at":{"type":"date"},"amount":{"type":"integer"},"product":{"type":"keyword"}
+    }}})).send().await?.error_for_status()?;
+    let results = async {
+        let mut lines = String::new();
+        for (day,amount,product) in [(1,100,"A"),(1,50,"B"),(2,200,"A"),(3,30,"B"),(3,70,"A")] {
+            lines.push_str("{\"index\":{}}\n");
+            lines.push_str(&json!({"created_at":format!("2024-01-{day:02}"),"amount":amount,"product":product}).to_string());
+            lines.push('\n');
+        }
+        let bulk: Value = client.post(format!("{index}/_bulk?refresh=true")).header("Content-Type","application/x-ndjson")
+            .body(lines).send().await?.error_for_status()?.json().await?;
+        if bulk["errors"] != false { return Err(std::io::Error::other(bulk.to_string()).into()); }
+        let sum = Kpi {name:"revenue", date_field:"created_at",from:"2024-01-01",to:"2024-01-04",metric:Metric::Sum("amount")};
+        let unique = Kpi {name:"distinct_products",metric:Metric::Unique("product"),..sum};
+        let count = Kpi {name:"orders",metric:Metric::CountDocumentsWith("created_at"),..sum};
+        let delta = Kpi {name:"delta",from:"2024-01-02",..sum};
+        let stats = NumericSummary {name:"order_size",field:"amount",date_field:sum.date_field,from:sum.from,to:sum.to,kind:SummaryKind::Stats};
+        let spread = NumericSummary {name:"amount_spread",kind:SummaryKind::Percentiles(&[50.,95.]),..stats};
+        let mut aggs = serde_json::Map::new();
+        for widget in [stats.aggregation(),spread.aggregation(),sum.aggregation(),unique.aggregation(),count.aggregation(),delta.delta_aggregation("2023-12-31","2024-01-02")] {
+            aggs.extend(widget.as_object().unwrap().clone());
+        }
+        let response: Value = client.post(format!("{index}/_search")).json(&json!({"size":0,"aggs":aggs}))
+            .send().await?.error_for_status()?.json().await?;
+        let a = &response["aggregations"];
+        Ok::<_,Box<dyn std::error::Error>>((sum.extract(a),unique.extract(a),count.extract(a),delta.extract_delta(a),stats.extract(a),spread.extract(a)))
+    }.await;
+    client.delete(&index).send().await?.error_for_status()?;
+    let (sum,unique,count,delta,stats,spread) = results?;
+    assert_eq!(sum["value"],450.0);
+    assert_eq!(unique["value"],2);
+    assert_eq!(count["value"],5);
+    assert_eq!(delta["value"],300.0);
+    assert_eq!(delta["previous"],150.0);
+    assert_eq!(delta["change_pct"],100.0);
+    assert_eq!(stats,json!({"type":"stats","field":"amount","count":5,"min":30.0,"max":200.0,"sum":450.0,"avg":90.0}));
+    assert!(spread["percentiles"]["50"].as_f64().unwrap() > 0.);
+    assert!(spread["percentiles"]["95"].is_number());
+    Ok(())
+}
