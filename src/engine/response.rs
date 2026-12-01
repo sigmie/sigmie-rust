@@ -34,6 +34,17 @@ pub struct EngineError {
     pub kind: Option<String>,
     pub reason: Option<String>,
     pub payload: Value,
+    pub request: Option<RequestDetails>,
+    pub response_body: Option<String>,
+}
+
+/// Details of the dispatched request, without authorization headers.
+#[derive(Debug)]
+pub struct RequestDetails {
+    pub method: String,
+    pub uri: String,
+    /// JSON body or an array of NDJSON records.
+    pub body: Option<Value>,
 }
 
 impl Error {
@@ -153,6 +164,8 @@ pub(super) fn engine_error(status: u16, payload: Value) -> Error {
         kind,
         reason,
         payload,
+        request: None,
+        response_body: None,
     }))
 }
 
@@ -189,7 +202,7 @@ pub(super) fn positive(value: &Value) -> bool {
 }
 
 /// Resolve dotted paths, preferring the longest literal field name that contains the leaf.
-pub(super) fn response_value<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+pub fn response_value<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     let get = |key: &str| match value {
         Value::Object(object) => object.get(key),
         Value::Array(items) => key.parse::<usize>().ok().and_then(|index| items.get(index)),
@@ -272,6 +285,20 @@ impl SearchResponse {
 
     pub fn into_raw(self) -> Value {
         self.raw
+    }
+
+    /// Replace the hit list while retaining the engine's total and metadata.
+    pub fn with_hits(mut self, hits: impl IntoIterator<Item = Value>) -> Result<Self, Error> {
+        let hits: Vec<_> = hits.into_iter().collect();
+        for hit in &hits {
+            object(hit)?;
+        }
+        let metadata = self.raw.as_object_mut().expect("decoded search response object");
+        let hits_metadata = metadata.entry("hits").or_insert_with(|| Value::Object(Map::new()));
+        let hits_metadata = hits_metadata.as_object_mut()
+            .ok_or(Error::InvalidResponse("expected search hit metadata"))?;
+        hits_metadata.insert("hits".into(), Value::Array(hits));
+        Ok(self)
     }
 
     pub fn total(&self) -> Option<SearchTotal> {

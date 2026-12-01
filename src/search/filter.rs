@@ -17,11 +17,25 @@ impl Parsed {
 }
 
 pub fn parse_filter(props: &Properties, input: &str) -> Result<Parsed, String> {
+    parse(props, input, None)
+}
+
+/// Parse a filter used to count a facet's buckets, omitting selections on that facet.
+pub fn parse_filter_for_facet(props: &Properties, input: &str, facet: &str) -> Result<Parsed, String> {
+    if props.resolve(facet).is_none() {
+        return Err(format!("Field {facet} does not exist."));
+    }
+    parse(props, input, Some(facet))
+}
+
+fn parse(props: &Properties, input: &str, facet: Option<&str>) -> Result<Parsed, String> {
     let mut p = Parser {
         props,
         input,
         pos: 0,
         errors: vec![],
+        facet,
+        constraints: 0,
     };
     let value = p.expression("", None, 0)?;
     p.space();
@@ -38,6 +52,8 @@ struct Parser<'a> {
     input: &'a str,
     pos: usize,
     errors: Vec<Value>,
+    facet: Option<&'a str>,
+    constraints: usize,
 }
 impl<'a> Parser<'a> {
     fn rest(&self) -> &'a str {
@@ -94,6 +110,7 @@ impl<'a> Parser<'a> {
         }
         let mut alternatives = vec![];
         loop {
+            let constraints = self.constraints;
             let mut positive = vec![];
             let mut negative = vec![];
             let mut negate = false;
@@ -104,6 +121,8 @@ impl<'a> Parser<'a> {
                     positive.push(q);
                 } else if errors < self.errors.len() {
                     positive.push(match_none());
+                } else if q.get("match_all").is_some() && self.facet.is_some() {
+                    positive.push(q);
                 } else {
                     negative.push(q);
                 }
@@ -112,7 +131,7 @@ impl<'a> Parser<'a> {
                 }
                 negate = self.word("NOT");
             }
-            alternatives.push(boolean(positive, vec![], negative, vec![]));
+            alternatives.push((boolean(positive, vec![], negative, vec![]), self.constraints > constraints));
             if !self.word("OR") {
                 break;
             }
@@ -130,9 +149,11 @@ impl<'a> Parser<'a> {
             self.advance();
         }
         Ok(if alternatives.len() == 1 {
-            alternatives.pop().unwrap()
+            alternatives.pop().unwrap().0
         } else {
-            should(alternatives)
+            should(alternatives.into_iter().filter_map(|(query, constrained)| {
+                (self.facet.is_none() || constrained).then_some(query)
+            }).collect())
         })
     }
     fn depth(depth: u32) -> Result<(), String> {
@@ -150,13 +171,21 @@ impl<'a> Parser<'a> {
             let q = self.factor(scope, depth + 1)?;
             return Ok(if errors < self.errors.len() {
                 match_none()
+            } else if self.facet.is_some() && q.get("match_all").is_some() {
+                q
             } else {
                 boolean(vec![], vec![], vec![q], vec![])
             });
         }
         if self.peek() == Some('(') {
             self.advance();
-            return self.expression(scope, Some(')'), depth + 1);
+            let constraints = self.constraints;
+            let group = self.expression(scope, Some(')'), depth + 1)?;
+            return Ok(if self.facet.is_some() && constraints == self.constraints {
+                match_all()
+            } else {
+                group
+            });
         }
         let start = self.pos;
         while self.peek().is_some_and(|c| {
@@ -200,11 +229,23 @@ impl<'a> Parser<'a> {
         let resolved = self.props.resolve(&path);
         if op == ":" && self.peek() == Some('{') {
             self.advance();
+            self.space();
+            let empty = self.peek() == Some('}');
+            let errors = self.errors.len();
+            let constraints = self.constraints;
             let inner = self.expression(&path, Some('}'), depth + 1)?;
             if !resolved.is_some_and(|(f, _)| f.ty() == "nested") {
+                self.errors.truncate(errors);
+                self.constraints = constraints + 1;
                 self.errors
                     .push(json!({"message":format!("Field '{key}' isn't a nested field.")}));
                 return Ok(match_none());
+            }
+            if self.facet.is_some() && !empty && self.constraints == constraints {
+                return Ok(match_all());
+            }
+            if empty {
+                self.constraints += 1;
             }
             return Ok(nested(&path, inner));
         }
@@ -276,12 +317,15 @@ impl<'a> Parser<'a> {
         }
         let builtin = key == "_id" && scope.is_empty() && op == ":";
         if builtin {
+            self.constraints += 1;
             if !list && vals[0] == "*" {
                 return Ok(exists("_id"));
             }
             return Ok(ids(vals
                 .into_iter()
-                .map(|s| json!(decode(s, false)))
+                .map(|s| decode(s, false))
+                .filter(|id| !id.is_empty())
+                .map(Value::String)
                 .collect()));
         }
         let Some((field, nesting)) = resolved else {
@@ -295,11 +339,12 @@ impl<'a> Parser<'a> {
             _ => q,
         };
         if op == ":" && !list && vals[0] == "*" && !between {
-            return Ok(wrap(if field.ty() == "nested" {
+            let query = wrap(if field.ty() == "nested" {
                 nested(&path, match_all())
             } else {
                 exists(&path)
-            }));
+            });
+            return Ok(self.retain(&path, query));
         }
         let Some(mut target) = field.exact_name(&path) else {
             return Ok(self.bad(
@@ -321,6 +366,7 @@ impl<'a> Parser<'a> {
                 .and_then(|n| n.parse::<f64>().ok());
             if !matches!(field.ty(), "geo_point" | "geo_shape" | "alias") {
                 self.errors.push(json!({"message":format!("Field {key} does not support geo distance filters.")}));
+                self.constraints += 1;
                 return Ok(match_none());
             }
             if !amount.is_some_and(|v| v >= 0.0 && v.is_finite())
@@ -330,13 +376,15 @@ impl<'a> Parser<'a> {
                 self.errors.push(
                     json!({"message":format!("Invalid distance or coordinates for field {key}.")}),
                 );
+                self.constraints += 1;
                 return Ok(match_none());
             }
-            return Ok(if amount == Some(0.) {
-                match_none()
-            } else {
-                wrap(geo_distance(&target, distance, json!(lat), json!(lon)))
-            });
+            if amount == Some(0.) {
+                self.constraints += 1;
+                return Ok(match_none());
+            }
+            let query = wrap(geo_distance(&target, distance, json!(lat), json!(lon)));
+            return Ok(self.retain(&path, query));
         }
         if matches!(
             field.ty(),
@@ -364,6 +412,7 @@ impl<'a> Parser<'a> {
         {
             self.errors
                 .push(json!({"message":format!("Field {key} does not support wildcard filters.")}));
+            self.constraints += 1;
             return Ok(match_none());
         }
         let range_op = between || op != ":";
@@ -381,7 +430,7 @@ impl<'a> Parser<'a> {
             if epoch.is_some_and(|n| (1000..=9999).contains(&n)) {
                 return Ok(self.bad(start,Some(json!({"message":format!("Ambiguous date filter value '{val}' for field {key}. Quote it for the year (\"{val}\"), or use epoch milliseconds.")}))));
             }
-            if epoch.is_none() && !valid(field, &val, range_op) {
+            if epoch.is_none() && !valid_operand(field, &val, range_op, true) {
                 return Ok(self.bad(start,Some(json!({"message":format!("Invalid {} filter value '{val}' for field {key}.",field.ty())}))));
             }
             values.push(if let Some(e) = epoch {
@@ -406,7 +455,7 @@ impl<'a> Parser<'a> {
         } else {
             term(&target, values.remove(0))
         };
-        Ok(wrap(clause))
+        Ok(self.retain(&path, wrap(clause)))
     }
     fn operand(&mut self, list: bool) -> Result<&'a str, String> {
         let i = self.pos;
@@ -434,11 +483,21 @@ impl<'a> Parser<'a> {
         Ok(&self.input[i..self.pos])
     }
     fn bad(&mut self, start: usize, detail: Option<Value>) -> Value {
+        self.constraints += 1;
         if let Some(e) = detail {
             self.errors.push(e);
         }
         self.errors.push(json!({"message":format!("Filter string '{}' couldn't be parsed.",self.input[start..self.pos].trim())}));
         match_none()
+    }
+
+    fn retain(&mut self, path: &str, query: Value) -> Value {
+        if self.facet == Some(path) {
+            match_all()
+        } else {
+            self.constraints += 1;
+            query
+        }
     }
 }
 fn active_star(s: &str) -> bool {
@@ -477,14 +536,18 @@ fn decode(s: &str, glob: bool) -> String {
     result
 }
 pub(super) fn valid(f: &Field, s: &str, range: bool) -> bool {
+    valid_operand(f, s, range, false)
+}
+
+fn valid_operand(f: &Field, s: &str, range: bool, allow_numeric_padding: bool) -> bool {
     let ty = f.ty();
-    let num = s.parse::<f64>().ok().filter(|v| v.is_finite());
     match ty {
         "boolean" => matches!(s, "true" | "false"),
         "byte" | "short" | "integer" | "long" | "token_count" | "unsigned_long" | "half_float"
         | "float" | "double" | "scaled_float" | "integer_range" | "long_range" | "float_range"
         | "double_range" => {
-            let Some(v) = num else {
+            let s = if allow_numeric_padding { s.trim_ascii() } else { s };
+            let Some(v) = s.parse::<f64>().ok().filter(|v| v.is_finite()) else {
                 return false;
             };
             match ty {

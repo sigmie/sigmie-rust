@@ -1,5 +1,7 @@
 //! Composable query clauses. Every function returns engine JSON.
 use serde_json::{Value, json};
+use crate::engine::{Client, Error, Hit, MultiSearchRequest, Scan, SearchResponse, SourceFilter};
+use super::{InnerHits, Properties};
 
 pub fn match_all() -> Value {
     json!({"match_all":{"boost":1}})
@@ -67,6 +69,12 @@ pub fn terms(field: &str, values: &[Value]) -> Value {
     }
     json!({"terms":inner})
 }
+pub fn terms_lookup(field: &str, index: &str, id: &str, path: &str) -> Value {
+    let mut clause = terms(field, &[]);
+    clause["terms"][field] = json!({"index":index, "id":id, "path":path});
+    clause
+}
+
 pub fn terms_with_boost(field: &str, values: &[Value], weight: f64) -> Result<Value, String> {
     let clause = terms(field, values);
     if field == "boost" && clause.get("terms").is_some() {
@@ -97,6 +105,23 @@ pub fn range(field: &str, bounds: impl IntoIterator<Item = (impl AsRef<str>, Val
         body[name] = val;
     }
     json!({"range":{field:body}})
+}
+pub fn date_range(field: &str, bounds: impl IntoIterator<Item = (impl AsRef<str>, super::aggregation::DateBound)>) -> Value {
+    range(field, super::aggregation::date_bounds(bounds))
+}
+
+/// Build an engine-native vector query. Stored templates can supply the vector as a parameter.
+pub fn knn(engine: crate::engine::Engine, field: &str, vector: Value, k: usize, candidates: usize, filter: &Value, boost: f64) -> Value {
+    use crate::engine::Engine;
+    let mut clause = match engine {
+        Engine::Elasticsearch => json!({"field":field,"query_vector":vector,"k":k,"num_candidates":candidates,"boost":boost}),
+        Engine::OpenSearch => json!({"vector":vector,"k":k,"boost":boost}),
+    };
+    if !filter.is_null() && !filter.as_array().is_some_and(Vec::is_empty) { clause["filter"] = filter.clone(); }
+    match engine {
+        Engine::Elasticsearch => json!({"knn":clause}),
+        Engine::OpenSearch => json!({"knn":{field:clause}}),
+    }
 }
 pub fn text(kind: &str, field: &str, value: &str, analyzer: Option<&str>) -> Value {
     let mut body = json!({"query":value,"boost":1});
@@ -182,20 +207,32 @@ pub fn raw(input: &str) -> Result<Value, String> {
         value
     })
 }
-pub fn boosted(clause: Value, weight: f64) -> Result<Value, String> {
+pub fn boosted(mut clause: Value, weight: f64) -> Result<Value, String> {
     if !weight.is_finite() || weight < 0. {
         return Err("Query boost must be finite and non-negative.".into());
     }
-    Ok(if weight == 1. {
-        clause
-    } else {
-        json!({"bool":{"must":clause,"boost":weight}})
-    })
+    if weight == 1. { return Ok(clause); }
+    if let Some((kind, body)) = clause.as_object_mut().and_then(|object| object.iter_mut().next()) {
+        let target = match kind.as_str() {
+            "term" | "prefix" | "wildcard" | "regexp" | "fuzzy" | "match" | "match_phrase"
+            | "match_phrase_prefix" | "range" => body.as_object_mut().and_then(|fields| fields.values_mut().next())
+                .and_then(|field| field.get_mut("boost")),
+            "multi_match" | "geo_distance" | "function_score" | "bool" | "exists" | "constant_score"
+            | "match_all" | "match_none" | "ids" | "nested" | "terms" => body.get_mut("boost"),
+            _ => None,
+        };
+        if let Some(slot) = target.filter(|value| value.is_number()) {
+            *slot = json!(weight);
+            return Ok(clause);
+        }
+    }
+    Ok(json!({"bool":{"must":clause,"boost":weight}}))
 }
 /// A low-level request retains arbitrary engine options and owns each clause.
 #[derive(Clone, Debug, Default)]
 pub struct Request {
     pub options: serde_json::Map<String, Value>,
+    inner_hits: Option<InnerHits>,
 }
 impl Request {
     pub fn new() -> Self {
@@ -211,6 +248,54 @@ impl Request {
     pub fn post_filter(&mut self, filter: Value) -> &mut Self {
         self.set("post_filter", filter)
     }
+
+    pub fn parse(&mut self, props: &super::Properties, expression: &str) -> Result<&mut Self, String> {
+        Ok(self.query(super::parse_filter(props, expression)?.strict()?))
+    }
+
+    pub fn parse_post_filter(&mut self, props: &super::Properties, expression: &str) -> Result<&mut Self, String> {
+        Ok(self.post_filter(super::parse_filter(props, expression)?.strict()?))
+    }
+
+    pub fn sort_by(&mut self, props: &super::Properties, expression: &str) -> Result<&mut Self, String> {
+        Ok(self.set("sort", super::parse_sort(props, expression).strict()?))
+    }
+
+    pub fn source(&mut self, filter: &SourceFilter) -> &mut Self {
+        match filter.raw() {
+            Some(source) => self.set("_source", source),
+            None => {
+                self.options.remove("_source");
+                self
+            }
+        }
+    }
+
+    pub fn inner_hits(&mut self, props: &Properties, fields: &[&str], size: usize) -> Result<&mut Self, String> {
+        self.inner_hits.get_or_insert_with(InnerHits::default).request(props, fields, size)?;
+        Ok(self)
+    }
+
+    pub fn multi_search_request(&self, index: &str) -> MultiSearchRequest {
+        MultiSearchRequest::new(index, self.to_raw())
+    }
+
+    pub async fn execute(&self, client: &Client, index: &str) -> Result<SearchResponse, Error> {
+        client.search(index, &self.to_raw()).await
+    }
+
+    pub async fn lazy(&self, client: &Client, index: &str, chunk: usize) -> Result<Scan, Error> {
+        let mut body = self.to_raw();
+        body["size"] = json!(chunk);
+        client.start_scan(index, &body, "1m").await
+    }
+
+    pub async fn each(&self, client: &Client, index: &str, chunk: usize, mut visit: impl FnMut(Hit)) -> Result<(), Error> {
+        let mut scan = self.lazy(client, index, chunk).await?;
+        while let Some(hit) = scan.next_hit().await? { visit(hit); }
+        Ok(())
+    }
+
     pub fn to_raw(&self) -> Value {
         let mut raw = json!({"from":0,"size":500,"min_score":0});
         if !self.options.contains_key("retriever") {
@@ -220,6 +305,14 @@ impl Request {
             }
         }
         raw.as_object_mut().unwrap().extend(self.options.clone());
+        if let Some(hits) = &self.inner_hits {
+            let except = raw["_source"]["excludes"].as_array().into_iter().flatten()
+                .filter_map(|field| field.as_str().map(str::to_owned)).collect::<Vec<_>>();
+            let mut names = Default::default();
+            for key in ["query", "post_filter"] {
+                if let Some(clause) = raw.get_mut(key) { hits.attach(clause, &except, &mut names); }
+            }
+        }
         raw
     }
 }

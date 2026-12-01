@@ -35,11 +35,15 @@ foreach (glob(__DIR__.'/*.tsv') as $path) {
         continue;
     }
     $rows = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-    if (array_shift($rows) !== "php_case\trust_test") {
+    $header = explode("\t", array_shift($rows));
+    if ($header === ['php_case', 'reason', 'rust_equivalent']) {
+        continue;
+    }
+    if ($header[0] !== 'php_case' || !in_array($header[1], ['rust_test', 'rust_case'], true)) {
         throw new UnexpectedValueException("Invalid coverage header in $path");
     }
     foreach ($rows as $row) {
-        [$case, $test] = explode("\t", $row, 2);
+        [$case, $test] = explode("\t", $row);
         $cases[$case][$test] = true;
     }
 }

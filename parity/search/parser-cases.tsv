@@ -1,0 +1,258 @@
+php_case	rust_case	evidence
+FacetParserTest::test_lenient_facets_discard_invalid_selections_before_searching	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetParserTest::test_a_clause_with_an_unbalanced_quote_is_dropped_or_thrown_as_written	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetParserTest::test_a_field_mapped_without_doc_values_is_not_facetable	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetParserTest::test_term_facet_parameters_are_validated_before_search	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	4 captured parser call(s).
+FacetParserTest::test_a_skipped_facet_is_absent_from_the_response	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetParserTest::test_a_blank_id_does_not_discard_other_ids_in_a_facet_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetParserTest::test_a_compound_nested_selection_filters_each_level_of_a_facet	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetParserTest::test_qualified_nested_facet_selections_group_by_the_mapped_field	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetParserTest::test_a_negated_nested_selection_excludes_the_parent_from_other_facets	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetParserTest::test_a_negated_nested_selection_leaves_its_own_facet_unfiltered	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetParserTest::negated_selections_narrow_a_disjunctive_facet	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	7 captured parser call(s).
+FacetParserTest::positive_selections_on_one_nested_object_join_one_braces_clause	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	6 captured parser call(s).
+FacetParserTest::quoted_parentheses_after_an_escaped_quote_are_facet_values	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FacetParserTest::a_facet_filter_can_group_clauses_on_a_hyphenated_field	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	3 captured parser call(s).
+FacetParserTest::the_facet_filter_accepts_whitespace_around_the_colon	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	3 captured parser call(s).
+FacetParserTest::test_spaces_around_a_range_operator_in_a_facet_filter_are_ignored	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetParserTest::the_facet_filter_accepts_the_builtin_id_field_without_a_mapping	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	4 captured parser call(s).
+FacetParserTest::no_existing_field	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FacetParserTest::case_sensitive_keyword	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FacetParserTest::sort_numbers	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FacetParserTest::terms_sort	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	4 captured parser call(s).
+FacetParserTest::exception	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FacetParserTest::has_aggregations	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	3 captured parser call(s).
+FacetParserTest::parse_filter_string_scopes_elasticsearch_facet_aggregations	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	6 captured parser call(s).
+FacetParserTest::searchable_text_fields_are_grouped_once	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	8 captured parser call(s).
+FacetParserTest::greater_than_clauses_group_on_the_field	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	11 captured parser call(s).
+FacetParserTest::quoted_spaces_stay_inside_one_facet_clause	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	5 captured parser call(s).
+FacetParserTest::parse_filter_string_clears_the_previous_error	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	4 captured parser call(s).
+FacetParserTest::lowercase_operators_are_rejected_and_a_value_named_or_stays	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	7 captured parser call(s).
+FacetParserTest::a_nested_clause_and_a_not_clause_stay_whole	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	6 captured parser call(s).
+FacetsTest::a_nested_facet_counts_matching_items_from_matching_root_documents	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::a_deep_nested_facet_filters_each_matching_ancestor	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::selections_on_one_nested_object_hold_in_one_item	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	2 captured live search call(s).
+FacetsTest::selections_on_nested_objects_inside_nested_objects_hold_in_their_closest_shared_item	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	2 captured live search call(s).
+FacetsTest::a_negated_selection_keeps_the_item_selection_of_a_sibling_nested_facet	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::a_nested_facet_counts_documents_not_items	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::test_field_type_audit_counts_documents_with_date_values	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::deeper_nested_price_facets	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::nested_price_facets	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::test_a_price_histogram_above_the_fill_limit_asks_for_a_larger_interval	search::parser_parity::invalid_ranges_are_reported_and_dense_histograms_reject_a_wider_interval	Synthetic response reproduces the upstream oversized histogram and confirms the same executable limit and remedy.
+FacetsTest::test_a_price_histogram_wider_than_the_bucket_limit_keeps_every_bucket	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::price_facets	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::nested_keywords_facets	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::deeper_nested_keywords_facets	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::keywords_facets	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"root keyword"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"root tag"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"root count"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"root price"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"root text"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"root published_at"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"nested keyword"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"nested tag"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"nested count"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"nested price"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"nested text"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"nested published_at"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"two-level nested keyword"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"two-level nested tag"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"two-level nested count"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"two-level nested price"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"two-level nested text"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::every_facetable_type_on_root_and_nested_fields"two-level nested published_at"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::facet_filter_on_nested_field	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::date_facet_range_narrows_with_facet_filter"root"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::date_facet_range_narrows_with_facet_filter"nested"	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::text_bool_number_facets	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::category_facets	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::nested_category_facets	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::facet_exclusion_logic	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::facet_disjunctive	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::facet_conjunctive	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::facet_counts_reflect_text_query	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FacetsTest::facet_parenthetic_expressions	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::test_inclusive_ipv6_range_accepts_unquoted_addresses	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FilterParserTest::test_a_field_elasticsearch_cannot_search_rejects_scalar_filters	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	7 captured parser call(s).
+FilterParserTest::test_a_field_without_index_or_doc_values_is_not_filterable	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	7 captured live search call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"stock:many"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"stock:[1,many]"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"stock>=false"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"stock:1..many"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"active:yes"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"active:[true,0]"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"created:"2023-02-29""	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"created>=now+1Q"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"host:["2001:db8::/129"]"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"host>="192.0.2.0/24""	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"network:"192.0.2.1/33""	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"ages:[1.5]"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"counts:1.00000000000000001"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"stock:"1*""	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"label:1km[0,0]"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"location:1km[91,0]"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"embedding:1"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"location:[1]"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"profile:name"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"host:"192.0.2.0/24""	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"host:["2001:db8::/64"]"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"counts:100e-2"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"stock:1e2"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"stock>-1.5"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"active:[false,true]"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"network:"2001:db8::1""	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"created>="2024-02""	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"created>="2024-02-29T12:30:00+02:00""	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"created>=now-1d/d"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"location:1km[-90,180]"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"embedding:*"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"profile.name:"x""	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_filter_operands_follow_the_mapping"created>="2024-02-29T12:30:00,500+02""	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::test_date_comparisons_keep_unquoted_epoch_milliseconds_numeric	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FilterParserTest::test_date_equality_and_lists_keep_unquoted_epoch_milliseconds_numeric	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FilterParserTest::test_an_unquoted_value_ending_in_an_equals_sign_keeps_the_next_operator	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FilterParserTest::test_an_operator_word_inside_an_unquoted_value_belongs_to_the_value	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	6 captured parser call(s).
+FilterParserTest::test_an_error_message_shows_the_quotes_the_caller_wrote	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FilterParserTest::test_a_collected_error_under_not_matches_nothing	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	5 captured parser call(s).
+FilterParserTest::test_an_unquoted_four_digit_integer_on_a_date_field_is_ambiguous	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	8 captured parser call(s).
+FilterParserTest::test_a_comma_or_second_colon_outside_a_list_does_not_join_two_words	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	5 captured parser call(s).
+FilterParserTest::test_spaces_around_a_range_operator_are_ignored_like_spaces_around_the_colon	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	5 captured parser call(s).
+FilterParserTest::test_a_large_quoted_list_keeps_every_value	search::large_filter_lists_and_nested_fields	Rust generates the same 30,000 values.
+FilterParserTest::test_a_list_longer_than_the_terms_limit_still_filters	search::parser_parity::elasticsearch_geo_order_and_large_filter_lists_match_php + search::parser_parity::opensearch_geo_order_and_large_filter_lists_match_php	Both engines replay the two upstream documents with a 65,537-element terms filter.
+FilterParserTest::test_a_large_nested_clause_parses	search::large_filter_lists_and_nested_fields	Rust generates the same 3,000 nested values.
+FilterParserTest::test_small_numeric_types_validate_their_operands	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	5 captured parser call(s).
+FilterParserTest::test_an_inclusive_date_range_accepts_unquoted_date_math	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::mapped_integer_ids_use_numeric_range_bounds	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FilterParserTest::quoted_values_preserve_literal_control_bytes	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::a_nested_clause_needs_an_operator_before_its_sibling	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::boolean_spelling_is_a_valid_document_id	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::document_ids_support_exists_without_a_mapping	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::nested_existence_checks_the_nested_documents	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::nested_paths_can_repeat_an_ancestor_name	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::a_space_after_the_colon_preserves_an_operator_word_value	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::crossed_delimiters_are_syntax_errors_in_collect_mode	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::an_escaped_final_quote_does_not_close_a_value	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::grouped_clauses_need_an_operator_after_an_exact_value	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::and_not_counts_towards_the_depth_limit	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::a_wildcard_after_a_literal_backslash_stays_active	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::a_quoted_closing_brace_stays_inside_a_nested_filter	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::an_inclusive_range_accepts_decimals_without_a_leading_zero	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::a_mapped_field_can_contain_a_hyphen_or_non_ascii_letters	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::a_field_named_not_stays_a_field_when_followed_by_a_colon	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::wildcard_in_query	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	2 captured live search call(s).
+FilterParserTest::escaped_asterisks_are_parsed_as_literal_term_values	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FilterParserTest::quoted_values_are_parsed_as_an_inclusive_range	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::lenient_nested_filters_collect_errors	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FilterParserTest::single_ids_accept_punctuation	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	3 captured parser call(s).
+FilterParserTest::decimal_geo_distances_are_parsed	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FilterParserTest::invalid_inclusive_range_handler_throws_a_parse_exception	search::parser_parity::invalid_ranges_are_reported_and_dense_histograms_reject_a_wider_interval	Rust validates the same malformed range at the public filter parser.
+FilterParserTest::malformed_filter_strings_throw_a_parse_exception"missing closing square bracket"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::malformed_filter_strings_throw_a_parse_exception"unexpected closing square bracket"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::malformed_filter_strings_throw_a_parse_exception"extra closing square bracket"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::malformed_filter_strings_throw_a_parse_exception"content after array"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::malformed_filter_strings_throw_a_parse_exception"content after quoted term"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::malformed_filter_strings_throw_a_parse_exception"content after wildcard"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::malformed_filter_strings_throw_a_parse_exception"two adjacent quoted values"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::malformed_filter_strings_throw_a_parse_exception"empty unquoted value"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::malformed_filter_strings_throw_a_parse_exception"two adjacent comparison bounds"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::malformed_filter_strings_throw_a_parse_exception"two adjacent list items"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::malformed_filter_strings_throw_a_parse_exception"nested list"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::malformed_filter_strings_throw_a_parse_exception"content after geo filter"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::malformed_filter_strings_throw_a_parse_exception"content after nested filter"	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::filters_return_the_expected_documents	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	83 captured live search call(s).
+FilterParserTest::random_boolean_filters_match_a_reference_evaluator	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	340 captured live search call(s).
+FilterParserTest::newline_inside_a_value_is_preserved	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::geo_distance_returns_points_within_radius	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	6 captured live search call(s).
+FilterParserTest::multi_level_nested_objects	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	4 captured live search call(s).
+FilterParserTest::facet_filter_ignores_the_facet_field_clause	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::random_filters_over_all_field_types_match_a_reference	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	317 captured live search call(s).
+FilterParserTest::end_in_query	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::parse_dash	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::parse_spaces	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::parse_parentheses_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	2 captured live search call(s).
+FilterParserTest::same_filter_nested_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::parse_deep_nested_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::parse_object_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::multi_nested_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::parse_nested_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::parse_location_filter_with_zero_distance	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::parse_location_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::location_parsing	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	12 captured parser call(s).
+FilterParserTest::has_not_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::has_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::parse_exception_for_space_between_filters	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::parse_geo_distance	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	2 captured live search call(s).
+FilterParserTest::handle_empty_in	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::fix_trim_in_spaces	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::fix_dont_replace_parenthesis_in_double_quotes	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::fix_dont_replace_parenthesis_in_quotes	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::fix_ignored_or	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::parse_empty_term_double_quote	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::parse_empty_term_double_quotes	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::parse_empty_term	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::parse_empty_in	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::parse_non_existing_parenthesis	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::exceptions	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::foo	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	7 captured live search call(s).
+FilterParserTest::term_long_string_filter_with_single_quotes	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::term_long_string_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::term_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::is_not_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::is_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::date_single_quotes_range	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::date_double_quotes_range	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::not	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::nested_object_is_active_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::nested_object_is_not_active_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::nested_object_name_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::max_nested_filter	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::handle_between	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	2 captured live search call(s).
+FilterParserTest::handle_between_with_dates	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	2 captured live search call(s).
+FilterParserTest::handle_numbers_without_quotes	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+FilterParserTest::filter_syntax_exception	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::trim_quotes_from_id_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	3 captured live search call(s).
+FilterParserTest::unbalanced_parentheses_throw_a_parse_exception	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::a_zero_distance_on_a_missing_field_names_the_field	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+FilterParserTest::nested_field_names_are_not_prefixed_twice	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	6 captured parser call(s).
+FilterParserTest::boolean_term_survives_an_active_facet_filter	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	7 captured parser call(s).
+FilterParserTest::escaped_asterisk_in_a_wildcard_stays_escaped	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	3 captured parser call(s).
+FilterParserTest::exists_on_an_unknown_field_names_the_field	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::unquoted_or_and_after_a_colon_are_field_values	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	7 captured parser call(s).
+FilterParserTest::nested_facet_filter_drops_its_own_field	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+FilterParserTest::a_not_clause_on_the_facet_field_is_ignored	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	13 captured parser call(s).
+FilterParserTest::test_boolean_spellings_are_valid_document_ids	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	2 captured parser call(s).
+ParserCoverageTest::parser_error_paths_and_text_helpers_are_backed_by_elasticsearch_results	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+ParserCoverageTest::text_keyword_rejects_completion_fields_after_elasticsearch_hit	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets + search::parser_parity::completion_fields_reject_keyword_projections	Live hit and completion keyword construction both verified.
+ParserCoverageTest::filter_parser_guard_and_missing_field_paths_are_backed_by_elasticsearch_results	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+ParserCoverageTest::facet_parser_validation_paths_are_backed_by_elasticsearch_results	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+ParserCoverageTest::range_operator_parser_collects_errors_after_elasticsearch_hit	search::parser_parity::invalid_ranges_are_reported_and_dense_histograms_reject_a_wider_interval + search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	Operator behavior is covered through the public filter parser and the search hit is replayed.
+ParserCoverageTest::range_operator_parser_throws_after_elasticsearch_hit	search::parser_parity::invalid_ranges_are_reported_and_dense_histograms_reject_a_wider_interval + search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	Operator behavior is covered through the public filter parser and the search hit is replayed.
+SortParserTest::test_a_distance_sort_puts_a_target_index_without_that_geo_field_last	search::parser_parity::elasticsearch_geo_order_and_large_filter_lists_match_php + search::parser_parity::opensearch_geo_order_and_large_filter_lists_match_php	Both engines replay all three upstream hits across two indices and assert their order.
+SortParserTest::test_geo_sort_accepts_a_decimal_point_without_fractional_digits	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+SortParserTest::test_geo_sort_accepts_spaces_inside_its_coordinates	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+SortParserTest::whitespace_runs_separate_sort_fields	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+SortParserTest::a_mapped_field_named_asc_sorts_in_ascending_order	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+SortParserTest::a_mapped_geo_sort_field_can_contain_a_hyphen	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+SortParserTest::geo_filters_and_sorts_accept_signed_decimals_without_a_leading_zero	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+SortParserTest::test_field_type_audit_sorts_large_integer_ids	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+SortParserTest::test_field_type_audit_rejects_direct_sort_on_geo_and_range	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+SortParserTest::test_a_restored_field_elasticsearch_cannot_sort_on_is_not_sortable	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+SortParserTest::id_sort	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+SortParserTest::non_existing_field	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+SortParserTest::object_geo_distance_sort	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	2 captured live search call(s).
+SortParserTest::nested_text_asc_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+SortParserTest::geo_distance_sort_with_valid_unit	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+SortParserTest::nested_geo_distance_sort	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	2 captured live search call(s).
+SortParserTest::geo_distance_sort	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	2 captured live search call(s).
+SortParserTest::exceptions	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+SortParserTest::score_desc_allowed	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+SortParserTest::default_and_doc_sorts_return_elasticsearch_hits	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	2 captured live search call(s).
+SortParserTest::invalid_sort_tokens_collect_errors_and_keep_valid_elasticsearch_sort	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	6 captured live search call(s).
+SortParserTest::score_asc_not_allowed	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+SortParserTest::score_asc_without_throw_on_error	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+SortParserTest::text_asc_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+SortParserTest::text_desc_filter	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+SortParserTest::date_desc	search::parser_parity::php_parser_searches_replay_the_same_hits_and_facets	1 captured live search call(s).
+SortParserTest::date_asc	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).
+SortParserTest::space_separated_direction_throws_a_helpful_error	search::parser_parity::php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax	1 captured parser call(s).

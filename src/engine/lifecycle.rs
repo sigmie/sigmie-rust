@@ -17,6 +17,16 @@ pub struct IndexMetadata {
     pub raw: Value,
 }
 
+impl IndexMetadata {
+    pub fn get(&self, path: &str) -> Option<&Value> {
+        super::response::response_value(&self.raw, path)
+    }
+
+    pub fn definition(&self) -> Result<IndexDefinition, Error> {
+        IndexDefinition::new(&self.raw["settings"], &self.raw["mappings"])
+    }
+}
+
 /// The live index behind an alias. Collections keep using the alias after cutover.
 #[derive(Clone)]
 pub struct ManagedIndex {

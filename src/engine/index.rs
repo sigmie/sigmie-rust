@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -17,6 +19,47 @@ pub enum AliasAction {
         alias: String,
         must_exist: Option<bool>,
     },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ListedIndex {
+    pub name: String,
+    pub health: String,
+    pub status: String,
+    pub uuid: String,
+    pub primary_shards: u64,
+    pub replica_shards: u64,
+    pub documents_count: u64,
+    pub documents_deleted: u64,
+    pub store_size: String,
+    pub primary_store_size: String,
+    pub dataset_size: String,
+    pub aliases: Vec<String>,
+}
+
+impl ListedIndex {
+    pub fn from_raw(row: &Value, aliases: Vec<String>) -> Result<Self, Error> {
+        object(row)?;
+        let text = |key| row[key].as_str().unwrap_or_default().to_owned();
+        let count = |key| super::definition::unsigned(&row[key]).unwrap_or(0);
+        let name = row["index"].as_str().ok_or(Error::InvalidResponse("expected a CAT index name"))?;
+        let primary_store_size = text("pri.store.size");
+        let dataset_size = row["dataset.size"].as_str().unwrap_or(&primary_store_size).to_owned();
+        Ok(Self {
+            name: name.into(),
+            health: text("health"),
+            status: text("status"),
+            uuid: text("uuid"),
+            primary_shards: count("pri"),
+            replica_shards: count("rep"),
+            documents_count: count("docs.count"),
+            documents_deleted: count("docs.deleted"),
+            store_size: text("store.size"),
+            primary_store_size,
+            dataset_size,
+            aliases,
+        })
+    }
 }
 
 impl AliasAction {
@@ -73,7 +116,7 @@ impl Client {
         let path = format!("/{}", segment(index, false)?);
         let response = self.send(Method::PUT, &path, &[], Body::Json(body)).await?;
         if response.json["shards_acknowledged"] == false {
-            return Err(engine_error(response.status, response.json));
+            return Err(response.into_error());
         }
         acknowledged(response)
     }
@@ -103,13 +146,17 @@ impl Client {
             .send(Method::POST, &target(index, "_refresh")?, &[], Body::Empty)
             .await?;
         if failed_shards(&response.json) {
-            return Err(engine_error(response.status, response.json));
+            return Err(response.into_error());
         }
         Ok(())
     }
 
     pub async fn list_indices(&self, pattern: &str) -> Result<Vec<Value>, Error> {
-        let path = format!("/_cat/indices/{}", segment(pattern, true)?);
+        let path = if pattern.is_empty() {
+            "/_cat/indices".to_owned()
+        } else {
+            format!("/_cat/indices/{}", segment(pattern, true)?)
+        };
         let columns = "index,health,status,uuid,pri,rep,docs.count,docs.deleted,store.size,pri.store.size,creation.date.string,dataset.size";
         let response = self
             .send(
@@ -123,6 +170,29 @@ impl Client {
             return Err(Error::InvalidResponse("expected a list of indices"));
         };
         Ok(indices)
+    }
+
+    /// List matching indices with their aliases and CAT storage metrics.
+    pub async fn listed_indices(&self, pattern: &str) -> Result<Vec<ListedIndex>, Error> {
+        let rows = self.list_indices(pattern).await?;
+        if rows.is_empty() {
+            return Ok(vec![]);
+        }
+        let response = self.send(Method::GET, "/_cat/aliases",
+            &[("format", "json"), ("h", "index,alias")], Body::Empty).await?;
+        let aliases = response.json.as_array()
+            .ok_or(Error::InvalidResponse("expected a list of aliases"))?;
+        let mut by_index = BTreeMap::<&str, Vec<String>>::new();
+        for alias in aliases {
+            if let (Some(index), Some(name)) = (alias["index"].as_str(), alias["alias"].as_str()) {
+                by_index.entry(index).or_default().push(name.into());
+            }
+        }
+        rows.iter().map(|row| {
+            let aliases = row["index"].as_str()
+                .and_then(|name| by_index.remove(name)).unwrap_or_default();
+            ListedIndex::from_raw(row, aliases)
+        }).collect()
     }
 
     pub async fn put_index_settings(&self, index: &str, settings: &Value) -> Result<(), Error> {
@@ -172,7 +242,7 @@ impl Client {
             .send(Method::GET, &target(index, "_stats")?, &[], Body::Empty)
             .await?;
         if failed_shards(&response.json) {
-            return Err(engine_error(response.status, response.json));
+            return Err(response.into_error());
         }
         Ok(response.json)
     }
@@ -192,7 +262,7 @@ impl Client {
             )
             .await?;
         if failed_shards(&response.json) {
-            return Err(engine_error(response.status, response.json));
+            return Err(response.into_error());
         }
         Ok(())
     }
@@ -303,7 +373,7 @@ impl Client {
             )
             .await?;
         if incomplete_shards(&response.json) {
-            return Err(engine_error(response.status, response.json));
+            return Err(response.into_error());
         }
         response.json["count"]
             .as_u64()
@@ -427,7 +497,7 @@ impl Client {
 
 pub(super) fn acknowledged(response: Response) -> Result<Value, Error> {
     if response.json["acknowledged"] != true || failed_shards(&response.json) {
-        return Err(engine_error(response.status, response.json));
+        return Err(response.into_error());
     }
     Ok(response.json)
 }
@@ -444,7 +514,7 @@ fn index_lookup(response: Result<Response, Error>) -> Result<Option<Value>, Erro
     Ok((!indices.is_empty()).then_some(response.json))
 }
 
-fn assert_completed(response: Response) -> Result<Value, Error> {
+fn assert_completed(mut response: Response) -> Result<Value, Error> {
     let payload = &response.json;
     let result = payload.get("response").unwrap_or(payload);
     let has_failures = |key| {
@@ -461,7 +531,7 @@ fn assert_completed(response: Response) -> Result<Value, Error> {
             || positive(&result["version_conflicts"])
             || result["timed_out"] == true
             || result["cancelled"] == true
-            || !result["canceled"].is_null()
+            || result["canceled"].as_bool().unwrap_or(!result["canceled"].is_null())
             || payload["task"]["cancelled"] == true
             || !result["error"].is_null());
     if partial || incomplete {
@@ -470,7 +540,8 @@ fn assert_completed(response: Response) -> Result<Value, Error> {
             .and_then(Value::as_u64)
             .and_then(|status| u16::try_from(status).ok())
             .unwrap_or(response.status);
-        return Err(engine_error(status, response.json));
+        response.status = status;
+        return Err(response.into_error());
     }
     Ok(response.json)
 }

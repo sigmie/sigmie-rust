@@ -36,7 +36,7 @@ fn php_query_recipe_contract() {
 #[tokio::test]
 #[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
 async fn bound_recipes_count_distinct_dates() -> Result<(), Box<dyn std::error::Error>> {
-    use sigmie::analytics::{Dashboard, Direction, GroupedMetric, GroupedMetrics, Kpi, Metric, Widget};
+    use sigmie::{SigmieIndex,ai::IndexTools};
     use sigmie::engine::{Client, Document, Engine, Refresh};
     let client=Client::new(&std::env::var("SIGMIE_TEST_URL")?,Engine::Elasticsearch)?;
     let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
@@ -53,30 +53,18 @@ async fn bound_recipes_count_distinct_dates() -> Result<(), Box<dyn std::error::
         for example in examples {
             let recipe=QueryRecipe::from_array(&example["definition"])?;
             let bound=recipe.validate_against(&props)?.bind(example["bindings"].as_object().unwrap())?;
-            let args=bound.to_array();
-            let text=|key:&str|args.get(key).and_then(Value::as_str).unwrap();
-            let mut dashboard=Dashboard::default();
-            let specs:Value;
-            let metrics;
-            let expected_path=match text("widget") {
-                "kpi"=>{
-                    assert_eq!(text("metric"),"unique");
-                    dashboard.add(Widget::Kpi(Kpi {name:"dates",date_field:text("date_field"),from:text("from"),to:text("to"),metric:Metric::Unique(text("field"))}));
-                    "/dates/value"
-                },
-                "grouped_metrics"=>{
-                    specs=serde_json::from_str(text("metrics"))?;
-                    let spec=&specs[0];
-                    assert_eq!(spec["metric"],"unique");
-                    metrics=[GroupedMetric{key:spec["key"].as_str().unwrap(),label:None,metric:Some(Metric::Unique(spec["field"].as_str().unwrap()))}];
-                    dashboard.add(Widget::GroupedMetrics(GroupedMetrics {name:"dates",date_field:text("date_field"),from:text("from"),to:text("to"),group_by:text("group_by"),
-                        metrics:&metrics,sort_metric:metrics[0].key,limit:10u32.try_into()?,direction:Direction::Descending,min_count:None,bucket_aliases:&[],aliases_only:false}));
-                    "/dates/rows/0/value"
-                },
-                _=>unreachable!()
+            let expected_path = match bound.to_array()["widget"].as_str() {
+                Some("kpi") => "/value",
+                Some("grouped_metrics") => "/rows/0/value",
+                _ => unreachable!(),
             };
-            let output=dashboard.execute(&client,&index).await?;
-            if output.pointer(expected_path).and_then(Value::as_u64)!=Some(2) {return Err(format!("Expected two distinct dates: {output}").into());}
+            let configured = SigmieIndex::new(client.clone(), &index, props.clone())?;
+            let result = IndexTools::new(&configured)
+                .run_recipe(&recipe, example["bindings"].as_object().unwrap()).await?;
+            assert_eq!(bound.execute(&configured).await?, result);
+            if result.pointer(expected_path).and_then(Value::as_u64) != Some(2) {
+                return Err(format!("Expected two distinct dates: {result}").into());
+            }
         }
         Ok(())
     }.await;

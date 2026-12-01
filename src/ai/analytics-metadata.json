@@ -1,0 +1,548 @@
+{
+    "properties": {
+        "widget": {
+            "type": "string",
+            "description": "kpi | kpi_delta | trend | cumulative | grouped_trend | breakdown | multi_breakdown | union_breakdown | distribution | histogram_metric | grouped_metrics | percentiles | stats | table | funnel | heatmap | retention | geo",
+            "enum": [
+                "kpi",
+                "kpi_delta",
+                "trend",
+                "cumulative",
+                "grouped_trend",
+                "breakdown",
+                "multi_breakdown",
+                "union_breakdown",
+                "distribution",
+                "histogram_metric",
+                "grouped_metrics",
+                "percentiles",
+                "stats",
+                "table",
+                "funnel",
+                "heatmap",
+                "retention",
+                "geo"
+            ]
+        },
+        "date_field": {
+            "type": "string",
+            "description": "Timeline (date) field to bucket/scope by"
+        },
+        "metric": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "sum | avg | min | max | count | unique | median (pass null for distribution, percentiles, stats, table, funnel, retention, geo; optional for heatmap — defaults to count)",
+            "enum": [
+                "sum",
+                "avg",
+                "min",
+                "max",
+                "count",
+                "unique",
+                "median",
+                null
+            ]
+        },
+        "field": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Use a keyword or numeric field for unique, a numeric field for numeric metrics and stats, or a geo_point for geo. For count, pass null to count all documents or specify a field to count its values (documents containing it for text fields)."
+        },
+        "bucket_field": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Numeric field to bucket for histogram_metric, e.g. calories when computing average rating by calorie bucket (pass null otherwise)"
+        },
+        "metrics": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "JSON array for grouped_metrics, e.g. [{\"key\":\"count\",\"label\":\"Count\",\"metric\":\"count\"},{\"key\":\"avg_rating\",\"label\":\"Average rating\",\"metric\":\"avg\",\"field\":\"rating\"}] (pass null otherwise)"
+        },
+        "sort_metric": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Metric key to sort grouped_metrics by, e.g. count or avg_rating (pass null otherwise)"
+        },
+        "min_count": {
+            "type": [
+                "integer",
+                "null"
+            ],
+            "description": "Minimum document count per group for grouped_metrics, e.g. 5 (pass null otherwise)",
+            "minimum": 0
+        },
+        "interval": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Time bucket for trends and retention: a calendar unit (minute | hour | day | week | month | quarter | year) or a fixed interval like 15d | 12h | 90m (default day)",
+            "pattern": "^(minute|hour|day|week|month|quarter|year|0*[1-9][0-9]*(ms|s|m|h|d))$",
+            "default": "day"
+        },
+        "min_doc_count": {
+            "type": [
+                "integer",
+                "null"
+            ],
+            "description": "Minimum documents per trend bucket. Use 1 to omit empty periods; pass null otherwise.",
+            "minimum": 0
+        },
+        "group_by": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Keyword field to group/break down by, for breakdown and grouped_trend (pass null otherwise)"
+        },
+        "group_by_fields": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Comma-separated compatible keyword fields for multi_breakdown or union_breakdown, e.g. \"champion_country,runner_up_country\" (pass null otherwise)"
+        },
+        "limit": {
+            "type": [
+                "integer",
+                "null"
+            ],
+            "description": "Max groups for breakdown/grouped_trend, rows for table, or cells per axis for heatmap (default 10)",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 10
+        },
+        "bucket_size": {
+            "type": [
+                "integer",
+                "null"
+            ],
+            "description": "Bucket width for distribution and histogram_metric (pass null otherwise)",
+            "minimum": 1
+        },
+        "percents": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Comma-separated percentiles for the percentiles widget, e.g. \"50,75,95,99\" (pass null for the default)"
+        },
+        "fields": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Comma-separated source fields to return for the table widget, e.g. \"id,amount\" (pass null for the full document)"
+        },
+        "sort": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Use \"metric:asc\" or \"metric:desc\" for ranked breakdown/grouped_metrics widgets; use \"field:dir\" for table, e.g. \"amount:desc\" (pass null for descending/default order)"
+        },
+        "steps": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Funnel steps as an ORDERED JSON array of {label, filter} objects, e.g. [{\"label\":\"visited\",\"filter\":\"event:'visit'\"},{\"label\":\"paid\",\"filter\":\"event:'paid'\"}] (pass null otherwise)"
+        },
+        "row_field": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Heatmap row dimension — a keyword field (pass null otherwise)"
+        },
+        "col_field": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Heatmap column dimension — a keyword field (pass null otherwise)"
+        },
+        "cohort_field": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Retention cohort date field — entities are grouped by the period of this date (pass null otherwise)"
+        },
+        "id_field": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Retention entity id — a keyword field counted distinct per period (pass null otherwise)"
+        },
+        "precision": {
+            "type": [
+                "integer",
+                "null"
+            ],
+            "description": "Geohash precision for the geo widget, 1 (coarse) to 12 (fine), default 5 (pass null otherwise)",
+            "minimum": 1,
+            "maximum": 12,
+            "default": 5
+        },
+        "range": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Named relative window, e.g. this_month | last_7_days (pass null to use from/to)",
+            "enum": [
+                "today",
+                "yesterday",
+                "this_week",
+                "last_week",
+                "this_month",
+                "last_month",
+                "this_quarter",
+                "last_quarter",
+                "this_year",
+                "last_year",
+                "last_7_days",
+                "last_30_days",
+                "last_90_days",
+                null
+            ]
+        },
+        "timezone_offset": {
+            "type": [
+                "integer",
+                "null"
+            ],
+            "description": "Timezone as minutes east of UTC, e.g. 540 for Tokyo (pass null for UTC)",
+            "minimum": -840,
+            "maximum": 840
+        },
+        "from": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "ISO start date, inclusive — ignored when range is set (pass null for 30 days ago)"
+        },
+        "to": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "ISO end date, exclusive — ignored when range is set (pass null for now)"
+        },
+        "filters": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Filter expression, same DSL as the search tool — scopes this widget to a slice of the window (pass null for none)"
+        },
+        "bucket_aliases": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "JSON array for breakdown bucket merges, e.g. [{\"label\":\"Germany\",\"values\":[\"Germany\",\"West Germany\"]}]. Use only when the user explicitly asks to combine exact labels; pass null otherwise"
+        },
+        "bucket_aliases_only": {
+            "type": [
+                "integer",
+                "null"
+            ],
+            "description": "For grouped_metrics, use 1 to return only populations defined by bucket_aliases. Include identity aliases for requested labels that do not need merging; pass 0 otherwise.",
+            "minimum": 0,
+            "maximum": 1,
+            "default": 0
+        },
+        "include_hits": {
+            "type": [
+                "integer",
+                "null"
+            ],
+            "description": "Set to 1 to return matching document hits alongside the widget from the same analytics search; pass null or 0 to omit hits",
+            "minimum": 0,
+            "maximum": 1,
+            "default": 0
+        },
+        "hit_filters": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Optional post-filter for returned hits only; keeps widget aggregations unchanged while narrowing rows (pass null for none)"
+        },
+        "hit_fields": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Comma-separated source fields to include in returned hits when include_hits=1 (pass null for full source)"
+        },
+        "hit_sort": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "Sort returned hits when include_hits=1 using the search sort DSL, e.g. \"amount:desc\" or \"_score\" (pass null for Elasticsearch default)"
+        },
+        "hit_limit": {
+            "type": [
+                "integer",
+                "null"
+            ],
+            "description": "Number of document hits to return when include_hits=1, default 10",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 10
+        }
+    },
+    "guide": "Dashboard analytics for the 'index_placeholder' index — compute a single chart/widget per call.\n\nWidgets (`widget`):\n- kpi: one number for the period (needs metric, field)\n- kpi_delta: kpi plus % change vs the previous equal-length period (needs metric, field)\n- trend: a metric over time — line/area/bar (needs metric, field, interval)\n- cumulative: running total over time — growth curve (needs metric, field, interval)\n- grouped_trend: one trend line per value of group_by — stacked chart (needs metric, group_by, interval; field is optional for count)\n- breakdown: top-N group_by values ranked by a metric (needs group_by, metric, field)\n- multi_breakdown: top-N combinations of group_by_fields ranked by a metric (needs group_by_fields, metric, field)\n- union_breakdown: top-N labels combined across group_by_fields and ranked by a metric (needs group_by_fields, metric, field)\n- distribution: histogram of a numeric field (needs field, bucket_size)\n- histogram_metric: metric aggregated inside numeric buckets (needs bucket_field, bucket_size, metric; field is optional for count)\n- grouped_metrics: one row per group carrying several metrics (needs group_by, metrics, sort_metric, min_count)\n- percentiles: p50/p75/p95/p99 of a numeric field (needs field)\n- stats: count/min/max/avg/sum of a numeric field in one tile (needs field)\n- table: the actual matching documents — the rows behind a number, not a metric (needs fields, sort, limit)\n- funnel: ordered step conversion with drop-off % (needs steps)\n- heatmap: a row_field × col_field matrix, a metric per cell (needs row_field, col_field; metric+field optional, defaults to count)\n- retention: cohort grid — entities by cohort period, counted distinct per later period (needs cohort_field, id_field, interval)\n- geo: a count bucketed into geohash cells of a geo_point field — a map heatmap (needs field, precision)\n\nChoosing a widget — match the phrasing:\n- \"daily / weekly / monthly / hourly X over <period>\" or \"X per day/week/month\" → trend (use interval=day|week|month|hour). NOT kpi — the bucket word means a series.\n- \"X over time\", \"trend of X\", \"X by <date_field>\" → trend\n- \"running total\", \"cumulative X\", \"growth curve\" → cumulative\n- \"top N <thing> by X\", \"best <thing>\", \"which <thing> drove the most X\" → breakdown (group_by=<thing>)\n- \"top N <thing> by <dimension> by X\", \"best <dim1> + <dim2> combinations\", \"rank combinations\" -> multi_breakdown (group_by_fields=<dim1>,<dim2>)\n- \"combine the same label across roles\", \"count appearances across fields\" -> union_breakdown (group_by_fields=<role1>,<role2>)\n- \"average/sum/etc. X by numeric buckets of Y\", \"average rating by calorie bucket\" → histogram_metric (bucket_field=Y, field=X)\n- \"rank groups by count and show average X\", \"groups with at least N rows plus another metric\" → grouped_metrics\n- \"X this month\" / \"average X last week\" with no bucket word → kpi (or kpi_delta when the user compares to a prior period)\n- \"distribution of X\", \"histogram of X\" → distribution\n- \"p50/p75/p95/p99\", \"percentiles of X\", \"median X\" → percentiles\n- \"summary of X\", \"min/max/avg of X\", \"stats for X\" → stats\n- \"show/list the actual <docs>\", \"recent <docs>\", \"the rows behind X\", \"examples of X\" → table\n- \"funnel\", \"conversion from A → B → C\", \"drop-off between steps\" → funnel (steps in order)\n- \"A by B\", \"<dim1> vs <dim2>\", \"a matrix/heatmap of A and B\" → heatmap (row_field=A, col_field=B)\n- \"retention\", \"cohort analysis\", \"how many users come back\" → retention\n- \"on a map\", \"by location / area / region (coordinates)\", \"geo heatmap\" → geo\n\nBucket aliases: for breakdowns, use `bucket_aliases` only when the user explicitly asks to merge exact bucket labels, e.g. [{\"label\":\"Germany\",\"values\":[\"Germany\",\"West Germany\"]}].\n\nMetrics (`metric`): sum, avg, min, max, count, unique (distinct), median.\n\nIntervals (`interval`): a calendar unit (minute, hour, day, week, month, quarter, year) or a fixed interval — a multiple of a unit like 15d, 12h, 90m, 30s.\n\nRelative window (`range`, preferred over from/to): today, yesterday, this_week, last_week, this_month, last_month, this_quarter, last_quarter, this_year, last_year, last_7_days, last_30_days, last_90_days. A calendar range makes kpi_delta compare against the previous instance (this_month vs last_month).\n\nTimezone (`timezone_offset`): minutes east of UTC (Tokyo 540, New York -300). Aligns buckets and ranges to the user's local time. From a browser, send the negation of Date.getTimezoneOffset().\n\nTimeline fields for `date_field`: {timeline_fields}\nNumeric fields for `field`: {numeric_fields}\nKeyword fields for `group_by` / `row_field` / `col_field` / `id_field`: {keyword_fields}\nGeo fields for `field` (geo widget): {geo_fields}{private_note}\n\nTime window: `from` and `to` are ISO dates (default: last 30 days).\nNarrow with `filters` (same DSL as the search tool, e.g. \"status:'paid' AND amount>10\") — it scopes this widget to that slice of the window. Call describe_index_index_placeholder for the full field list and filter syntax.\nNeed a number/chart and the matching rows in one call? Set `include_hits` to 1. Use `hit_filters` when the rows should be narrower than the widget, `hit_fields` to choose source fields, `hit_sort` to order rows, and `hit_limit` for row count.\nComparing slices: for an ordered funnel (total → engaged → completed) use the funnel widget with `steps`; for an ad-hoc A vs B, call this tool once per slice over the SAME window — each call narrows with its own `filters` — and read the numbers side by side.",
+    "examples": [
+        [
+            "total for the month",
+            {
+                "widget": "kpi",
+                "date_field": "date_placeholder",
+                "metric": "sum",
+                "field": "number_placeholder",
+                "range": "this_month"
+            }
+        ],
+        [
+            "this month vs last month",
+            {
+                "widget": "kpi_delta",
+                "date_field": "date_placeholder",
+                "metric": "sum",
+                "field": "number_placeholder",
+                "range": "this_month"
+            }
+        ],
+        [
+            "daily count over 30 days",
+            {
+                "widget": "trend",
+                "date_field": "date_placeholder",
+                "metric": "count",
+                "interval": "day",
+                "range": "last_30_days"
+            }
+        ],
+        [
+            "running total this quarter",
+            {
+                "widget": "cumulative",
+                "date_field": "date_placeholder",
+                "metric": "sum",
+                "field": "number_placeholder",
+                "interval": "day",
+                "range": "this_quarter"
+            }
+        ],
+        [
+            "daily series per group",
+            {
+                "widget": "grouped_trend",
+                "date_field": "date_placeholder",
+                "metric": "sum",
+                "field": "number_placeholder",
+                "group_by": "group_placeholder",
+                "interval": "day",
+                "range": "last_30_days"
+            }
+        ],
+        [
+            "top 5 groups by total",
+            {
+                "widget": "breakdown",
+                "date_field": "date_placeholder",
+                "group_by": "group_placeholder",
+                "metric": "sum",
+                "field": "number_placeholder",
+                "limit": 5,
+                "range": "this_month"
+            }
+        ],
+        [
+            "top groups with merged labels",
+            {
+                "widget": "breakdown",
+                "date_field": "date_placeholder",
+                "group_by": "group_placeholder",
+                "metric": "sum",
+                "field": "number_placeholder",
+                "limit": 5,
+                "range": "this_month",
+                "bucket_aliases": "[{\"label\":\"Combined\",\"values\":[\"Old name\",\"New name\"]}]"
+            }
+        ],
+        [
+            "top combinations by total",
+            {
+                "widget": "multi_breakdown",
+                "date_field": "date_placeholder",
+                "group_by_fields": "group_placeholder,second_placeholder",
+                "metric": "sum",
+                "field": "number_placeholder",
+                "limit": 5,
+                "range": "this_month"
+            }
+        ],
+        [
+            "top labels across fields",
+            {
+                "widget": "union_breakdown",
+                "date_field": "date_placeholder",
+                "group_by_fields": "group_placeholder,second_placeholder",
+                "metric": "sum",
+                "field": "number_placeholder",
+                "limit": 5,
+                "range": "this_month"
+            }
+        ],
+        [
+            "histogram of a number",
+            {
+                "widget": "distribution",
+                "date_field": "date_placeholder",
+                "field": "number_placeholder",
+                "bucket_size": 100,
+                "range": "this_month"
+            }
+        ],
+        [
+            "average by numeric bucket",
+            {
+                "widget": "histogram_metric",
+                "date_field": "date_placeholder",
+                "bucket_field": "number_placeholder",
+                "field": "number_placeholder",
+                "metric": "avg",
+                "bucket_size": 100,
+                "range": "this_month"
+            }
+        ],
+        [
+            "top groups with two metrics",
+            {
+                "widget": "grouped_metrics",
+                "date_field": "date_placeholder",
+                "group_by": "group_placeholder",
+                "metrics": "[{\"key\":\"count\",\"label\":\"Count\",\"metric\":\"count\"},{\"key\":\"avg_amount\",\"label\":\"Average amount\",\"metric\":\"avg\",\"field\":\"number_placeholder\"}]",
+                "sort_metric": "count",
+                "min_count": 2,
+                "limit": 5,
+                "range": "this_month"
+            }
+        ],
+        [
+            "p50/p95/p99 of a number",
+            {
+                "widget": "percentiles",
+                "date_field": "date_placeholder",
+                "field": "number_placeholder",
+                "percents": "50,95,99",
+                "range": "this_month"
+            }
+        ],
+        [
+            "summary of a number",
+            {
+                "widget": "stats",
+                "date_field": "date_placeholder",
+                "field": "number_placeholder",
+                "range": "this_month"
+            }
+        ],
+        [
+            "the 20 biggest rows",
+            {
+                "widget": "table",
+                "date_field": "date_placeholder",
+                "fields": "group_placeholder,number_placeholder",
+                "sort": "number_placeholder:desc",
+                "limit": 20,
+                "range": "this_month"
+            }
+        ],
+        [
+            "conversion funnel",
+            {
+                "widget": "funnel",
+                "date_field": "date_placeholder",
+                "steps": "[{\"label\":\"all\",\"filter\":\"group_placeholder:'a'\"},{\"label\":\"converted\",\"filter\":\"group_placeholder:'b'\"}]",
+                "range": "this_month"
+            }
+        ],
+        [
+            "matrix of two dimensions",
+            {
+                "widget": "heatmap",
+                "date_field": "date_placeholder",
+                "row_field": "group_placeholder",
+                "col_field": "second_placeholder",
+                "metric": "sum",
+                "field": "number_placeholder",
+                "range": "this_month"
+            }
+        ],
+        [
+            "weekly cohort retention",
+            {
+                "widget": "retention",
+                "date_field": "date_placeholder",
+                "cohort_field": "date_placeholder",
+                "id_field": "group_placeholder",
+                "interval": "week",
+                "range": "last_90_days"
+            }
+        ],
+        [
+            "counts on a map",
+            {
+                "widget": "geo",
+                "date_field": "date_placeholder",
+                "field": "geo_placeholder",
+                "precision": 5,
+                "range": "this_month"
+            }
+        ],
+        [
+            "one slice of the window",
+            {
+                "widget": "kpi",
+                "date_field": "date_placeholder",
+                "metric": "sum",
+                "field": "number_placeholder",
+                "filters": "group_placeholder:'…'",
+                "range": "this_month"
+            }
+        ],
+        [
+            "number plus rows",
+            {
+                "widget": "kpi",
+                "date_field": "date_placeholder",
+                "metric": "sum",
+                "field": "number_placeholder",
+                "range": "this_month",
+                "include_hits": 1,
+                "hit_fields": "group_placeholder,number_placeholder",
+                "hit_sort": "number_placeholder:desc",
+                "hit_limit": 5
+            }
+        ]
+    ]
+}

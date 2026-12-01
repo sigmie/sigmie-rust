@@ -687,3 +687,105 @@ async fn check_copy_conflicts(
 
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH"]
+async fn elasticsearch_administration_preserves_index_metadata_and_permissions() {
+    live_administration("SIGMIE_TEST_ELASTICSEARCH", Engine::Elasticsearch).await;
+}
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_OPENSEARCH"]
+async fn opensearch_administration_preserves_index_metadata_and_permissions() {
+    live_administration("SIGMIE_TEST_OPENSEARCH", Engine::OpenSearch).await;
+}
+
+async fn live_administration(variable: &str, engine: Engine) {
+    let endpoint = std::env::var(variable).expect("set the disposable engine endpoint");
+    let client = Client::new(&endpoint, engine).unwrap();
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let prefix = format!("sigmie-rust-admin-{}-{time}", std::process::id());
+    let index = format!("{prefix}-one");
+    let other = format!("{prefix}-two");
+    let alias = format!("{prefix}-read");
+    let worker = client.clone();
+    let names = [prefix.clone(), index.clone(), other.clone(), alias.clone()];
+    let result = tokio::spawn(async move {
+        check_administration(&worker, &names[0], &names[1], &names[2], &names[3]).await
+    }).await;
+    for name in [&index, &other] {
+        if let Err(error) = client.delete_index(name).await
+            && error.status() != Some(404)
+        {
+            panic!("test index cleanup failed for {name}: {error}");
+        }
+    }
+    if let Err(error) = client.delete_legacy_index_template(&prefix).await
+        && error.status() != Some(404)
+    {
+        panic!("test template cleanup failed for {prefix}: {error}");
+    }
+    result.unwrap().unwrap();
+}
+
+async fn check_administration(
+    client: &Client, template: &str, index: &str, other: &str, alias: &str,
+) -> Result<(), sigmie::engine::Error> {
+    use sigmie::engine::IndexDefinition;
+
+    // IndexBuilderTest::test_audit_index_create_returns_the_created_schema
+    // IndexAddressedTest::test_audit_settings_read_flat_settings_from_elasticsearch
+    let definition = IndexDefinition::new(
+        &json!({"number_of_shards":2,"number_of_replicas":0,"refresh_interval":"-1"}),
+        &json!({"properties":{"title":{"type":"keyword"}}}),
+    )?;
+    let pattern = format!("{template}-*");
+    client.save_legacy_index_template(template, [&pattern], &definition).await?;
+    assert_eq!(client.get_legacy_index_template(template).await?.unwrap().patterns().collect::<Vec<_>>(), [pattern.as_str()]);
+    client.create_index(index, &json!({}), &json!({})).await?;
+    client.create_index(other, &json!({}), &json!({})).await?;
+    let metadata = client.resolve_index(index).await?.unwrap();
+    assert!(definition.matches(&metadata.raw));
+    assert_eq!(metadata.get("mappings.properties.title.type"), Some(&json!("keyword")));
+    let flat = client.get_index_settings(index, true).await?;
+    assert_eq!(flat[index]["settings"]["index.number_of_shards"], "2");
+
+    // IndexBuilderTest::test_audit_index_create_rejects_a_concrete_name_without_leaving_an_index
+    assert!(client.create_managed_index(index, &definition).await.is_err());
+    assert!(client.list_indices(&format!("{index}_*")).await?.is_empty());
+
+    // IndexActionsTest::alias_create_exists_delete_and_multi_index_errors_hit_elasticsearch
+    client.create_alias(index, alias).await?;
+    client.create_alias(other, alias).await?;
+    assert!(client.resolve_index(alias).await.is_err());
+    client.delete_alias(other, alias).await?;
+    assert_eq!(client.resolve_index(alias).await?.unwrap().name, index);
+
+    // HttpTest::test_audit_index_mget_sends_a_boolean_query_parameter
+    // HttpTest::test_audit_index_delete_surfaces_a_write_block
+    let collection = client.collection(index);
+    collection.add(Document::new(json!({"title":"Metropolis"})).with_id("1")).await?;
+    let ids = json!({"ids":["1"]});
+    let live = client.multi_get(index, &ids, Some(true)).await?;
+    assert_eq!(live[0].source["title"], "Metropolis");
+    assert!(client.multi_get(index, &ids, Some(false)).await?.is_empty());
+    assert!(!collection.remove("missing").await?);
+    client.put_index_settings(index, &json!({"blocks.write":true})).await?;
+    let result = collection.remove("1").await;
+    client.put_index_settings(index, &json!({"blocks.write":false})).await?;
+    assert_eq!(result.unwrap_err().status(), Some(403));
+    assert!(collection.has("1").await?);
+
+    // IndexActionsTest::list_indices
+    client.refresh(index).await?;
+    let rows = client.listed_indices(&pattern).await?;
+    assert_eq!(rows.len(), 2);
+    let listed = rows.iter().find(|row| row.name == index).unwrap();
+    assert_eq!(listed.aliases, [alias]);
+    assert_eq!(listed.documents_count, 1);
+    assert_eq!(listed.primary_shards, 2);
+    assert!(client.cluster_health(index).await?["status"].is_string());
+    let state = client.cluster_state("metadata", index, true).await?;
+    assert!(state["metadata"]["indices"][index].is_object());
+    Ok(())
+}

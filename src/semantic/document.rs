@@ -81,7 +81,12 @@ pub(crate) async fn embed_prepared(
                 None => document.get("_embeddings"),
             };
             if supplied_vectors(supplied, field).is_some() {
-                // A guarded source already contains the vectors supplied by the patch.
+                if field.path.contains('.')
+                    && let Some(vectors) = document["_embeddings"].as_object_mut()
+                        .and_then(|object| object.remove(&field.path))
+                {
+                    put_path(document, &format!("_embeddings.{}", field.path), vectors);
+                }
                 continue;
             }
 
@@ -186,7 +191,8 @@ pub(crate) async fn embed_prepared(
 }
 
 pub(crate) fn populate_combo(document: &mut Value, path: &str, sources: &[String], partial: bool, properties: Option<&Properties>) {
-    let (parent, leaf) = path.rsplit_once('.').unwrap_or(("", path));
+    let (parent, leaf) = properties.and_then(|schema| schema.field_parent(path))
+        .or_else(|| path.rsplit_once('.')).unwrap_or(("", path));
     let prefix = if parent.is_empty() { String::new() } else { format!("{parent}.") };
     let sources: Vec<_> = sources.iter().map(|source| source.strip_prefix(&prefix).unwrap_or(source)).collect();
     write_combo(document, parent, leaf, &sources, partial, properties);

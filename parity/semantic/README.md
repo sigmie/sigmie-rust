@@ -8,13 +8,13 @@ The Rust port exposes semantic mappings, document embedding, vector pools, searc
 php parity/semantic/dump.php /home/nico/sigmie | diff - parity/semantic/queries.json
 cargo test --offline --test semantic --test semantic_providers
 SIGMIE_TEST_ELASTICSEARCH=http://127.0.0.1:9277 \
-  cargo test --offline --test semantic \
-  elasticsearch_executes_exact_ranking_image_knn_and_recommendations -- --ignored
+SIGMIE_TEST_OPENSEARCH=http://127.0.0.1:32778 \
+  cargo test --offline --test semantic -- --ignored
 ```
 
 The fixture comes from PHP request builders. It records full mapping and request bodies for Elasticsearch and OpenSearch. The Rust suite compares the entire `query`, `knn`, and `_embeddings` mapping values. It compares JSON integers and floats by numeric value.
 
-The live check passed on Elasticsearch 9.1.3. It builds mappings through the regular index analysis builder, writes two documents with deterministic embeddings, runs exact dot-product ranking and a filtered image search, then retrieves recommendations with one seed. It deletes its disposable index after execution. It uses no paid provider calls.
+Live checks passed on Elasticsearch 9.1.3 and OpenSearch 3.2.0. Both engines ranked negative dot products, searched a filtered image index, and returned recommendations with the seed excluded. A separate fixture verified pagination, collapse and scoring across two vector fields. Batched searches preserved disjunctive facet counts and kept the next search aligned. The checks use deterministic embeddings and delete their disposable indices.
 
 ## PHP cases mapped to Rust checks
 
@@ -36,9 +36,8 @@ The PHP reference runs used `vendor/bin/phpunit --do-not-cache-result`. All 14 r
 
 ## Remaining verification and differences
 
-- OpenSearch mappings and search clauses match the PHP fixture. Live OpenSearch execution and live collapse, pagination and facet combinations remain unverified.
 - Paid and self-hosted providers use mocked response bodies and loopback HTTP. Actual service responses and model availability remain unverified.
-- The Rust document processor takes merged JSON and optional changed paths. The PHP collection layer separately handles fetching and merging stored source, patch-supplied embeddings, typed date and field validation, and automatic hooks.
+- The Rust document processor takes merged JSON and optional changed paths. The [collection write tests](../collection/README.md) cover stored source, patch-supplied embeddings, field validation and collection hooks.
 - The Rust APIs use futures and typed inputs. PHP promise chaining, mixed or sparse PHP array keys, legacy duplicate embedding API classes, and the deprecated Mustache template builder remain outside this port.
 - The Rust image helper uses the Rust image codecs. The JPEG resize test checks dimensions and white compositing. GD byte-for-byte output and the full PHP finfo format list differ. SVG input decoding works, while SVG resize requires a raster decoder.
 - Reranker requests use equivalent YAML scalar and flow values. Field key order and quoting can differ from Symfony YAML output. PHP fake-provider scoring and call assertion helpers have no library equivalent.

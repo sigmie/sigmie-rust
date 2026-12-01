@@ -95,7 +95,7 @@ impl SigmieIndex {
     }
 
     pub fn definition(&self) -> Result<IndexDefinition, Error> {
-        let body = self.analysis.try_index_body(&self.properties, self.shards, self.replicas)
+        let body = self.analysis.try_index_body_for(&self.properties, self.shards, self.replicas, self.client.engine())
             .map_err(Error::Validation)?;
         IndexDefinition::new(&body["settings"], &body["mappings"])
     }

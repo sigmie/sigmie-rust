@@ -6,7 +6,7 @@ use crate::source::document_values;
 use super::{Collection, CollectionHook, patch::{Snapshot, merge_source}};
 use crate::{
     engine::{BulkOperation, BulkResponse, Document, Error, response::object},
-    semantic::{EmbeddingPatch, FieldKind, ImageSource, SemanticField, embed_prepared, populate_combo},
+    semantic::{EmbeddingPatch, FieldKind, ImageSource, embed_prepared, populate_combo},
 };
 
 impl Collection {
@@ -66,15 +66,18 @@ impl Collection {
 
     fn needs_current(&self, source: &Value) -> bool {
         let present = |path: &str| !document_values(source, path, Some(&self.properties)).is_empty();
-        let combo_count = self.semantic_fields.iter().filter(|f| matches!(f.kind, FieldKind::Combo(_))).count();
-        for field in &self.semantic_fields {
-            if let FieldKind::Combo(sources) = &field.kind {
-                let independent = combo_count == 1 && sources.len() == 1 && !sources[0].contains('.')
-                    && !field.path.contains('.')
-                    && self.properties.resolve(&sources[0]).is_some_and(|(f, _)| f.ty() == "text")
-                    && field.vectors.iter().all(|v| v.boosted_by.is_none());
-                if !independent && combo_paths(field, sources).iter().any(|path| present(path)) { return true; }
+        let combos = self.combo_definitions();
+        for (path, sources) in &combos {
+            let independent = combos.len() == 1 && sources.len() == 1 && !sources[0].contains('.')
+                && !path.contains('.')
+                && self.properties.resolve(&sources[0]).is_some_and(|(f, _)| f.ty() == "text")
+                && self.semantic_fields.iter().filter(|field| field.path == *path)
+                    .flat_map(|field| &field.vectors).all(|vector| vector.boosted_by.is_none());
+            if !independent && self.combo_paths(path, sources).iter().any(|path| present(path)) {
+                return true;
             }
+        }
+        for field in &self.semantic_fields {
             if self.generate_embeddings && !self.providers.is_empty()
                 && field.vectors.iter().filter_map(|v| v.boosted_by.as_deref())
                     .any(|boost| present(boost) || present(&field.path)) { return true; }
@@ -87,15 +90,37 @@ impl Collection {
 
     fn combos(&self, source: &mut Value, partial: bool, patch: Option<(&Value, &Value)>) {
         let schema = (!self.properties.0.is_empty()).then_some(&self.properties);
-        for field in &self.semantic_fields {
-            let FieldKind::Combo(sources) = &field.kind else { continue };
+        for (path, sources) in self.combo_definitions() {
             if let Some((before, changes)) = patch
-                && !combo_paths(field, sources).iter().any(|path| {
+                && !self.combo_paths(&path, sources).iter().any(|path| {
                     !document_values(changes, path, schema).is_empty()
                         || document_values(before, path, schema) != document_values(source, path, schema)
                 }) { continue; }
-            populate_combo(source, &field.path, sources, partial, schema);
+            populate_combo(source, &path, sources, partial, schema);
         }
+    }
+
+    fn combo_definitions(&self) -> Vec<(String, &[String])> {
+        let mut definitions: Vec<_> = self.semantic_fields.iter().filter_map(|field| {
+            let FieldKind::Combo(sources) = &field.kind else { return None };
+            Some((field.path.clone(), sources.as_slice()))
+        }).collect();
+        for (path, field) in self.properties.fields() {
+            if let Some(sources) = field.combo_sources()
+                && !definitions.iter().any(|(defined, _)| *defined == path)
+            {
+                definitions.push((path, sources));
+            }
+        }
+        definitions
+    }
+
+    fn combo_paths(&self, path: &str, sources: &[String]) -> Vec<String> {
+        let parent = self.properties.field_parent(path)
+            .or_else(|| path.rsplit_once('.'))
+            .map(|(parent, _)| parent).unwrap_or_default();
+        let prefix = if parent.is_empty() { String::new() } else { format!("{parent}.") };
+        sources.iter().map(|path| if path.starts_with(&prefix) { path.clone() } else { format!("{prefix}{path}") }).collect()
     }
 
     async fn embed(&self, sources: &mut [Value], patches: &[Option<EmbeddingPatch<'_>>]) -> Result<(), Error> {
@@ -207,10 +232,6 @@ fn validate_image(path: &str, value: &Value) -> Result<(), Error> {
     }
 }
 
-fn combo_paths(field: &SemanticField, sources: &[String]) -> Vec<String> {
-    let parent = field.path.rsplit_once('.').map(|(parent, _)| format!("{parent}.")).unwrap_or_default();
-    sources.iter().map(|path| if path.starts_with(&parent) { path.clone() } else { format!("{parent}{path}") }).collect()
-}
 
 fn append_batch(result: &mut BulkResponse, batch: Result<BulkResponse, Error>) -> Result<(), Error> {
     match batch {

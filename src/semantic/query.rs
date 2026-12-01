@@ -90,8 +90,16 @@ impl SemanticSearch {
         pools: &mut HashMap<String, VectorPool>,
         facet_only: bool,
     ) -> Result<Value> {
-        let mut body = if facet_only { keywords.make_facet_search() } else { keywords.make_search() }
+        let body = if facet_only { keywords.make_facet_search() } else { keywords.make_search() }
             .map_err(SemanticError::Configuration)?;
+        Ok(self.extend_request(body, keywords, fields, inputs, providers, pools, facet_only).await?.0)
+    }
+
+    pub(crate) async fn extend_request(
+        &self, mut body: Value, keywords: &crate::search::Search<'_>, fields: &[SemanticField],
+        inputs: &[SemanticQuery], providers: &HashMap<String, &dyn EmbeddingProvider>,
+        pools: &mut HashMap<String, VectorPool>, facet_only: bool,
+    ) -> Result<(Value, bool)> {
         let mut search = self.clone();
         if search.fields.is_none() {
             search.fields.clone_from(&keywords.fields);
@@ -135,8 +143,9 @@ impl SemanticSearch {
         if vector_requested && keyword_clauses.as_slice() == [dsl::match_all()] {
             keyword_clauses.clear();
         }
+        let has_knn = !clauses.knn.is_empty() || clauses.query.iter().any(|q| q.get("knn").is_some());
         search.write_body(&mut body, keyword_clauses, clauses, vector_requested);
-        Ok(body)
+        Ok((body, has_knn))
     }
 
     pub async fn prepare(
@@ -259,16 +268,7 @@ impl SemanticSearch {
                 vector.normalize && vector.boosted_by.is_none(), boost));
         }
         let k = self.candidate_window.max(self.collapse_top.saturating_add(1)).clamp(1, 10_000);
-        Ok(match self.engine {
-            SemanticEngine::Elasticsearch => json!({"knn":{
-                "field": path, "query_vector": operand, "k": k,
-                "num_candidates": (k * 10).clamp(1000, 10_000),
-                "filter": filter, "boost": boost
-            }}),
-            SemanticEngine::OpenSearch => json!({"knn":{path:{
-                "vector": operand, "k": k, "filter": filter, "boost": boost
-            }}}),
-        })
+        Ok(dsl::knn(self.engine, path, operand, k, (k * 10).clamp(1000, 10_000), filter, boost))
     }
 
     /// Build the main query with keyword clauses supplied by the text search.

@@ -10,3 +10,5 @@ pub mod context;
 pub mod collection;
 mod index;
 pub use index::SigmieIndex;
+
+pub mod ai;

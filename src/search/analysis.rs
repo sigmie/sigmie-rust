@@ -297,12 +297,27 @@ impl Analysis {
         shards: u32,
         replicas: u32,
     ) -> Result<Value, String> {
+        self.try_index_body_for(
+            props,
+            shards,
+            replicas,
+            crate::engine::Engine::Elasticsearch,
+        )
+    }
+
+    pub fn try_index_body_for(
+        &self,
+        props: &Properties,
+        shards: u32,
+        replicas: u32,
+        engine: crate::engine::Engine,
+    ) -> Result<Value, String> {
         let mut analysis = self.clone();
         for field in &props.0 {
             field.register_analysis(&mut analysis)?;
         }
         analysis.field_analyzers(props);
-        let mut mapping = props.to_raw();
+        let mut mapping = props.to_raw_for(engine);
         if mapping.get("_embeddings").is_none() {
             mapping["_embeddings"] = json!({"type":"object","properties":{}});
         }
@@ -328,13 +343,24 @@ impl Analysis {
         {
             analysis.register_search_synonyms()?;
         }
-        let mut settings = Value::Object(analysis.index_settings);
+        let mut index_settings = analysis.index_settings;
+        if engine == crate::engine::Engine::OpenSearch
+            && props
+                .fields()
+                .iter()
+                .any(|(_, field)| matches!(field.ty(), "dense_vector" | "knn_vector"))
+        {
+            index_settings.entry("knn").or_insert(json!(true));
+        }
+        let mut settings = Value::Object(index_settings);
         settings["analysis"] = analysis.raw;
         settings["number_of_shards"] = json!(shards);
         settings["number_of_replicas"] = json!(replicas);
-        Ok(
-            json!({"settings":settings,"mappings":{"properties":mapping,"_meta":{"created_by":"sigmie","lib_version":env!("CARGO_PKG_VERSION"),"language":"no_lang"}}}),
-        )
+        let mut meta = json!({"created_by":"sigmie","lib_version":env!("CARGO_PKG_VERSION"),"language":"no_lang"});
+        if let Some(combos) = props.combo_metadata() {
+            meta["_sigmie_fields"] = combos;
+        }
+        Ok(json!({"settings":settings,"mappings":{"properties":mapping,"_meta":meta}}))
     }
 
     fn register_search_synonyms(&mut self) -> Result<(), String> {
@@ -587,6 +613,14 @@ impl Analysis {
             let Some(name) = field.mapping["analyzer"].as_str() else {
                 continue;
             };
+            if field.kind() == "name"
+                && let Some(prefix) =
+                    field.mapping["fields"][field.name_prefix_subfield()]["analyzer"].as_str()
+                && prefix.starts_with("name_text_field_analyzer_")
+                && self.component(Component::Analyzer, prefix).is_none()
+            {
+                self.analyzer(prefix, "whitespace", &[], &["lowercase", "trim"]);
+            }
             if self.raw["analyzer"].get(name).is_some() {
                 continue;
             }
@@ -635,11 +669,6 @@ impl Analysis {
                     let min = grams.next().flatten().unwrap_or(4);
                     self.register(Component::TokenFilter,&id,json!({"type":"ngram","min_gram":min,"max_gram":max,"preserve_original":false}));
                     self.analyzer(name, "whitespace", &[], &[&id, "lowercase"]);
-                    if let Some(prefix) =
-                        field.mapping["fields"][format!("{}_text", field.name)]["analyzer"].as_str()
-                    {
-                        self.analyzer(prefix, "whitespace", &[], &["lowercase", "trim"]);
-                    }
                 }
                 _ => (),
             }

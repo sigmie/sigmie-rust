@@ -505,11 +505,96 @@ async fn image_accuracy_one_sends_each_gallery_image_to_the_provider() {
 #[tokio::test]
 #[ignore = "requires SIGMIE_TEST_ELASTICSEARCH"]
 async fn elasticsearch_executes_exact_ranking_image_knn_and_recommendations() {
+    vector_contract(SemanticEngine::Elasticsearch, "SIGMIE_TEST_ELASTICSEARCH").await;
+}
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_OPENSEARCH"]
+async fn opensearch_executes_exact_ranking_image_knn_and_recommendations() {
+    vector_contract(SemanticEngine::OpenSearch, "SIGMIE_TEST_OPENSEARCH").await;
+}
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH and SIGMIE_TEST_OPENSEARCH"]
+async fn vector_pages_batch_facet_counts_and_score_all_fields_before_limiting() {
+    use sigmie::engine::{BulkOperation, Client, Refresh};
+    use sigmie::search::{analysis::Analysis, Field, MultiSearch, Properties, Search};
+    for (engine, variable) in [(SemanticEngine::Elasticsearch, "SIGMIE_TEST_ELASTICSEARCH"),
+                               (SemanticEngine::OpenSearch, "SIGMIE_TEST_OPENSEARCH")] {
+        let client = Client::new(&std::env::var(variable).unwrap(), engine).unwrap();
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let index = format!("sigmie-vector-pages-{nonce}");
+        let props = Properties::new([Field::new("title","text"), Field::new("summary","text"),
+            Field::new("brand","keyword").disjunctive()]);
+        let vector = VectorField::accuracy(1, 2).unwrap();
+        let name = vector.name(&FieldKind::Text);
+        let fields = [SemanticField::new("title", [vector.clone()]), SemanticField::new("summary", [vector])];
+        let mut definition = Analysis::default().index_body(&props, 1, 0);
+        definition["mappings"]["properties"]["_embeddings"] = embedding_mapping(&fields, engine).unwrap();
+        if engine == SemanticEngine::OpenSearch { definition["settings"]["index.knn"] = json!(true); }
+        client.put_index(&index, &definition).await.unwrap();
+        let run = async {
+            let rows = [("title","dell",[1.,0.],[-1.,0.]), ("summary","dell",[-1.,0.],[1.,0.]),
+                        ("both","hp",[0.8,0.6],[0.8,0.6])];
+            let writes = rows.map(|(id,brand,title,summary)| BulkOperation::upsert(id, json!({
+                "title":id,"summary":id,"brand":brand,"_embeddings":{"title":{&name:title},"summary":{&name:summary}}
+            })));
+            let bulk = client.bulk(&index, &writes, Refresh::Immediate, false).await?;
+            if bulk.failures().next().is_some() { return Err(SemanticError::InvalidResponse(format!("{bulk:?}"))); }
+            let semantic = SemanticSearch { engine, ..Default::default() };
+            let inputs = [SemanticQuery::new(SemanticInput::Vector(vec![1.,0.]))];
+            let mut search = Search::new(&props);
+            search.no_keyword_search = true;
+            search.size = 1;
+            let providers = HashMap::new();
+            let mut pools = HashMap::new();
+            let page = semantic.prepare_search(&search, &fields, &inputs, &providers, &mut pools).await?
+                .execute(&client,&index).await?;
+            search.offset(1);
+            let second = semantic.prepare_search(&search, &fields, &inputs, &providers, &mut pools).await?
+                .execute(&client,&index).await?;
+            search.offset(0);
+            search.size = 2;
+            let mut grouped = search.clone();
+            grouped.unique_by("brand", 0);
+            let groups = semantic.prepare_search(&grouped, &fields, &inputs, &providers, &mut pools).await?
+                .execute(&client,&index).await?;
+            search.facets = "brand".into();
+            search.selection = "brand:'dell'".into();
+            let prepared = semantic.prepare_search(&search, &fields, &inputs, &providers, &mut pools).await?;
+            let selected = prepared.execute(&client,&index).await?;
+            let mut batch = MultiSearch::new();
+            let mut hp = Search::new(&props);
+            hp.filters = "brand:'hp'".into();
+            batch.semantic(&index,"selected",prepared).add(&index,"hp",hp);
+            let batched = batch.execute(&client).await?;
+            Ok::<_,SemanticError>((page,second,groups,selected,batched))
+        }.await;
+        client.delete_index(&index).await.unwrap();
+        let (page,second,groups,selected,batched) = run.unwrap();
+        assert_eq!(page["hits"][0]["_id"], "both", "{engine:?}");
+        assert_eq!(page["total"], 3);
+        assert_eq!(second["total"], 3);
+        assert_ne!(second["hits"][0]["_id"], "both");
+        assert_eq!(groups["hits"].as_array().unwrap().len(), 2);
+        assert_ne!(groups["hits"][0]["_source"]["brand"], groups["hits"][1]["_source"]["brand"]);
+        assert_eq!(selected["facets"]["brand"], json!({"dell":2,"hp":1}));
+        assert_eq!(selected["semantic"], true);
+        assert_eq!(selected["hits"].as_array().unwrap().len(), 2);
+        for hit in selected["hits"].as_array().unwrap() { assert_eq!(hit["_source"]["brand"], "dell"); }
+        assert_eq!(batched.results[0].1["facets"], selected["facets"]);
+        assert_eq!(batched.results[0].1["semantic"], true);
+        assert_eq!(batched.results[1].1["semantic"], false);
+        assert_eq!(batched.results[1].1["hits"][0]["_id"], "both");
+    }
+}
+
+async fn vector_contract(engine: SemanticEngine, endpoint_var: &str) {
     use sigmie::engine::{BulkOperation, Client, Refresh};
     use sigmie::search::{Field, Properties, Search};
 
-    let endpoint = std::env::var("SIGMIE_TEST_ELASTICSEARCH").unwrap();
-    let client = Client::new(&endpoint, SemanticEngine::Elasticsearch).unwrap();
+    let endpoint = std::env::var(endpoint_var).unwrap();
+    let client = Client::new(&endpoint, engine).unwrap();
     let index = format!("sigmie-rust-semantic-{}-{}", std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let image = "https://example.com/cover.jpg";
@@ -522,7 +607,8 @@ async fn elasticsearch_executes_exact_ranking_image_knn_and_recommendations() {
     let props = Properties::new([Field::new("title", "text"), Field::new("cover", "keyword"), Field::new("brand", "keyword")]);
 
     let mut definition = sigmie::search::analysis::Analysis::default().index_body(&props, 1, 0);
-    definition["mappings"]["properties"]["_embeddings"] = embedding_mapping(&fields, SemanticEngine::Elasticsearch).unwrap();
+    definition["mappings"]["properties"]["_embeddings"] = embedding_mapping(&fields, engine).unwrap();
+    if engine == SemanticEngine::OpenSearch { definition["settings"]["index.knn"] = json!(true); }
     client.put_index(&index, &definition).await.unwrap();
     let result: sigmie::semantic::Result<(Vec<String>, Vec<String>, Vec<Value>)> = async {
         let adapter = embeddings(10, &[
@@ -542,8 +628,9 @@ async fn elasticsearch_executes_exact_ranking_image_knn_and_recommendations() {
             return Err(SemanticError::InvalidResponse(format!("Failed to index semantic fixtures: {bulk:?}")));
         }
 
-        let search = SemanticSearch::default();
+        let search = SemanticSearch { engine, ..Default::default() };
         let mut keywords = Search::new(&props);
+        keywords.engine = engine;
         keywords.no_keyword_search = true;
         let mut exact_query = SemanticQuery::new(SemanticInput::Vector(vec![1.0, 0.0, 0.0, 0.0]));
         exact_query.fields = Some(vec!["title".into()]);

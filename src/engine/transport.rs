@@ -9,7 +9,7 @@ use reqwest::header::{
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 
-use super::response::{Error, SearchResponse, check_engine_error, engine_error, object};
+use super::response::{Error, RequestDetails, SearchResponse, check_engine_error, engine_error, object};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Engine {
@@ -63,11 +63,26 @@ pub(super) enum Body<'a> {
 pub(super) struct Response {
     pub status: u16,
     pub json: Value,
+    request: reqwest::Request,
+    body: reqwest::Body,
 }
 
 impl Response {
     pub fn check(&self) -> Result<(), Error> {
-        check_engine_error(self.status, &self.json)
+        check_engine_error(self.status, &self.json).map_err(|error| self.diagnostics(error))
+    }
+
+    pub fn diagnostics(&self, error: Error) -> Error {
+        request_diagnostics(error, &self.request, self.body.as_bytes())
+    }
+
+    pub fn into_error(self) -> Error {
+        let Self { status, json, request, body } = self;
+        request_diagnostics(engine_error(status, json), &request, body.as_bytes())
+    }
+
+    pub fn into_search(mut self) -> Result<SearchResponse, Error> {
+        SearchResponse::decode(self.status, self.json.take()).map_err(|error| self.diagnostics(error))
     }
 }
 
@@ -215,7 +230,7 @@ impl Client {
         let response = self
             .send(Method::POST, &path, &[], Body::Json(body))
             .await?;
-        SearchResponse::decode(response.status, response.json)
+        response.into_search()
     }
 
     pub async fn multi_search(
@@ -253,9 +268,9 @@ impl Client {
                     .and_then(|status| u16::try_from(status).ok())
                     .unwrap_or(response.status);
                 if !item["error"].is_null() {
-                    return Err(engine_error(status, item));
+                    return Err(response.diagnostics(engine_error(status, item)));
                 }
-                SearchResponse::decode(status, item)
+                SearchResponse::decode(status, item).map_err(|error| response.diagnostics(error))
             })
             .collect()
     }
@@ -307,8 +322,10 @@ impl Client {
             }
             None => request,
         };
-        let response = request
-            .send()
+        let request = request.build().map_err(|error| Error::Transport(error.without_url()))?;
+        let dispatched = request.try_clone().expect("JSON and NDJSON engine request bodies can be cloned");
+        let response = self.http
+            .execute(request)
             .await
             .map_err(|error| {
                 if error.is_connect() {
@@ -325,18 +342,24 @@ impl Client {
             .bytes()
             .await
             .map_err(|error| Error::Transport(error.without_url()))?;
-        let json = if head || bytes.is_empty() {
-            Value::Null
-        } else if gzip {
+        let body = if gzip && !bytes.is_empty() && !head {
             let mut decoded = Vec::new();
             MultiGzDecoder::new(bytes.as_ref())
                 .read_to_end(&mut decoded)
-                .map_err(|_| engine_error(status, json!({ "type": "invalid_gzip_response" })))?;
-            decode_json(status, &decoded)?
+                .map_err(|_| request_diagnostics(
+                    engine_error(status, json!({ "type": "invalid_gzip_response" })), &dispatched, None,
+                ))?;
+            reqwest::Body::from(decoded)
         } else {
-            decode_json(status, &bytes)?
+            reqwest::Body::from(bytes)
         };
-        Ok(Response { status, json })
+        let bytes = body.as_bytes().expect("buffered engine response");
+        let json = if head || bytes.is_empty() {
+            Value::Null
+        } else {
+            decode_json(status, bytes).map_err(|error| request_diagnostics(error, &dispatched, Some(bytes)))?
+        };
+        Ok(Response { status, json, request: dispatched, body })
     }
 
     pub(super) async fn exists(&self, path: &str) -> Result<bool, Error> {
@@ -347,6 +370,27 @@ impl Client {
         response.check()?;
         Ok(true)
     }
+}
+
+fn request_diagnostics(mut error: Error, request: &reqwest::Request, response: Option<&[u8]>) -> Error {
+    let Error::Engine(engine) = &mut error else { return error };
+    let body = request.body().and_then(reqwest::Body::as_bytes).and_then(|bytes| {
+        let content_type = request.headers().get(CONTENT_TYPE).and_then(|value| value.to_str().ok());
+        if content_type.is_some_and(|value| value.eq_ignore_ascii_case("application/x-ndjson")) {
+            Some(Value::Array(bytes.split(|&byte| byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(serde_json::from_slice).collect::<Result<_, _>>().ok()?))
+        } else {
+            serde_json::from_slice(bytes).ok()
+        }
+    });
+    engine.request = Some(RequestDetails {
+        method: request.method().to_string(),
+        uri: request.url().to_string(),
+        body,
+    });
+    engine.response_body = response.map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+    error
 }
 
 fn parse_endpoint(host: &str) -> Result<Url, Error> {

@@ -1,0 +1,477 @@
+use std::{
+    collections::HashMap,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde_json::{Value, json};
+use sigmie::{
+    engine::{BulkOperation, Client, Engine, Error, Refresh},
+    search::{
+        Parsed, Properties, Search, parse_facets, parse_filter, parse_filter_for_facet, parse_sort,
+    },
+};
+
+fn capture() -> Value {
+    serde_json::from_str(include_str!("../../parity/search/parser-capture.json")).unwrap()
+}
+
+fn fixture_search<'a>(row: &Value, properties: &'a Properties) -> Search<'a> {
+    let input = &row["input"];
+    let mut search = Search::new(properties);
+    for query in input["query"].as_array().into_iter().flatten() {
+        search.scoped_query(
+            query["text"].as_str().unwrap(),
+            query["weight"].as_f64().unwrap(),
+            source_fields(&query["fields"]),
+        );
+    }
+    search.fields = source_fields(&input["fields"]);
+    let filters = input["filters"].as_str().unwrap();
+    if let Some(facet) = input["facet_filter"].as_str() {
+        search.filter_clauses.push(
+            parse_filter_for_facet(properties, filters, facet)
+                .unwrap()
+                .strict()
+                .unwrap(),
+        );
+    } else {
+        search.filters = filters.into();
+    }
+    search.facets = input["facets"].as_str().unwrap().into();
+    search.selection = input["selection"].as_str().unwrap().into();
+    search.sort = input["sort"].as_str().unwrap().into();
+    search.size = input["size"].as_u64().unwrap() as usize;
+    search.offset(input["from"].as_u64().unwrap() as usize);
+    search
+}
+
+fn source_fields(value: &Value) -> Option<Vec<String>> {
+    value.as_array().map(|list| {
+        list.iter()
+            .map(|name| name.as_str().unwrap().into())
+            .collect()
+    })
+}
+
+fn properties(row: &Value) -> Properties {
+    fn mark(fields: &mut Properties, prefix: &str, paths: &[Value]) {
+        for field in &mut fields.0 {
+            let path = format!("{prefix}{}", field.name);
+            field.disjunctive = paths.iter().any(|nested| nested == &path);
+            mark(&mut field.children, &format!("{path}."), paths);
+        }
+    }
+
+    let mut properties = Properties::from_raw(&row["blueprint"]);
+    mark(&mut properties, "", row["disjunctive"].as_array().unwrap());
+    properties
+}
+
+fn values_match(expected: &Value, actual: &Value) -> bool {
+    match (expected, actual) {
+        (Value::Number(expected), Value::Number(actual)) => {
+            expected == actual || expected.as_f64() == actual.as_f64()
+        }
+        (Value::Object(expected), Value::Object(actual)) => {
+            expected.len() == actual.len()
+                && expected
+                    .iter()
+                    .all(|(key, value)| actual.get(key).is_some_and(|got| values_match(value, got)))
+        }
+        (Value::Array(expected), Value::Array(actual)) => {
+            expected.len() == actual.len()
+                && expected.iter().zip(actual).all(|(a, b)| values_match(a, b))
+        }
+        (Value::Array(expected), Value::Object(actual)) => {
+            expected.len() == actual.len()
+                && expected.iter().enumerate().all(|(index, value)| {
+                    actual
+                        .get(&index.to_string())
+                        .is_some_and(|got| values_match(value, got))
+                })
+        }
+        _ => expected == actual,
+    }
+}
+
+fn remove_redundant_required_matches(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            if let Some(required) = object
+                .get_mut("bool")
+                .and_then(|query| query.get_mut("must"))
+                .and_then(Value::as_array_mut)
+                && required
+                    .iter()
+                    .any(|clause| clause.get("match_all").is_none())
+            {
+                required.retain(|clause| clause.get("match_all").is_none());
+            }
+            for value in object.values_mut() {
+                remove_redundant_required_matches(value);
+            }
+        }
+        Value::Array(values) => values
+            .iter_mut()
+            .for_each(remove_redundant_required_matches),
+        _ => {}
+    }
+}
+
+async fn insert(client: &Client, name: &str, row: &Value, schema: &Value) -> Result<(), Error> {
+    let mut settings = row["index"]["settings"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    settings.insert("number_of_replicas".into(), json!(0));
+    let mapping = if row["index"]["mappings"].is_object() {
+        row["index"]["mappings"].clone()
+    } else {
+        json!({"properties":schema["blueprint"]})
+    };
+    client
+        .create_index(name, &Value::Object(settings), &mapping)
+        .await?;
+    let documents: Vec<_> = row["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| BulkOperation::Index {
+            id: Some(pair[0].as_str().unwrap().into()),
+            source: pair[1].clone(),
+        })
+        .collect();
+    client
+        .bulk(name, &documents, Refresh::Immediate, false)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH"]
+async fn php_parser_searches_replay_the_same_hits_and_facets() {
+    let endpoint = std::env::var("SIGMIE_TEST_ELASTICSEARCH").unwrap();
+    let client = Client::new(&endpoint, Engine::Elasticsearch).unwrap();
+    let run = format!(
+        "sigmie-parser-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let mut fixtures = HashMap::new();
+    let mut errors = vec![];
+    let capture = capture();
+    for row in capture["rows"].as_array().unwrap() {
+        let fingerprint = row["dataset"].as_str().unwrap();
+        let schema = &capture["schemas"][row["schema"].as_str().unwrap()];
+        let index = if let Some(name) = fixtures.get(&fingerprint) {
+            name
+        } else {
+            let name = format!("{run}-{}", fixtures.len());
+            let name = fixtures.entry(fingerprint).or_insert(name);
+            if let Err(error) =
+                insert(&client, name, &capture["datasets"][fingerprint], schema).await
+            {
+                errors.push(format!(
+                    "{} fixture: {error}: {:?}",
+                    row["case"],
+                    error.reason()
+                ));
+                continue;
+            }
+            name
+        };
+        let properties = properties(schema);
+        let search = fixture_search(row, &properties);
+        let mut actual = match search.execute(&client, index).await {
+            Ok(actual) => actual,
+            Err(error) => {
+                errors.push(format!(
+                    "{} execute {}: {error}: {:?}",
+                    row["case"],
+                    row["input"],
+                    error.reason()
+                ));
+                continue;
+            }
+        };
+        let mut got: Vec<_> = actual["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["_id"].clone())
+            .collect();
+        let mut expected = row["hits"].as_array().unwrap().clone();
+        if matches!(search.sort.as_str(), "" | "_score" | "_score:desc" | "_doc") {
+            got.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            expected.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        }
+        if got != expected {
+            errors.push(format!(
+                "{} hits {}: expected {expected:?}, got {got:?}",
+                row["case"], row["input"]
+            ));
+        }
+        if !values_match(&row["total"], &actual["total"]) {
+            errors.push(format!(
+                "{} total {}: expected {}, got {}",
+                row["case"], row["input"], row["total"], actual["total"]
+            ));
+        }
+        for (field, expected) in row["histogram_digest"].as_object().into_iter().flatten() {
+            let histogram = actual["facets"][field]
+                .as_object_mut()
+                .and_then(|facet| facet.remove("histogram"))
+                .unwrap_or(Value::Null);
+            let hash =
+                ring::digest::digest(&ring::digest::SHA256, histogram.to_string().as_bytes());
+            let hash = hash
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            if expected != &hash {
+                errors.push(format!(
+                    "{} histogram {field}: expected digest {expected}, got {hash}",
+                    row["case"]
+                ));
+            }
+        }
+        for key in ["facets", "errors"] {
+            if !values_match(&row[key], &actual[key]) {
+                errors.push(format!(
+                    "{} {key} {}: expected {}, got {}",
+                    row["case"], row["input"], row[key], actual[key]
+                ));
+            }
+        }
+    }
+    assert!(
+        !fixtures.is_empty(),
+        "the capture fixture must contribute documents"
+    );
+    for name in fixtures.values() {
+        if let Err(error) = client.delete_index(name).await {
+            errors.push(format!("delete {name}: {error}"));
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[test]
+fn php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax() {
+    let capture = capture();
+    let mut failures = Vec::new();
+    for row in capture["calls"].as_array().unwrap() {
+        let properties = properties(&capture["schemas"][row["schema"].as_str().unwrap()]);
+        let input = row["input"].as_str().unwrap();
+        let action = row["action"].as_str().unwrap();
+        let parsed = match action {
+            "filter" => parse_filter(&properties, input),
+            "facet_filter" => {
+                parse_filter_for_facet(&properties, input, row["selection"].as_str().unwrap())
+            }
+            "sort" => Ok(parse_sort(&properties, input)),
+            "selection" => parse_facets(&properties, "", input).map(|p| Parsed {
+                value: json!(p.selection),
+                errors: p.selection_errors,
+            }),
+            "facet" => {
+                let selection = row["selection_input"]
+                    .as_str()
+                    .expect("capture the original facet selection");
+                parse_facets(&properties, input, selection).map(|p| Parsed {
+                    value: p.aggregations,
+                    errors: p.errors,
+                })
+            }
+            _ => unreachable!(),
+        };
+        let strict = row["strict"] == true;
+        let got = parsed.and_then(|parsed| {
+            if strict {
+                parsed
+                    .strict()
+                    .map(|value| json!({"value":value,"errors":[]}))
+            } else {
+                Ok(json!({"value":parsed.value,"errors":parsed.errors}))
+            }
+        });
+        let good = if row.get("rejected").is_some() {
+            got.is_err()
+        } else {
+            got.as_ref().is_ok_and(|got| {
+                let mut expected = row["value"].clone();
+                let mut actual = got["value"].clone();
+                if action == "facet" {
+                    // A facet's own selection is ignored. PHP and Rust can put
+                    // its neutral match-all clause in different enclosing bools.
+                    remove_redundant_required_matches(&mut expected);
+                    remove_redundant_required_matches(&mut actual);
+                }
+                values_match(&expected, &actual) && values_match(&row["errors"], &got["errors"])
+            })
+        };
+        if !good {
+            failures.push(format!(
+                "{} {action} {input:?}: expected {}, got {got:?}",
+                row["case"],
+                json!({"value":row["value"], "errors":row["errors"], "rejected":row["rejected"]})
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn completion_fields_reject_keyword_projections() {
+    let field = sigmie::search::Field::new("suggest", "text").with_completion();
+    assert_eq!(
+        field.try_keyword().unwrap_err(),
+        "Only unstructured text can be used as keyword"
+    );
+}
+
+#[test]
+fn invalid_ranges_are_reported_and_dense_histograms_reject_a_wider_interval() {
+    let properties =
+        Properties::from_raw(&json!({"price":{"type":"scaled_float","meta":{"type":"price"}}}));
+    for (input, symbol) in [
+        ("price>10", "gt"),
+        ("price>=10", "gte"),
+        ("price<10", "lt"),
+        ("price<=10", "lte"),
+    ] {
+        let clause = parse_filter(&properties, input).unwrap().strict().unwrap();
+        assert_eq!(clause["bool"]["must"][0]["range"]["price"][symbol], "10");
+    }
+    for input in ["price:..100", "price!=100"] {
+        assert!(
+            parse_filter(&properties, input)
+                .and_then(Parsed::strict)
+                .is_err()
+        );
+    }
+    let mut search = Search::new(&properties);
+    search.facets = "price:10".into();
+    let raw = json!({
+        "hits":{"hits":[],"total":{"value":2}},
+        "aggregations":{"price":{"price_histogram":{
+            "buckets":[{"key":10,"doc_count":1},{"key":1e10,"doc_count":1}],
+            "meta":{"interval":10}
+        }}}
+    });
+    let error = search.format_response(&raw, None, 200).unwrap_err();
+    assert!(
+        error.contains("100,000") && error.contains("Use a larger interval"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH"]
+async fn elasticsearch_geo_order_and_large_filter_lists_match_php() {
+    geo_and_large_lists("SIGMIE_TEST_ELASTICSEARCH", Engine::Elasticsearch).await;
+}
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_OPENSEARCH"]
+async fn opensearch_geo_order_and_large_filter_lists_match_php() {
+    geo_and_large_lists("SIGMIE_TEST_OPENSEARCH", Engine::OpenSearch).await;
+}
+
+async fn geo_and_large_lists(endpoint: &str, engine: Engine) {
+    let client = Client::new(&std::env::var(endpoint).unwrap(), engine).unwrap();
+    let root = format!(
+        "sigmie-parser-geo-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let stores = format!("{root}-stores");
+    let online = format!("{root}-webshops");
+    let terms = format!("{root}-terms");
+    let result = geo_and_terms_requests(&client, &stores, &online, &terms).await;
+    for name in [&stores, &online, &terms] {
+        if let Err(error) = client.delete_index(name).await {
+            if error.status() != Some(404) {
+                panic!("could not delete test index {name}: {error}");
+            }
+        }
+    }
+    let [geo_hits, term_hits] = result.unwrap();
+    let ids = |response: Value| {
+        response["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["_id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(geo_hits), ["berlin", "new-york", "online"]);
+    assert_eq!(ids(term_hits), ["last"]);
+}
+
+async fn geo_and_terms_requests(
+    client: &Client,
+    stores: &str,
+    online: &str,
+    terms: &str,
+) -> Result<[Value; 2], Error> {
+    let stores_mapping = json!({"name":{"type":"text"}, "location":{"type":"geo_point"}});
+    let online_mapping = json!({"name":{"type":"text"}});
+    let terms_mapping = json!({"sku":{"type":"keyword"}});
+    for (index, properties, documents) in [
+        (
+            stores,
+            &stores_mapping,
+            json!([
+                ["new-york", {"name":"New York","location":{"lat":40.71,"lon":-74.0}}],
+                ["berlin", {"name":"Berlin","location":{"lat":52.52,"lon":13.40}}]
+            ]),
+        ),
+        (
+            online,
+            &online_mapping,
+            json!([["online", {"name":"Online"}]]),
+        ),
+        (
+            terms,
+            &terms_mapping,
+            json!([
+                ["last", {"sku":"id-65537"}], ["other", {"sku":"other"}]
+            ]),
+        ),
+    ] {
+        insert(
+            client,
+            index,
+            &json!({"index":{"mappings":{"properties":properties}},"documents":documents}),
+            &Value::Null,
+        )
+        .await?;
+    }
+    let properties = Properties::from_raw(&stores_mapping);
+    let mut geo = Search::new(&properties);
+    geo.query("");
+    geo.sort = "location[52.52,13.40]:km:asc".into();
+    let geo = geo.execute(client, &format!("{stores},{online}")).await?;
+
+    let properties = Properties::from_raw(&terms_mapping);
+    let mut filter = Search::new(&properties);
+    let list = (1..=65537)
+        .map(|id| format!("'id-{id}'"))
+        .collect::<Vec<_>>();
+    filter.filters = format!("sku:[{}]", list.join(","));
+    let terms = filter.execute(client, terms).await?;
+    Ok([geo, terms])
+}

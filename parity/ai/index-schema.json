@@ -1,0 +1,88 @@
+{
+    "index": "products",
+    "fields": [
+        {
+            "name": "title",
+            "type": "text",
+            "filterable": false,
+            "sortable": false,
+            "facetable": false,
+            "filter": "query only",
+            "description": "Public product title"
+        },
+        {
+            "name": "brand",
+            "type": "keyword",
+            "filterable": true,
+            "sortable": true,
+            "facetable": true,
+            "filter": "brand:'value' brand:['a','b'] brand:val*"
+        },
+        {
+            "name": "price",
+            "type": "number",
+            "filterable": true,
+            "sortable": true,
+            "facetable": true,
+            "filter": "price>n price<=n price:min..max"
+        },
+        {
+            "name": "secret",
+            "type": "keyword",
+            "filterable": true,
+            "sortable": false,
+            "facetable": false,
+            "filter": "secret:'value' secret:['a','b'] secret:val*",
+            "filter_only": true
+        },
+        {
+            "name": "sections",
+            "type": "nested",
+            "filterable": true,
+            "sortable": false,
+            "facetable": false,
+            "filter": "sections:{kind:'value' AND note:'value'}",
+            "subfields": [
+                {
+                    "name": "kind",
+                    "type": "keyword",
+                    "filterable": true,
+                    "sortable": true,
+                    "facetable": true,
+                    "filter": "kind:'value' kind:['a','b'] kind:val*"
+                },
+                {
+                    "name": "body",
+                    "type": "text",
+                    "filterable": false,
+                    "sortable": false,
+                    "facetable": false,
+                    "filter": "query only"
+                },
+                {
+                    "name": "note",
+                    "type": "keyword",
+                    "filterable": true,
+                    "sortable": false,
+                    "facetable": false,
+                    "filter": "note:'value' note:['a','b'] note:val*",
+                    "filter_only": true,
+                    "description": "Internal annotation"
+                }
+            ]
+        }
+    ],
+    "filter_syntax": {
+        "operators": "AND, OR, AND NOT",
+        "negation": "NOT field:'value'",
+        "grouping": "(field:'a' OR field:'b') AND other>10",
+        "exists": "field:*",
+        "sort": "space-separated 'field:asc' or 'field:desc' — direction after a COLON (e.g. 'price:asc name:desc'), plus '_score'. 'price asc' (a space) is INVALID.",
+        "geo_sort": "field[lat,lon]:km:asc",
+        "facets": "field1 field2:20 (space-separated; :size for term fields, :interval for price; number, date, and datetime take no parameter)"
+    },
+    "notes": [
+        "Equality on keyword() is case-insensitive because its normalizer lowercases. Equality on a text field's keyword subfield and on caseSensitiveKeyword() is case-sensitive. If a filter returns 0 unexpectedly, call discover_filter_values_products on that field to confirm the exact stored values (including casing).",
+        "Use discover_filter_values_products to list a field's valid values; use sample_documents_products to see example records."
+    ]
+}

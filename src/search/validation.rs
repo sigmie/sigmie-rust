@@ -181,6 +181,9 @@ impl Field {
     }
 }
 fn numeric(f: &Field, v: &Value) -> bool {
+    if f.ty() == "long" && v.as_str().is_some_and(|text| text.trim() != text) {
+        return false;
+    }
     if f.mapping["coerce"] == false
         && (!v.is_number()
             || matches!(f.ty(), "integer" | "long") && v.as_f64().is_some_and(|x| x.fract() != 0.))

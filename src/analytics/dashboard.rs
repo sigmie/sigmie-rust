@@ -1,14 +1,15 @@
-use std::collections::BTreeMap;
+use std::{borrow::Cow,collections::BTreeMap};
 
 use serde_json::{Value, json};
 
-use super::{Breakdown, MultiBreakdown, Funnel, Geo, GroupedMetrics, Heatmap, Histogram, Kpi, NumericSummary, Retention, Scopes, Table, Trend};
+use super::{GroupedTrend, Breakdown, MultiBreakdown, Funnel, Geo, GroupedMetrics, Heatmap, Histogram, Kpi, NumericSummary, Retention, Scopes, Table, Trend};
 use crate::{engine::{Client, Error}, search::Properties};
 
 pub enum Widget<'a> {
     Kpi(Kpi<'a>),
     Delta(Kpi<'a>, &'a str, &'a str),
     Trend(Trend<'a>),
+    GroupedTrend(GroupedTrend<'a>),
     Cumulative(Trend<'a>),
     Summary(NumericSummary<'a>),
     Histogram(Histogram<'a>),
@@ -27,6 +28,7 @@ impl<'a> Widget<'a> {
     fn name(&self) -> &'a str {
         match self {
             Self::Kpi(w) | Self::Delta(w,..) => w.name,
+            Self::GroupedTrend(w) => w.trend.name,
             Self::Trend(w) | Self::Cumulative(w) => w.name,
             Self::Summary(w) => w.name, Self::Histogram(w) => w.name, Self::Funnel(w) => w.name,
             Self::Geo(w) => w.name, Self::Table(w) => w.name, Self::Heatmap(w) => w.name,
@@ -39,6 +41,7 @@ impl<'a> Widget<'a> {
 #[derive(Default)]
 pub struct Dashboard<'a> {
     widgets: BTreeMap<&'a str, (Widget<'a>, Option<Value>)>,
+    widget_item_filters: BTreeMap<&'a str,Value>,
     pub filters: Vec<Value>,
     pub scopes: Scopes,
     pub properties: Properties,
@@ -46,34 +49,62 @@ pub struct Dashboard<'a> {
 
 impl<'a> Dashboard<'a> {
     pub fn add(&mut self, widget: Widget<'a>) -> &mut Self {
+        self.widget_item_filters.remove(widget.name());
         self.widgets.insert(widget.name(), (widget, None));
         self
     }
 
     pub fn add_filtered(&mut self, widget: Widget<'a>, filter: Value) -> &mut Self {
+        self.widget_item_filters.remove(widget.name());
         self.widgets.insert(widget.name(), (widget, Some(filter)));
         self
+    }
+
+    pub fn filter_string(&mut self, input: &str) -> Result<&mut Self, String> {
+        let query = crate::search::parse_filter(&self.properties, input)?.strict()?;
+        self.scopes.apply_item_filters(&query);
+        self.filters.push(query);
+        Ok(self)
+    }
+
+    pub fn add_filtered_string(&mut self, widget: Widget<'a>, input: &str) -> Result<&mut Self, String> {
+        let query = crate::search::parse_filter(&self.properties, input)?.strict()?;
+        let name = widget.name();
+        self.add_filtered(widget, query.clone());
+        self.widget_item_filters.insert(name, query);
+        Ok(self)
+    }
+
+    fn widget_scopes(&self, name: &str) -> Cow<'_, Scopes> {
+        if let Some(filter) = self.widget_item_filters.get(name) {
+            let mut scopes = self.scopes.clone();
+            scopes.apply_item_filters(filter);
+            return Cow::Owned(scopes);
+        }
+        Cow::Borrowed(&self.scopes)
     }
 
     pub fn request(&self) -> Result<Value, String> {
         let mut aggregations = serde_json::Map::new();
         for (widget, filter) in self.widgets.values() {
+            let scopes = self.widget_scopes(widget.name());
             let raw = match widget {
-                Widget::Kpi(w) => w.aggregation(),
-                Widget::Delta(w, from, to) => w.delta_aggregation(from, to),
-                Widget::Trend(w) => w.aggregation(),
-                Widget::Cumulative(w) => w.cumulative_aggregation(),
-                Widget::Summary(w) => w.aggregation(),
-                Widget::Histogram(w) => w.aggregation(),
+                Widget::Kpi(w) => w.aggregation_scoped(&scopes),
+                Widget::Delta(w, from, to) => w.delta_aggregation_scoped(&scopes, from, to),
+                Widget::Trend(w) => w.aggregation_scoped(&scopes),
+                Widget::GroupedTrend(w) => w.aggregation(&scopes)?,
+                Widget::Cumulative(w) => w.cumulative_aggregation_scoped(&scopes),
+                Widget::Summary(w) => w.aggregation_scoped(&scopes),
+                Widget::Histogram(w) => w.aggregation_scoped(&scopes),
                 Widget::Funnel(w) => w.aggregation(),
-                Widget::Geo(w) => w.aggregation()?,
+                Widget::Geo(w) => w.aggregation_scoped(&scopes)?,
                 Widget::Table(w) => w.aggregation(&self.properties)?,
-                Widget::Heatmap(w) => w.aggregation(&self.scopes)?,
-                Widget::Retention(w) => w.aggregation(&self.scopes)?,
-                Widget::Breakdown(w) => w.aggregation(&self.scopes),
-                Widget::UnionBreakdown(w) => w.union_aggregation(&self.scopes,&self.properties)?,
-                Widget::MultiBreakdown(w) => w.aggregation(&self.scopes,&self.properties)?,
-                Widget::GroupedMetrics(w) => w.aggregation(&self.scopes, &self.properties),
+                Widget::Heatmap(w) => w.aggregation(&scopes)?,
+                Widget::Retention(w) => w.aggregation(&scopes)?,
+                Widget::Breakdown(w) => w.aggregation(&scopes),
+                Widget::UnionBreakdown(w) => w.union_aggregation(&scopes,&self.properties)?,
+                Widget::MultiBreakdown(w) => w.aggregation(&scopes,&self.properties)?,
+                Widget::GroupedMetrics(w) => w.aggregation(&scopes, &self.properties),
             };
             if let Value::Object(named) = raw {
                 for (name, mut bucket) in named {
@@ -93,16 +124,18 @@ impl<'a> Dashboard<'a> {
         let aggs = &response["aggregations"];
         let mut result = json!({});
         for (name, (widget, _)) in &self.widgets {
+            let scopes = self.widget_scopes(name);
             result[*name] = match widget {
-                Widget::Kpi(w) => w.extract(aggs), Widget::Delta(w,..) => w.extract_delta(aggs),
-                Widget::Trend(w) => w.extract(aggs), Widget::Cumulative(w) => w.extract_cumulative(aggs),
-                Widget::Summary(w) => w.extract(aggs), Widget::Histogram(w) => w.extract(aggs)?,
-                Widget::Funnel(w) => w.extract(aggs), Widget::Geo(w) => w.extract(aggs),
-                Widget::Table(w) => w.extract(aggs), Widget::Heatmap(w) => w.extract(&self.scopes,aggs),
-                Widget::Retention(w) => w.extract(&self.scopes,aggs), Widget::Breakdown(w) => w.extract(&self.scopes,aggs),
-                Widget::UnionBreakdown(w) => w.extract_union(&self.scopes,&self.properties,aggs)?,
-                Widget::MultiBreakdown(w) => w.extract(&self.scopes,&self.properties,aggs)?,
-                Widget::GroupedMetrics(w) => w.extract(&self.scopes, &self.properties, aggs),
+                Widget::Kpi(w) => w.extract_scoped(&scopes, aggs), Widget::Delta(w,..) => w.extract_delta_scoped(&scopes, aggs),
+                Widget::GroupedTrend(w) => w.extract(&scopes,aggs),
+                Widget::Trend(w) => w.extract_scoped(&scopes, aggs), Widget::Cumulative(w) => w.extract_cumulative_scoped(&scopes, aggs),
+                Widget::Summary(w) => w.extract_scoped(&scopes, aggs), Widget::Histogram(w) => w.extract_scoped(&scopes, aggs)?,
+                Widget::Funnel(w) => w.extract(aggs), Widget::Geo(w) => w.extract_scoped(&scopes, aggs),
+                Widget::Table(w) => w.extract(aggs), Widget::Heatmap(w) => w.extract(&scopes,aggs),
+                Widget::Retention(w) => w.extract(&scopes,aggs), Widget::Breakdown(w) => w.extract(&scopes,aggs),
+                Widget::UnionBreakdown(w) => w.extract_union(&scopes,&self.properties,aggs)?,
+                Widget::MultiBreakdown(w) => w.extract(&scopes,&self.properties,aggs)?,
+                Widget::GroupedMetrics(w) => w.extract(&scopes, &self.properties, aggs),
             };
         }
         Ok(result)

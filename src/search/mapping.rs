@@ -2,6 +2,10 @@ use serde_json::{Value, json};
 
 use super::analysis::Analysis;
 
+mod envelope;
+mod vectors;
+pub use envelope::Mappings;
+
 type QueryFactory = dyn Fn(&Field, &str, &str) -> Vec<Value> + Send + Sync;
 #[derive(Clone)]
 struct CustomQueries(std::sync::Arc<QueryFactory>);
@@ -22,13 +26,51 @@ pub struct Field {
     analyzer: Option<Box<Analysis>>,
     normalizer: Option<Box<Analysis>>,
     subfields: Properties,
+    restored_search_analyzer: Option<String>,
+    combo_sources: Option<Vec<String>>,
+    keyword_requested: bool,
 }
 impl Field {
-    pub fn raw(name: impl Into<String>, mapping: Value) -> Self {
+    pub fn raw(name: impl Into<String>, mut mapping: Value) -> Self {
+        for key in ["fields", "properties", "meta"] {
+            if let Some(entries) = mapping[key].as_array() {
+                mapping[key] = Value::Object(
+                    entries
+                        .iter()
+                        .cloned()
+                        .enumerate()
+                        .map(|(index, value)| (index.to_string(), value))
+                        .collect(),
+                );
+            }
+        }
+        if mapping["method"]["parameters"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+        {
+            mapping["method"]["parameters"] = json!({});
+        }
+        if mapping["type"] == "date" && mapping.get("format").is_none() {
+            mapping["format"] = json!("strict_date_optional_time||epoch_millis");
+        }
+        if let Some(prefixes) = mapping
+            .get_mut("index_prefixes")
+            .and_then(Value::as_object_mut)
+        {
+            prefixes.entry("min_chars").or_insert(json!(2));
+            prefixes.entry("max_chars").or_insert(json!(5));
+        }
         let children = mapping
             .get("properties")
             .map(Properties::from_raw)
             .unwrap_or_default();
+        let subfields = mapping
+            .get("fields")
+            .map(Properties::from_raw)
+            .unwrap_or_default();
+        if mapping.get("fields").is_some() {
+            mapping["fields"] = subfields.to_raw();
+        }
         Self {
             name: name.into(),
             mapping,
@@ -37,7 +79,10 @@ impl Field {
             queries: None,
             analyzer: None,
             normalizer: None,
-            subfields: Properties::default(),
+            subfields,
+            restored_search_analyzer: None,
+            combo_sources: None,
+            keyword_requested: false,
         }
     }
     pub fn new(name: &str, kind: &str) -> Self {
@@ -54,7 +99,8 @@ impl Field {
         };
         let ty = match kind {
             "category" | "title" | "address" | "tags" | "path" | "long_text" | "short_text"
-            | "email" | "searchable_number" | "name" | "h_t_m_l" | "image" => "text",
+            | "email" | "searchable_number" | "name" | "h_t_m_l" | "image" | "combo" => "text",
+            "flat_object" => "flattened",
             "identifier" | "case_sensitive_keyword" => "keyword",
             "date_time" => "date",
             "boost" => "float",
@@ -94,13 +140,121 @@ impl Field {
             f.mapping["index_prefixes"] = json!({"min_chars":1,"max_chars":10});
         }
         if kind == "name" {
-            f.mapping["analyzer"] = json!("name_ngram_field_analyzer_4_5");
-            f.mapping["fields"][format!("{name}_text")] = json!({"type":"text","meta":{"type":"text"},"analyzer":"name_text_field_analyzer_4"});
+            f = f.with_name_grams(4, 5);
         }
         if kind == "price" || kind == "scaled_float" {
             f.mapping["scaling_factor"] = json!(100);
         }
         f
+    }
+
+    pub fn vector(name: &str, dimensions: usize) -> Self {
+        Self::raw(
+            name,
+            json!({"type":"dense_vector","dims":dimensions,"index":true,"similarity":"cosine"}),
+        )
+    }
+
+    pub fn nested_vector(name: &str, dimensions: usize) -> Self {
+        Self::container(
+            name,
+            "nested",
+            Properties::from_raw(&json!({
+                "vector":{"type":"dense_vector","dims":dimensions,"index":false}
+            })),
+        )
+    }
+
+    pub fn vector_similarity(&self) -> Option<crate::semantic::Similarity> {
+        matches!(self.ty(), "dense_vector" | "knn_vector")
+            .then(|| vectors::similarity(&self.mapping))
+    }
+
+    pub fn with_name_grams(mut self, min: u32, max: u32) -> Self {
+        self.mapping["analyzer"] = json!(format!("name_ngram_field_analyzer_{min}_{max}"));
+        let prefix = self.name_prefix_subfield();
+        self.with_subfield(Field::raw(prefix, json!({
+            "type":"text","meta":{"type":"text"},"analyzer":format!("name_text_field_analyzer_{min}")
+        })))
+    }
+
+    pub fn combo(name: &str, sources: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let mut field = Self::raw(name, Value::Null);
+        field.combo_sources = Some(sources.into_iter().map(Into::into).collect());
+        field
+    }
+
+    pub fn combo_sources(&self) -> Option<&[String]> {
+        self.combo_sources.as_deref()
+    }
+
+    pub fn with_scaling_factor(mut self, factor: f64) -> Self {
+        self.mapping["scaling_factor"] = json!(factor);
+        self
+    }
+
+    pub fn with_date_format(mut self, format: &str) -> Self {
+        let current = self.mapping["format"].as_str().unwrap_or_default();
+        self.mapping["format"] = if current.is_empty() {
+            json!(format)
+        } else {
+            json!(format!("{current}||{format}"))
+        };
+        self
+    }
+
+    pub fn indexed_prefix_name(&self, path: &str) -> Option<String> {
+        self.mapping["index_prefixes"]
+            .is_object()
+            .then(|| format!("{path}._index_prefix"))
+    }
+
+    pub fn with_copy_targets(mut self, targets: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        let targets: Vec<_> = targets
+            .into_iter()
+            .map(|name| json!(name.as_ref()))
+            .collect();
+        self.mapping["copy_to"] = json!(targets);
+        self
+    }
+
+    pub fn with_copy_target(mut self, target: &str) -> Self {
+        self.mapping["copy_to"] = json!(target);
+        self
+    }
+
+    pub fn configure_children(
+        &mut self,
+        configure: impl FnOnce(&mut Properties) -> Result<(), String>,
+    ) -> Result<&mut Self, String> {
+        if !matches!(self.ty(), "object" | "nested") {
+            return Err(format!("Field {} is not a container.", self.name));
+        }
+        let mut children = self.children.clone();
+        configure(&mut children)?;
+        self.children = children;
+        Ok(self)
+    }
+
+    pub fn with_metadata(mut self, metadata: serde_json::Map<String, Value>) -> Self {
+        if !self.mapping["meta"].is_object() {
+            self.mapping["meta"] = json!({});
+        }
+        self.mapping["meta"]
+            .as_object_mut()
+            .unwrap()
+            .extend(metadata);
+        self
+    }
+
+    pub fn with_completion(mut self) -> Self {
+        self.mapping = json!({"type":"completion"});
+        self.analyzer = None;
+        self.normalizer = None;
+        self.children = Properties::default();
+        self.subfields = Properties::default();
+        self.keyword_requested = false;
+        self
     }
     pub fn with_queries(
         mut self,
@@ -116,6 +270,33 @@ impl Field {
         self
     }
 
+    pub fn without_analyzer(mut self) -> Self {
+        if let Some(mapping) = self.mapping.as_object_mut() {
+            mapping.remove("analyzer");
+        }
+        self.analyzer = None;
+        self
+    }
+
+    pub fn search_synonyms(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.mapping["search_analyzer"] = json!("default_with_synonyms");
+        } else if self.mapping["search_analyzer"] == "default_with_synonyms" {
+            self.mapping
+                .as_object_mut()
+                .unwrap()
+                .remove("search_analyzer");
+        }
+        self
+    }
+
+    pub(super) fn name_prefix_subfield(&self) -> String {
+        format!(
+            "{}_text",
+            self.name.rsplit('.').next().unwrap_or(&self.name)
+        )
+    }
+
     pub fn with_normalizer(mut self, name: &str, definitions: Analysis) -> Self {
         self.mapping["normalizer"] = json!(name);
         self.normalizer = Some(Box::new(definitions));
@@ -129,6 +310,9 @@ impl Field {
     }
 
     pub(super) fn register_analysis(&self, analysis: &mut Analysis) -> Result<(), String> {
+        if self.keyword_requested {
+            self.check_keyword_mode()?;
+        }
         for definitions in self.analyzer.iter().chain(&self.normalizer) {
             analysis.register_field_components(definitions)?;
         }
@@ -144,12 +328,30 @@ impl Field {
         self.queries.is_some()
     }
     pub fn keyword(mut self) -> Self {
-        self.mapping["fields"]["keyword"] = json!({"type":"keyword"});
+        self.keyword_requested = true;
+        if self.check_keyword_mode().is_err() {
+            return self;
+        }
+        if self.keyword_subfield().is_none() {
+            self = self.with_subfield(Field::raw("keyword", json!({"type":"keyword"})));
+        }
         self
     }
-    pub fn sortable(mut self) -> Self {
-        self.mapping["fields"]["sortable"] = json!({"type":"keyword","meta":{"type":"keyword"},"normalizer":"sortable_field_normalizer"});
-        self
+
+    pub fn try_keyword(self) -> Result<Self, String> {
+        self.check_keyword_mode()?;
+        Ok(self.keyword())
+    }
+
+    fn check_keyword_mode(&self) -> Result<(), String> {
+        if self.ty() == "text" {
+            Ok(())
+        } else {
+            Err("Only unstructured text can be used as keyword".into())
+        }
+    }
+    pub fn sortable(self) -> Self {
+        self.with_subfield(Field::raw("sortable", json!({"type":"keyword","meta":{"type":"keyword"},"normalizer":"sortable_field_normalizer"})))
     }
     pub fn disjunctive(mut self) -> Self {
         self.disjunctive = true;
@@ -168,10 +370,47 @@ impl Field {
         m
     }
     pub fn ty(&self) -> &str {
-        self.mapping["type"].as_str().unwrap_or("object")
+        self.mapping["type"]
+            .as_str()
+            .unwrap_or(if self.combo_sources.is_some() {
+                "combo"
+            } else {
+                "object"
+            })
     }
     pub fn kind(&self) -> &str {
-        self.mapping["meta"]["type"].as_str().unwrap_or(self.ty())
+        if self.combo_sources.is_some() {
+            return "combo";
+        }
+        let ty = self.ty();
+        self.mapping["meta"]["type"]
+            .as_str()
+            .filter(|kind| match ty {
+                "text" => matches!(
+                    *kind,
+                    "address"
+                        | "category"
+                        | "combo"
+                        | "email"
+                        | "h_t_m_l"
+                        | "image"
+                        | "name"
+                        | "long_text"
+                        | "path"
+                        | "searchable_number"
+                        | "short_text"
+                        | "tags"
+                        | "text"
+                        | "title"
+                ),
+                "keyword" => matches!(*kind, "identifier" | "case_sensitive_keyword" | "keyword"),
+                "date" => matches!(*kind, "date" | "date_time"),
+                "float" => *kind == "boost",
+                "scaled_float" => *kind == "price",
+                "flattened" | "flat_object" => *kind == "flat_object",
+                _ => *kind == ty,
+            })
+            .unwrap_or(ty)
     }
     pub(crate) fn keyword_subfield(&self) -> Option<&str> {
         let fields = self.mapping["fields"].as_object()?;
@@ -183,16 +422,16 @@ impl Field {
         }
         fields
             .iter()
-            .find(|(k, f)| {
-                k.as_str() != "sortable"
-                    && f["type"] == "keyword"
-                    && (self.mapping["meta"]["type"].is_null()
-                        || f.as_object().is_some_and(|o| o.len() == 1))
-            })
+            .find(|(k, f)| k.as_str() != "sortable" && f["type"] == "keyword")
             .map(|(k, _)| k.as_str())
     }
-    pub(crate) fn exact_name(&self, path: &str) -> Option<String> {
-        if let Some(name) = self.keyword_subfield() {
+    pub fn exact_name(&self, path: &str) -> Option<String> {
+        if self.combo_sources.is_some() {
+            return None;
+        }
+        if matches!(self.ty(), "text" | "match_only_text" | "search_as_you_type")
+            && let Some(name) = self.keyword_subfield()
+        {
             let raw = &self.mapping["fields"][name];
             if raw["index"] == false && raw["doc_values"] == false {
                 return None;
@@ -208,7 +447,10 @@ impl Field {
         }
         Some(path.into())
     }
-    pub(crate) fn sort_name(&self, path: &str) -> Option<String> {
+    pub fn sort_name(&self, path: &str) -> Option<String> {
+        if self.combo_sources.is_some() {
+            return None;
+        }
         if self.mapping["fields"]["sortable"].is_object()
             && self.mapping["fields"]["sortable"]["doc_values"] != false
         {
@@ -235,10 +477,62 @@ impl Field {
         }
         Some(path.into())
     }
+
+    pub fn has_fields(&self) -> bool {
+        self.mapping["fields"]
+            .as_object()
+            .is_some_and(|fields| !fields.is_empty())
+            || !self.children.0.is_empty()
+    }
+
+    pub fn names(&self, path: &str) -> Vec<String> {
+        std::iter::once(path.to_owned())
+            .chain(
+                self.mapping["fields"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, _)| format!("{path}.{name}")),
+            )
+            .collect()
+    }
+
+    pub fn search_analyzer<'a>(&'a self, analysis: &'a Analysis) -> &'a str {
+        self.configured_search_analyzer().unwrap_or_else(|| {
+            if analysis
+                .component(super::analysis::Component::Analyzer, "default_search")
+                .is_some()
+            {
+                "default_search"
+            } else {
+                "default"
+            }
+        })
+    }
+
+    pub(super) fn configured_search_analyzer(&self) -> Option<&str> {
+        self.mapping["search_analyzer"]
+            .as_str()
+            .or(self.mapping["analyzer"].as_str())
+            .or(self.restored_search_analyzer.as_deref())
+    }
 }
 #[derive(Clone, Default, Debug)]
-pub struct Properties(pub Vec<Field>);
+pub struct Properties(pub Vec<Field>, Option<String>);
 impl Properties {
+    /// Resolve local field names against an object in the index mapping.
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.1 = Some(name.into()).filter(|name| !name.is_empty());
+        self
+    }
+
+    pub(crate) fn qualified<'a>(&self, path: &'a str) -> std::borrow::Cow<'a, str> {
+        if let Some(prefix) = &self.1 && !path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('.')) {
+            return format!("{prefix}.{path}").into();
+        }
+        path.into()
+    }
+
     pub fn new(fields: impl IntoIterator<Item = Field>) -> Self {
         let mut props = Self::default();
         for f in fields {
@@ -253,6 +547,49 @@ impl Properties {
             self.0.push(field);
         }
     }
+
+    pub fn remove(&mut self, name: &str) -> Option<Field> {
+        let index = self.0.iter().position(|field| field.name == name)?;
+        Some(self.0.remove(index))
+    }
+
+    pub fn boost_field(&self) -> Option<(String, &Field)> {
+        self.fields()
+            .into_iter()
+            .find(|(_, field)| field.kind() == "boost")
+    }
+
+    pub fn field_names(&self, include_containers: bool) -> Vec<String> {
+        fn walk(
+            props: &Properties,
+            prefix: &str,
+            include_containers: bool,
+            names: &mut Vec<String>,
+        ) {
+            for field in &props.0 {
+                if prefix.is_empty() && field.name == "_embeddings" {
+                    continue;
+                }
+                let path = format!("{prefix}{}", field.name);
+                let is_container = !field.children.0.is_empty();
+                if include_containers || !is_container {
+                    names.push(path.clone());
+                }
+                if is_container {
+                    walk(
+                        &field.children,
+                        &format!("{path}."),
+                        include_containers,
+                        names,
+                    );
+                }
+            }
+        }
+        let mut names = vec![];
+        walk(self, "", include_containers, &mut names);
+        if self.1.is_some() { names = names.iter().map(|name|self.qualified(name).into_owned()).collect(); }
+        names
+    }
     pub fn from_raw(raw: &Value) -> Self {
         Self::new(
             raw.as_object()
@@ -265,41 +602,144 @@ impl Properties {
         Value::Object(
             self.0
                 .iter()
+                .filter(|field| !field.mapping.is_null())
                 .map(|f| (f.name.clone(), f.to_raw()))
                 .collect(),
         )
     }
     pub fn resolve<'a>(&self, path: &'a str) -> Option<(&Field, Option<&'a str>)> {
-        let mut props = self;
-        let mut pos = 0;
-        let mut nested = None;
-        for name in path.split('.') {
-            let f = props.0.iter().find(|f| f.name == name)?;
-            pos += name.len();
-            if pos == path.len() {
-                return Some((f, nested.map(|p| &path[..p])));
+        fn walk<'props, 'path>(
+            props: &'props Properties,
+            path: &'path str,
+            offset: usize,
+            nested: Option<&'path str>,
+        ) -> Option<(&'props Field, Option<&'path str>)> {
+            let rest = &path[offset..];
+            if let Some(field) = props.0.iter().find(|field| field.name == rest) {
+                return Some((field, nested));
             }
-            if f.ty() == "nested" {
-                nested = Some(pos);
+            for (end, _) in rest.rmatch_indices('.') {
+                let Some(field) = props.0.iter().find(|field| field.name == rest[..end]) else {
+                    continue;
+                };
+                let boundary = offset + end;
+                let nested = if field.ty() == "nested" {
+                    Some(&path[..boundary])
+                } else {
+                    nested
+                };
+                if let Some(found) = walk(&field.children, path, boundary + 1, nested)
+                    .or_else(|| walk(&field.subfields, path, boundary + 1, nested))
+                {
+                    return Some(found);
+                }
             }
-            props = &f.children;
-            pos += 1;
+            None
         }
-        None
+        let offset = self.1.as_ref().and_then(|prefix|path.strip_prefix(prefix)
+            .filter(|rest|rest.starts_with('.')).map(|_|prefix.len()+1)).unwrap_or(0);
+        walk(self, path, offset, None)
     }
     pub fn fields(&self) -> Vec<(String, &Field)> {
         fn walk<'a>(props: &'a Properties, prefix: &str, out: &mut Vec<(String, &'a Field)>) {
             for f in &props.0 {
                 let path = format!("{prefix}{}", f.name);
-                if f.children.0.is_empty() {
-                    out.push((path, f));
-                } else {
+                if matches!(f.ty(), "object" | "nested") || !f.children.0.is_empty() {
                     walk(&f.children, &format!("{path}."), out);
+                } else {
+                    out.push((path, f));
                 }
             }
         }
         let mut out = vec![];
         walk(self, "", &mut out);
+        if self.1.is_some() {
+            for (name, _) in &mut out { *name = self.qualified(name).into_owned(); }
+        }
         out
+    }
+
+    pub fn fields_of_type(&self, kind: &str) -> Vec<(String, &Field)> {
+        self.fields()
+            .into_iter()
+            .filter(|(_, field)| field.kind() == kind)
+            .collect()
+    }
+
+    pub fn to_raw_for(&self, engine: crate::engine::Engine) -> Value {
+        fn convert(field: &Field, engine: crate::engine::Engine) -> Value {
+            let mut raw = field.to_raw();
+            if field.kind() == "flat_object" {
+                raw["type"] = json!(match engine {
+                    crate::engine::Engine::Elasticsearch => "flattened",
+                    crate::engine::Engine::OpenSearch => "flat_object",
+                });
+            }
+            if !field.children.0.is_empty() {
+                raw["properties"] = field.children.to_raw_for(engine);
+            }
+            vectors::convert(raw, engine)
+        }
+        Value::Object(
+            self.0
+                .iter()
+                .filter(|field| !field.mapping.is_null())
+                .map(|field| (field.name.clone(), convert(field, engine)))
+                .collect(),
+        )
+    }
+}
+
+impl Properties {
+    pub(crate) fn field_parent<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
+        let (field, _) = self.resolve(path)?;
+        let leaf = path.strip_suffix(&field.name)?;
+        let parent = if leaf.is_empty() {
+            ""
+        } else {
+            leaf.strip_suffix('.')?
+        };
+        Some((parent, &path[leaf.len()..]))
+    }
+
+    pub(super) fn container_mut(&mut self, path: &str) -> Option<&mut Self> {
+        if path.is_empty() {
+            return Some(self);
+        }
+        let (end, index) = std::iter::once(path.len())
+            .chain(path.rmatch_indices('.').map(|(index, _)| index))
+            .find_map(|end| {
+                self.0
+                    .iter()
+                    .position(|field| {
+                        field.name == path[..end] && matches!(field.ty(), "object" | "nested")
+                    })
+                    .map(|i| (end, i))
+            })?;
+        self.0[index]
+            .children
+            .container_mut(path.get(end + 1..).unwrap_or_default())
+    }
+
+    pub fn populate_combos(&self, source: &mut Value) {
+        for (path, field) in self.fields() {
+            if let Some(sources) = field.combo_sources() {
+                crate::semantic::populate_combo(source, &path, sources, false, Some(self));
+            }
+        }
+    }
+
+    pub(super) fn combo_metadata(&self) -> Option<Value> {
+        let fields: Vec<_> = self
+            .fields()
+            .into_iter()
+            .filter_map(|(path, field)| {
+                let sources = field.combo_sources()?;
+                Some(
+                    json!({"path":path,"vectors":[],"combo":{"name":field.name,"sources":sources}}),
+                )
+            })
+            .collect();
+        (!fields.is_empty()).then(|| json!({"version":1,"fields":fields}))
     }
 }

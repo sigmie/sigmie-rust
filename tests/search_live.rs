@@ -362,7 +362,7 @@ async fn lazy_multi_search_visits_each_entry_in_order() -> Result<(), Box<dyn st
         for (index, names) in [(&first, vec!["Charlie","Alice","Bob"]), (&second, vec!["Gamma"])] {
             client.create_index(index, &json!({"number_of_replicas":0}), &json!({"properties":{"name":{"type":"keyword"}}})).await?;
             created.push(index);
-            let docs: Vec<_> = names.into_iter().map(|name| Document::new(json!({"name":name})).with_id(name)).collect();
+            let docs: Vec<_> = names.into_iter().map(|name| Document::new(json!({"name":name,"_embeddings":{"vec":[1.,0.,0.]}})).with_id(name)).collect();
             client.collection(index).with_refresh(Refresh::Immediate).merge(&docs).await?;
         }
         let props = Properties::new([Field::new("name","keyword")]);
@@ -379,6 +379,23 @@ async fn lazy_multi_search_visits_each_entry_in_order() -> Result<(), Box<dyn st
         let mut seen = Vec::new();
         batch.each(&client, |hit| seen.push(hit.raw["_id"].clone())).await?;
         assert_eq!(json!(seen),expected);
+
+        let no_schema = Properties::default();
+        let hidden = Search::new(&no_schema);
+        let mut visible = hidden.clone();
+        visible.retrieve_embeddings = true;
+        let mut privacy = MultiSearch::new();
+        privacy.add(&second,"default",hidden).add(&second,"explicit",visible)
+            .raw(&second,"raw",json!({}));
+        let eager = privacy.execute(&client).await?;
+        let mut cursor = privacy.lazy(&client);
+        for (i, should_have_vectors) in [false,true,true].into_iter().enumerate() {
+            let hit = cursor.next_hit().await?.unwrap();
+            assert_eq!(hit.document.source.get("_embeddings").is_some(),should_have_vectors);
+            assert_eq!(hit.raw["_source"],hit.document.source);
+            assert_eq!(eager.hits()[i]["_source"],hit.document.source);
+        }
+        assert!(cursor.next_hit().await?.is_none());
 
         batch.raw(&format!("{prefix}-absent"),"missing",json!({}));
         let mut cursor = batch.lazy(&client);

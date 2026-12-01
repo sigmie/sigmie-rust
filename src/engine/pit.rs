@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::response::{Error, Hit, SearchResponse, engine_error, object, partial_search};
+use super::response::{Error, Hit, SearchResponse, object, partial_search};
 use super::transport::{Body, Client, Engine, target};
 
 /// An open point in time. Finish by awaiting `close` or use `Client::scan`.
@@ -37,7 +37,7 @@ impl Client {
         let id = response.json[key].as_str().filter(|id| !id.is_empty());
         let Some(id) = id else {
             if partial_search(&response.json) {
-                return Err(engine_error(response.status, response.json));
+                return Err(response.into_error());
             }
             return Err(Error::InvalidResponse("point-in-time response has no ID"));
         };
@@ -48,7 +48,7 @@ impl Client {
         };
         if partial_search(&response.json) {
             let _ = pit.close().await;
-            return Err(engine_error(response.status, response.json));
+            return Err(response.into_error());
         }
         Ok(pit)
     }
@@ -69,7 +69,8 @@ impl Client {
         scan.close().await
     }
 
-    pub(crate) async fn start_scan(&self, index: &str, body: &Value, keep_alive: &str) -> Result<Scan, Error> {
+    /// Begin a paged scan. Close the returned cursor to stop early and release its snapshot.
+    pub async fn start_scan(&self, index: &str, body: &Value, keep_alive: &str) -> Result<Scan, Error> {
         let mut body = object(body)?.clone();
         let size = match body.get("size") {
             Some(size) => size
@@ -193,7 +194,7 @@ impl PointInTime {
         if let Some(latest) = latest {
             self.id = latest.to_owned();
         }
-        SearchResponse::decode(response.status, response.json)
+        response.into_search()
     }
 
     pub async fn close(self) -> Result<(), Error> {
@@ -213,14 +214,15 @@ impl PointInTime {
             }),
         };
         if !closed {
-            return Err(engine_error(response.status, response.json));
+            return Err(response.into_error());
         }
         Ok(())
     }
 
 }
 
-pub(crate) struct Scan {
+/// A point-in-time cursor that releases its own snapshot at exhaustion.
+pub struct Scan {
     pit: Option<PointInTime>,
     owns_snapshot: bool,
     body: Value,
@@ -237,12 +239,15 @@ impl Scan {
             more: true, repeated_cursor: false }
     }
 
-    pub(crate) async fn close(&mut self) -> Result<(), Error> {
+    /// Stop the scan, discarding buffered hits. A supplied snapshot remains open.
+    pub async fn close(&mut self) -> Result<(), Error> {
+        self.hits = Vec::new().into_iter();
         if let Some(pit) = self.pit.take() && self.owns_snapshot { pit.close().await?; }
         Ok(())
     }
 
-    pub(crate) async fn next_hit(&mut self) -> Result<Option<Hit>, Error> {
+    /// Retrieve the next hit, fetching another page when needed.
+    pub async fn next_hit(&mut self) -> Result<Option<Hit>, Error> {
         if let Some(hit) = self.hits.next() { return Ok(Some(hit)); }
         let Some(pit) = &mut self.pit else { return Ok(None); };
         if self.repeated_cursor {
@@ -434,7 +439,9 @@ fn plan_sort(engine: Engine, sort: &mut Vec<Value>) {
         Engine::Elasticsearch => {
             if !sort
                 .last()
-                .is_some_and(|clause| orders_by(clause, "_shard_doc"))
+                .is_some_and(|clause| clause.as_str() == Some("_shard_doc")
+                    || clause.as_object().and_then(|object| object.keys().last())
+                        .is_some_and(|field| field == "_shard_doc"))
             {
                 sort.push(json!({ "_shard_doc": "asc" }));
             }

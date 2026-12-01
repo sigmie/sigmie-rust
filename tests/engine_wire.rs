@@ -1343,3 +1343,257 @@ async fn lifecycle_async_copy_requires_a_task_id() {
     assert!(matches!(client.reindex(&body, false).await, Err(Error::InvalidResponse(_))));
     assert_eq!(server.join().unwrap()[0].line, "POST /_reindex?wait_for_completion=false HTTP/1.1");
 }
+
+#[tokio::test]
+async fn dispatched_errors_keep_the_uri_original_response_and_exact_request_numbers() {
+    // HttpAddressedTest::test_async_http_exception_identifies_the_dispatched_uri
+    // HttpAddressedTest::test_streamed_error_preserves_its_original_response_body
+    // HttpAddressedTest::test_exception_diagnostics_keep_unsigned_request_numbers
+    // HttpAddressedTest::an_exception_keeps_the_request_body
+    // HttpAddressedTest::an_ndjson_exception_keeps_the_operations
+    const REJECTED: &str = r#"{ "error": { "type": "illegal_argument_exception", "reason": "malformed" } }"#;
+    let (endpoint, server) = serve(vec![
+        (403, "", REJECTED.as_bytes().to_vec()),
+        (400, "", REJECTED.as_bytes().to_vec()),
+        (400, "", REJECTED.as_bytes().to_vec()),
+    ]);
+    let client = Client::new(&format!("{endpoint}/proxy"), Engine::Elasticsearch).unwrap();
+    let body = json!({"query":{"term":{"serial":u64::MAX}}});
+    let error = client.search("movies", &body).await.unwrap_err();
+    let Error::Engine(error) = error else { panic!("expected an engine error") };
+    assert_eq!(error.response_body.as_deref(), Some(REJECTED));
+    assert_eq!(error.status, 403);
+    let request = error.request.unwrap();
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.uri, format!("{endpoint}/proxy/movies/_search"));
+    assert_eq!(request.body, Some(body.clone()));
+
+    let error = client.multi_search(&[MultiSearchRequest::new("movies", body.clone())]).await.unwrap_err();
+    let Error::Engine(error) = error else { panic!("expected an engine error") };
+    assert_eq!(error.request.unwrap().body, Some(json!([{"index":"movies"},body])));
+
+    let operation = sigmie::engine::BulkOperation::Delete { id: "1".into() };
+    let error = client.bulk("movies", &[operation], Refresh::None, false).await.unwrap_err();
+    let Error::Engine(error) = error else { panic!("expected an engine error") };
+    assert_eq!(error.request.unwrap().body, Some(json!([{"delete":{"_id":"1"}}])));
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].line, "POST /proxy/movies/_search HTTP/1.1");
+    assert_eq!(requests[1].ndjson().len(), 2);
+    assert_eq!(requests[2].ndjson().len(), 1);
+}
+
+#[tokio::test]
+async fn cluster_resources_and_named_index_rows_keep_their_payloads() {
+    // HttpAddressedTest::test_cluster_state_encodes_literal_percent_in_index_names
+    // HttpAddressedTest::test_cluster_api_accepts_a_contract_response
+    // HttpAddressedTest::test_audit_count_and_stats_without_targets_use_cluster_endpoints
+    // IndexAddressedTest::test_audit_list_indices_reads_dataset_size_from_the_cat_api
+    // IndexAddressedTest::a_listed_index_without_a_dataset_column_uses_the_primary_store
+    let (client, server) = fixture(Engine::Elasticsearch, &[
+        (200, r#"{"cluster_name":"test"}"#),
+        (200, r#"{"status":"green"}"#),
+        (200, r#"{"count":3,"_shards":{"total":1}}"#),
+        (200, r#"{"_all":{"total":{"docs":{"count":3}}}}"#),
+        (200, r#"[{"index":"0","health":"green","status":"open","uuid":"abc","pri":"1","rep":"0","docs.count":"2","docs.deleted":"0","store.size":"20kb","pri.store.size":"10kb","dataset.size":"12kb"},{"index":"01","pri.store.size":"5kb"}]"#),
+        (200, r#"[{"index":"0","alias":"zero"},{"index":"01","alias":"1"}]"#),
+    ]);
+    assert_eq!(client.cluster_state("metadata", "logs%20archive", true).await.unwrap()["cluster_name"], "test");
+    assert_eq!(client.cluster_health("").await.unwrap()["status"], "green");
+    assert_eq!(client.count("", None).await.unwrap(), 3);
+    assert_eq!(client.stats("").await.unwrap()["_all"]["total"]["docs"]["count"], 3);
+    let index = client.listed_indices("logs*").await.unwrap();
+    assert_eq!(index[0].name, "0");
+    assert_eq!(index[0].primary_shards, 1);
+    assert_eq!(index[0].documents_count, 2);
+    assert_eq!(index[0].dataset_size, "12kb");
+    assert_eq!(index[0].primary_store_size, "10kb");
+    assert_eq!(index[0].aliases, ["zero"]);
+    assert_eq!(index[1].name, "01");
+    assert_eq!(index[1].dataset_size, "5kb");
+    assert_eq!(index[1].aliases, ["1"]);
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].line, "GET /_cluster/state/metadata/logs%2520archive?local=true HTTP/1.1");
+    assert_eq!(requests[1].line, "GET /_cluster/health HTTP/1.1");
+    assert!(requests[2].line.starts_with("GET /_count?"));
+    assert_eq!(requests[3].line, "GET /_stats HTTP/1.1");
+    assert!(requests[4].line.starts_with("GET /_cat/indices/logs*?"));
+    assert!(requests[4].line.contains("dataset.size"));
+    assert!(requests[5].line.starts_with("GET /_cat/aliases?"));
+}
+
+#[tokio::test]
+async fn legacy_templates_preserve_patterns_metadata_and_acknowledgements() {
+    // IndexAddressedTest::test_audit_index_template_keeps_the_payload_it_was_read_from
+    // IndexAddressedTest::test_audit_index_template_save_accepts_filtered_pattern_lists
+    // IndexAddressedTest::test_audit_index_template_save_rejects_missing_acknowledgement
+    // IndexAddressedTest::an_index_template_reads_its_patterns_from_raw
+    let raw = json!({
+        "order":3,"index_patterns":["movies-*"],
+        "settings":{"index":{"number_of_replicas":"0"}},"aliases":{"movies":{}}
+    });
+    let wire = json!({"movies":raw}).to_string();
+    let (client, server) = fixture(Engine::Elasticsearch, &[
+        (200, r#"{"acknowledged":true}"#),
+        (200, &wire),
+        (200, r#"{"acknowledged":false}"#),
+        (200, r#"{"acknowledged":true}"#),
+        (200, r#"{"acknowledged":false}"#),
+    ]);
+    let definition = sigmie::engine::IndexDefinition::new(
+        &json!({"number_of_replicas":0}), &json!({"properties":{"title":{"type":"text"}}}),
+    ).unwrap();
+    let patterns = ["", "movies-*"].into_iter().filter(|pattern| !pattern.is_empty());
+    let saved = client.save_legacy_index_template("movies", patterns, &definition).await.unwrap();
+    assert_eq!(saved.patterns().collect::<Vec<_>>(), ["movies-*"]);
+    let loaded = client.get_legacy_index_template("movies").await.unwrap().unwrap();
+    assert_eq!(loaded.raw, raw);
+    assert_eq!(loaded.patterns().collect::<Vec<_>>(), ["movies-*"]);
+    assert!(client.save_legacy_index_template("movies", ["movies-*"], &definition).await.is_err());
+    client.delete_legacy_index_template("movies").await.unwrap();
+    assert!(client.delete_index_template("movies").await.is_err());
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].line, "PUT /_template/movies HTTP/1.1");
+    assert_eq!(requests[0].json()["index_patterns"], json!(["movies-*"]));
+    assert_eq!(requests[1].line, "GET /_template/movies HTTP/1.1");
+    assert_eq!(requests[3].line, "DELETE /_template/movies HTTP/1.1");
+    assert_eq!(requests[4].line, "DELETE /_index_template/movies HTTP/1.1");
+}
+
+#[tokio::test]
+async fn index_named_error_keeps_literal_fields_settings_and_alias_metadata() {
+    // HttpAddressedTest::test_an_index_named_error_can_be_read
+    // IndexAddressedTest::test_literal_dotted_alias_in_index_metadata
+    // IndexAddressedTest::aliased_index_get_returns_a_leaf_and_a_missing_path
+    // IndexAddressedTest::test_restored_default_pipeline_can_be_reconfigured
+    // IndexUpdateTest::test_last_setting_wins_across_prefixed_and_unprefixed_names
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200,
+        r#"{"error":{"aliases":{"first.last":{}},"settings":{"index":{"number_of_shards":"2","default_pipeline":"original","max_result_window":"200"}},"mappings":{"properties":{"actor.name":{"type":"keyword"},"0":{"type":"integer"}}}}}"#
+    )]);
+    let index = client.resolve_index("error").await.unwrap().unwrap();
+    assert_eq!(index.name, "error");
+    assert_eq!(index.get("aliases.first.last"), Some(&json!({})));
+    assert_eq!(index.get("mappings.properties.actor.name.type"), Some(&json!("keyword")));
+    assert_eq!(index.get("mappings.properties.0.type"), Some(&json!("integer")));
+    assert_eq!(index.get("settings.index.missing"), None);
+    let description = index.definition().unwrap()
+        .with_setting("default_pipeline", json!("replacement")).unwrap()
+        .with_setting("index.max_result_window", json!(400)).unwrap();
+    assert_eq!(description.settings()["default_pipeline"], "replacement");
+    assert_eq!(description.settings()["max_result_window"], 400);
+    assert_eq!(description.settings()["number_of_shards"], 2);
+    assert_eq!(server.join().unwrap()[0].line, "GET /error HTTP/1.1");
+}
+
+#[tokio::test]
+async fn resource_requests_reject_failed_items_shards_and_acknowledgements() {
+    // HttpAddressedTest::test_stored_script_post_checks_acknowledgement
+    // HttpAddressedTest::test_lowercase_ingest_put_checks_acknowledgement
+    // HttpAddressedTest::test_pipeline_creation_reports_missing_acknowledgement
+    // HttpAddressedTest::test_force_merge_reports_failed_shards
+    // HttpAddressedTest::test_a_single_document_delete_reports_failed_shards
+    // HttpAddressedTest::test_task_list_surfaces_partial_failures
+    // HttpAddressedTest::test_completed_update_by_query_task_surfaces_its_partial_failure
+    // HttpAddressedTest::test_completed_reindex_task_surfaces_cancellation
+    let (client, server) = fixture(Engine::Elasticsearch, &[
+        (200, r#"{"acknowledged":false}"#),
+        (200, r#"{"acknowledged":false}"#),
+        (200, r#"{"_shards":{"failed":1}}"#),
+        (200, r#"{"_shards":{"failed":1}}"#),
+        (200, r#"{"node_failures":[{"type":"failed_node_exception"}]}"#),
+        (200, r#"{"task_failures":[{"type":"illegal_argument_exception"}]}"#),
+        (200, r#"{"completed":true,"response":{"failures":[{"status":409,"cause":{"type":"version_conflict_engine_exception"}}]}}"#),
+        (200, r#"{"completed":true,"response":{"canceled":"by user"}}"#),
+        (200, r#"{"completed":true,"response":{"canceled":false,"failures":[]}}"#),
+    ]);
+    assert!(client.put_search_script("saved", &json!({})).await.is_err());
+    assert!(client.put_ingest_pipeline("movies", &json!({})).await.is_err());
+    assert!(client.force_merge("movies", 1).await.is_err());
+    assert!(client.delete_document("movies", "deleted", Refresh::None).await.is_err());
+    assert!(client.tasks().await.is_err());
+    assert!(client.tasks().await.is_err());
+    assert_eq!(client.task("node:1").await.unwrap_err().status(), Some(409));
+    assert!(client.task("node:2").await.is_err());
+    assert_eq!(client.task("node:3").await.unwrap()["completed"], true);
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].line, "PUT /_scripts/saved HTTP/1.1");
+    assert_eq!(requests[1].line, "PUT /_ingest/pipeline/movies HTTP/1.1");
+    assert_eq!(requests[6].line, "GET /_tasks/node%3A1 HTTP/1.1");
+}
+
+#[tokio::test]
+async fn replacing_hits_keeps_a_json_list_the_original_and_each_suggestion_token() {
+    // HttpAddressedTest::test_replacing_hits_on_a_response_copy_preserves_the_original
+    // HttpAddressedTest::test_replacing_hits_with_filtered_results_keeps_a_json_list
+    // HttpAddressedTest::test_autocompletion_reads_options_for_every_token
+    // HttpAddressedTest::an_integer_hit_total_is_the_count
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200, r#"{
+        "hits":{"total":2,"hits":[{"_id":"1","_source":{}},{"_id":"2","_source":{"0":"value"}}]},
+        "suggest":{"autocompletion":[{"text":"corect","options":[{"text":"correct"}]},{"text":"speling","options":[{"text":"spelling"}]}]}
+    }"#)]);
+    let original = client.search("movies", &json!({})).await.unwrap();
+    let copy = original.clone().with_hits([original.raw()["hits"]["hits"][1].clone()]).unwrap();
+    assert_eq!(original.raw()["hits"]["hits"].as_array().unwrap().len(), 2);
+    assert_eq!(copy.raw()["hits"]["hits"], json!([{"_id":"2","_source":{"0":"value"}}]));
+    assert_eq!(copy.total().unwrap().value, 2);
+    assert_eq!(copy.autocompletion(), ["correct", "spelling"]);
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn closing_a_public_scan_stops_buffered_hits_and_keeps_caller_owned_snapshots() {
+    let (client, server) = fixture(Engine::Elasticsearch, &[
+        (200, r#"{"id":"started"}"#),
+        (200, r#"{"pit_id":"latest","hits":{"hits":[{"_id":"1","sort":[1]},{"_id":"2","sort":[2]}]}}"#),
+        (200, r#"{"succeeded":true,"num_freed":1}"#),
+        (200, r#"{"hits":{"hits":[{"_id":"3","sort":[3]},{"_id":"4","sort":[4]}]}}"#),
+    ]);
+    let mut scan = client.start_scan("movies", &json!({"size":2}), "1m").await.unwrap();
+    assert_eq!(scan.next_hit().await.unwrap().unwrap().document.id.as_deref(), Some("1"));
+    scan.close().await.unwrap();
+    scan.close().await.unwrap();
+    assert!(scan.next_hit().await.unwrap().is_none());
+
+    let mut borrowed = client.start_scan("movies", &json!({"size":2,"pit":{"id":"borrowed"}}), "1m").await.unwrap();
+    assert_eq!(borrowed.next_hit().await.unwrap().unwrap().document.id.as_deref(), Some("3"));
+    borrowed.close().await.unwrap();
+    assert!(borrowed.next_hit().await.unwrap().is_none());
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[2].line, "DELETE /_pit HTTP/1.1");
+    assert_eq!(requests[2].json(), json!({"id":"latest"}));
+}
+
+#[tokio::test]
+async fn pit_sort_planning_keeps_collapse_and_appends_engine_tie_breakers() {
+    // PitSortPlannerTest::collapse_skips_tiebreaker_and_preserves_user_sort
+    // PitSortPlannerTest::collapse_with_empty_sort_returns_empty
+    // PitSortPlannerTest::without_collapse_appends_shard_doc_on_elasticsearch
+    // PitSortPlannerTest::without_collapse_appends_id_and_index_on_opensearch
+    // PitSortPlannerTest::a_string_tiebreaker_is_not_added_twice
+    // PitSortPlannerTest::a_score_beside_another_field_keeps_that_field
+    // PitSortPlannerTest::a_tiebreaker_that_is_not_the_last_key_is_appended
+    // PitSortPlannerTest::opensearch_preserves_a_sort_that_already_includes_index_and_id
+    for (engine, collapse, sort, expected) in [
+        (Engine::Elasticsearch,true,json!([{"price":"asc"}]),json!([{"price":"asc"}])),
+        (Engine::Elasticsearch,true,json!([]),Value::Null),
+        (Engine::Elasticsearch,false,json!([{"price":"asc"}]),json!([{"price":"asc"},{"_shard_doc":"asc"}])),
+        (Engine::OpenSearch,false,json!([{"price":"asc"}]),json!([{"price":"asc"},{"_id":"asc"},{"_index":"asc"}])),
+        (Engine::Elasticsearch,false,json!([{"processed_at":"asc"},"_shard_doc"]),json!([{"processed_at":"asc"},"_shard_doc"])),
+        (Engine::OpenSearch,false,json!([{"price":"asc"},"_id"]),json!([{"price":"asc"},"_id",{"_index":"asc"}])),
+        (Engine::Elasticsearch,false,json!([{"price":"asc","_score":"desc"}]),json!([{"price":"asc","_score":"desc"},{"_shard_doc":"asc"}])),
+        (Engine::Elasticsearch,false,json!([{"_shard_doc":"asc","price":"asc"}]),json!([{"_shard_doc":"asc","price":"asc"},{"_shard_doc":"asc"}])),
+        (Engine::Elasticsearch,false,json!([{"0":"asc","_shard_doc":"asc"}]),json!([{"0":"asc","_shard_doc":"asc"}])),
+        (Engine::OpenSearch,false,json!([{"_id":"asc","price":"asc"}]),json!([{"_id":"asc","price":"asc"},{"_index":"asc"}])),
+        (Engine::OpenSearch,false,json!(["_index",{"_id":"desc"},{"price":"asc"}]),json!(["_index",{"_id":"desc"},{"price":"asc"}])),
+    ] {
+        let (client, server) = fixture(engine, &[(200, r#"{"hits":{"hits":[]}}"#)]);
+        let mut body = json!({"pit":{"id":"supplied"},"sort":sort});
+        if collapse {
+            body["collapse"] = json!({"field":"price"});
+        }
+        let mut cursor = client.start_scan("movies", &body, "1m").await.unwrap();
+        assert!(cursor.next_hit().await.unwrap().is_none());
+        let requests = server.join().unwrap();
+        assert_eq!(requests[0].json()["sort"], expected, "{engine:?} {body}");
+    }
+}

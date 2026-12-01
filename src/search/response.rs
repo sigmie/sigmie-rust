@@ -75,6 +75,13 @@ pub(super) fn hide_vectors(hit: &mut Value) {
         }
     }
 }
+fn named<'a>(map: &'a Value, key: &str) -> &'a Value {
+    map.get(key).or_else(|| {
+        let index = key.parse::<usize>().ok()?;
+        (index.to_string() == key).then(|| map.get(index)).flatten()
+    }).unwrap_or(&Value::Null)
+}
+
 pub(super) fn facets(
     properties: &Properties,
     fields: &[String],
@@ -86,12 +93,12 @@ pub(super) fn facets(
         let Some((field, nesting)) = properties.resolve(path) else {
             continue;
         };
-        let mut aggs = &raw[aliases.get(path).unwrap_or(path)];
+        let mut aggs = named(raw,aliases.get(path).unwrap_or(path));
         if nesting.is_some() {
             while let Some(n) = aggs.get("_nested") {
                 aggs = n;
             }
-            aggs = &aggs[path];
+            aggs = named(aggs,path);
         }
         out[path] = facet(field, path, aggs, nesting.is_some())?;
     }
@@ -124,7 +131,7 @@ fn facet(field: &Field, path: &str, aggs: &Value, nested: bool) -> Result<Value,
                     if step - i >= 100000.
                         || out.as_object().unwrap().len() as f64 + (step - i) > 100000.
                     {
-                        return Err("Histogram exceeds 100000 buckets.".into());
+                        return Err("Histogram exceeds 100,000 buckets. Use a larger interval.".into());
                     }
                     // Relative offsets prevent an unrepresentably large lower bound from stalling the loop.
                     for offset in 0..((step - i).max(0.) as usize) {
@@ -139,7 +146,7 @@ fn facet(field: &Field, path: &str, aggs: &Value, nested: bool) -> Result<Value,
             }
             out[lower.to_string()] = json!(count(&bucket));
             if out.as_object().unwrap().len() > 100000 {
-                return Err("Histogram exceeds 100000 buckets.".into());
+                return Err("Histogram exceeds 100,000 buckets. Use a larger interval.".into());
             }
         }
         return Ok(
@@ -153,7 +160,7 @@ fn facet(field: &Field, path: &str, aggs: &Value, nested: bool) -> Result<Value,
     }
     if matches!(field.ty(), "text" | "keyword") {
         let mut counts = json!({});
-        for bucket in aggs[path]["buckets"].as_array().into_iter().flatten() {
+        for bucket in named(aggs,path)["buckets"].as_array().into_iter().flatten() {
             if let Some(key) = bucket.get("key") {
                 counts[key
                     .as_str()

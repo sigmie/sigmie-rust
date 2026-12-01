@@ -1,3 +1,9 @@
+#[path = "search/queries.rs"]
+mod query_cases;
+
+#[path = "search/mappings.rs"]
+mod mapping_cases;
+
 #[path = "search/analysis.rs"]
 mod analysis_cases;
 
@@ -963,3 +969,9 @@ fn stored_hybrid_template_parameters_and_source() {
 
 #[path = "search/aggregation.rs"]
 mod aggregation_parity;
+
+#[path = "search/parsers.rs"]
+mod parser_parity;
+
+#[path = "search/contracts.rs"]
+mod contracts;

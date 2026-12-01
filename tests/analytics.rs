@@ -1031,3 +1031,6 @@ fn analytics_request_matches_php_contract() {
 
 #[path = "analytics/recipe.rs"]
 mod recipe;
+
+#[path = "analytics/tool.rs"]
+mod tool;

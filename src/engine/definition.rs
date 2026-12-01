@@ -52,6 +52,13 @@ impl IndexDefinition {
         &self.mappings
     }
 
+    /// Apply one setting after the current definition, regardless of its index prefix.
+    pub fn with_setting(mut self, name: &str, value: Value) -> Result<Self, Error> {
+        let name = name.strip_prefix("index.").unwrap_or(name);
+        insert_setting(&mut self.settings, name, &value);
+        Self::new(&Value::Object(self.settings), &self.mappings)
+    }
+
     /// Compare the requested settings and mapping with a physical index's metadata.
     /// Engines add their own defaults and runtime fields to the returned settings.
     pub fn matches(&self, raw: &Value) -> bool {

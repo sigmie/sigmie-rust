@@ -6,21 +6,25 @@ mod date;
 mod facet;
 mod filter;
 mod inner_hits;
+mod input;
+pub use input::SearchInput;
 mod mapping;
 pub mod query;
 mod response;
 pub(crate) use response::check as check_response;
 mod sort;
 mod validation;
-pub use builder::Search;
+pub use builder::{Search, SearchHits};
 pub use facet::{Facets, parse_facets};
-pub use filter::{Parsed, parse_filter};
+pub use filter::{Parsed, parse_filter, parse_filter_for_facet};
 pub use inner_hits::InnerHits;
-pub use mapping::{Field, Properties};
+pub use mapping::{Field, Mappings, Properties};
 pub use sort::parse_sort;
 
 mod template;
 pub use template::{SearchTemplate, StoredTemplate};
 
 mod multi;
+mod semantic;
+pub use semantic::PreparedSemanticSearch;
 pub use multi::{MultiSearch, MultiSearchHits, MultiSearchResults};

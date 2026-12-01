@@ -7,6 +7,21 @@ pub struct InnerHits {
     paths: BTreeMap<String, (Vec<String>, usize)>,
 }
 impl InnerHits {
+    /// Return the total and the visible items for the nearest requested nested path.
+    pub fn matches<'a>(hit: &'a Value, mut path: &str) -> (u64, &'a [Value]) {
+        let groups = &hit["_matches"];
+        loop {
+            if let Some(group) = groups.get(path) {
+                return (
+                    group["total"].as_u64().unwrap_or(0),
+                    group["items"].as_array().map(Vec::as_slice).unwrap_or_default(),
+                );
+            }
+            let Some((parent, _)) = path.rsplit_once('.') else { return (0, &[]); };
+            path = parent;
+        }
+    }
+
     pub fn request(
         &mut self,
         props: &Properties,

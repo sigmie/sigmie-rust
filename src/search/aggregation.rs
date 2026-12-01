@@ -105,26 +105,7 @@ return values;"#;
         self.option("extended_bounds", json!({"min":min.timestamp_millis(),"max":max.timestamp_millis()}))
     }
     pub fn date_range_filter<K: AsRef<str>>(field: &str, bounds: impl IntoIterator<Item = (K, DateBound)>) -> Self {
-        let mut options = Map::new();
-        let mut formats = Vec::new();
-        let mut numeric = false;
-        for (op, bound) in bounds {
-            let value = match bound {
-                DateBound::Date(date) => {
-                    let value = date_string(date);
-                    let format = date_format(&value);
-                    if !formats.contains(&format) { formats.push(format); }
-                    json!(value)
-                }
-                DateBound::EpochMillis(ms) => { numeric = true; json!(ms) }
-            };
-            options.insert(op.as_ref().into(), value);
-        }
-        if !formats.is_empty() {
-            if numeric { formats.insert(0, "epoch_millis"); }
-            options.insert("format".into(), json!(formats.join("||")));
-        }
-        Self::range_filter(field, options)
+        Self::range_filter(field, date_bounds(bounds))
     }
     pub fn term_filter(field: &str, value: Value) -> Self {
         Self::filter(super::query::term(field, value))
@@ -236,6 +217,38 @@ pub enum Interval<'a> {
 pub enum DateBound {
     Date(DateTime<FixedOffset>),
     EpochMillis(i64),
+    Formatted { value: String, format: String },
+}
+
+pub(super) fn date_bounds<K: AsRef<str>>(bounds: impl IntoIterator<Item = (K, DateBound)>) -> Map<String, Value> {
+    let mut options = Map::new();
+    let mut formats = Vec::new();
+    let mut numeric = false;
+    for (op, bound) in bounds {
+        let value = match bound {
+            DateBound::Date(date) => {
+                let value = date_string(date);
+                let format = date_format(&value);
+                if !formats.iter().any(|entry| entry == format) { formats.push(format.to_owned()); }
+                json!(value)
+            }
+            DateBound::EpochMillis(ms) => { numeric = true; json!(ms) }
+            DateBound::Formatted { value, format } => {
+                for part in format.rsplit("||") {
+                    if !formats.iter().any(|entry| entry == part) { formats.insert(0, part.to_owned()); }
+                }
+                json!(value)
+            }
+        };
+        options.insert(op.as_ref().into(), value);
+    }
+    if !formats.is_empty() {
+        if numeric && !formats.iter().any(|entry| entry == "epoch_millis") {
+            formats.insert(0, "epoch_millis".to_owned());
+        }
+        options.insert("format".into(), json!(formats.join("||")));
+    }
+    options
 }
 
 pub(crate) fn date_format(bound: &str) -> &'static str {
@@ -257,7 +270,8 @@ pub(crate) fn date_string(date: DateTime<FixedOffset>) -> String {
         SecondsFormat::Nanos
     };
     // RFC 3339 offsets have minute precision. Preserve the instant for historical zones.
-    if date.offset().local_minus_utc() % 60 != 0 {
+    let offset = date.offset().local_minus_utc();
+    if offset % 60 != 0 || offset.abs() > 18 * 3600 {
         return date.to_utc().to_rfc3339_opts(precision, false);
     }
     date.to_rfc3339_opts(precision, false)

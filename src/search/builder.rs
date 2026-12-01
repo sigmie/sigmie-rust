@@ -19,6 +19,7 @@ pub struct Search<'a> {
     pub fields: Option<Vec<String>>,
     pub retrieve: Option<Vec<String>>,
     pub except: Vec<String>,
+    pub retrieve_embeddings: bool,
     pub weights: BTreeMap<String, f64>,
     pub typo_fields: Vec<String>,
     pub typo_limits: (usize, usize),
@@ -39,6 +40,7 @@ pub struct Search<'a> {
     pub collapse: Option<Value>,
     collapse_top: usize,
     pub engine: Engine,
+    pub autocompletion: bool,
     pub autocomplete_prefix: Option<String>,
     pub autocomplete_size: u32,
     pub autocomplete_fuzzy: (u32, u32),
@@ -52,6 +54,7 @@ impl<'a> Search<'a> {
             fields: None,
             retrieve: None,
             except: vec![],
+            retrieve_embeddings: false,
             weights: BTreeMap::new(),
             typo_fields: vec![],
             typo_limits: (3, 6),
@@ -72,6 +75,7 @@ impl<'a> Search<'a> {
             collapse: None,
             collapse_top: 0,
             engine: Engine::Elasticsearch,
+            autocompletion: true,
             autocomplete_prefix: None,
             autocomplete_size: 5,
             autocomplete_fuzzy: (3, 1),
@@ -110,12 +114,14 @@ impl<'a> Search<'a> {
         let mut fields = json!({});
         let mut markup = false;
         for &name in attributes {
+            let qualified = self.properties.qualified(name);
+            let name = qualified.as_ref();
             let field = self.properties.resolve(name).map(|(f, _)| f);
             markup |= field.is_some_and(|f| f.kind() == "h_t_m_l");
             let options = json!({"type":"plain","pre_tags":[pre],"post_tags":[post],"fragment_size":150,"number_of_fragments":3,"no_match_size":150});
             fields[name] = options.clone();
             let prefix = field.and_then(|f| {
-                (f.kind() == "name" && f.mapping["fields"][format!("{}_text", f.name)].is_object())
+                (f.kind() == "name" && f.mapping["fields"][format!("{}_text", f.name.rsplit('.').next().unwrap_or(&f.name))].is_object())
                     .then(|| format!("{name}.{}_text", f.name))
             });
             if let Some(p) = &prefix {
@@ -158,6 +164,14 @@ impl<'a> Search<'a> {
     pub fn make_search(&self) -> Result<Value, String> {
         self.build(false)?.strict()
     }
+    /// Keep building a compiled search using the low-level query API.
+    pub fn make_request(&self) -> Result<Request, String> {
+        let Value::Object(options) = self.make_search()? else { unreachable!() };
+        let mut request = Request::new();
+        request.options = options;
+        Ok(request)
+    }
+
     pub fn make_facet_search(&self) -> Result<Value, String> {
         self.build(true)?.strict()
     }
@@ -184,15 +198,58 @@ impl<'a> Search<'a> {
         client: &crate::engine::Client,
         index: &str,
     ) -> Result<Value, crate::engine::Error> {
-        let bound = self.bound_to(client.engine());
-        let plan = bound
-            .compile(false)
-            .map_err(crate::engine::Error::Validation)?;
-        let result = client.search(index, &plan.request.value).await?;
-        bound
-            .format_compiled_response(result.raw(), None, result.status(), &plan)
-            .map_err(crate::engine::Error::Validation)
+        self.execute_with_raw(client, index).await.map(|(_, formatted)| formatted)
     }
+
+    /// Retain the engine response for custom aggregations alongside the formatted hits.
+    pub async fn execute_with_raw(
+        &self, client: &crate::engine::Client, index: &str,
+    ) -> Result<(crate::engine::SearchResponse, Value), crate::engine::Error> {
+        let bound = self.bound_to(client.engine());
+        let plan = bound.compile(false).map_err(crate::engine::Error::Validation)?;
+        let result = client.search(index, &plan.request.value).await?;
+        let formatted = bound.format_compiled_response(result.raw(), None, result.status(), &plan)
+            .map_err(crate::engine::Error::Validation)?;
+        Ok((result, formatted))
+    }
+
+    /// Scan a stable index snapshot from its first hit, independently of display pagination.
+    pub async fn lazy(&self, client: &crate::engine::Client, index: &str, chunk: usize)
+        -> Result<SearchHits, crate::engine::Error>
+    {
+        let mut search = self.bound_to(client.engine());
+        search.offset(0);
+        let mut plan = search.compile(false).map_err(crate::engine::Error::Validation)?;
+        let mut body = std::mem::take(&mut plan.request.value);
+        body["size"] = json!(chunk);
+        if search.sort.is_empty() && search.collapse.is_none() {
+            body.as_object_mut().unwrap().remove("sort");
+        }
+        let scan = client.start_scan(index, &body, "1m").await?;
+        Ok(search.format_scan(scan, &plan))
+    }
+
+    pub(super) fn format_scan(&self, scan: crate::engine::Scan, plan: &Compiled) -> SearchHits {
+        SearchHits {
+            scan,
+            inner_hits: self.inner_hits.clone(),
+            inner_names: plan.inner_names.clone(),
+            hide_vectors: self.hides_stored_vectors(),
+        }
+    }
+
+    fn hides_stored_vectors(&self) -> bool {
+        self.retrieve.is_none() && !self.retrieve_embeddings && self.properties.field_names(false).is_empty()
+    }
+
+    pub async fn each(&self, client: &crate::engine::Client, index: &str, chunk: usize,
+        mut visit: impl FnMut(Value)) -> Result<(), crate::engine::Error>
+    {
+        let mut hits = self.lazy(client,index,chunk).await?;
+        while let Some(hit) = hits.next_hit().await? { visit(hit); }
+        Ok(())
+    }
+
     pub fn format_response(
         &self,
         hits: &Value,
@@ -212,9 +269,18 @@ impl<'a> Search<'a> {
         let facet_response = facet_response.unwrap_or(hits);
         super::response::check(facet_response)?;
         let mut out = super::response::summary(hits);
+        let hide_vectors = self.hides_stored_vectors();
         for hit in out["hits"].as_array_mut().expect("search summary contains a hit list") {
-            if self.retrieve.is_none() && self.properties.0.is_empty() {
+            if hide_vectors {
                 super::response::hide_vectors(hit);
+            }
+            if self.engine == Engine::OpenSearch
+                && let Some(field) = plan.request.value["collapse"]["field"].as_str()
+                && plan.request.value["sort"].as_array().is_some_and(|s|s.len()==1 && s[0].get(field).is_some())
+                && hit["sort"].as_array().is_some_and(|sort| !sort.is_empty())
+                && hit["fields"].get(field).is_none()
+            {
+                hit["sort"][0] = Value::Null;
             }
             self.inner_hits.format(hit, &plan.inner_names);
             if let Some(options) = &self.highlight {
@@ -253,6 +319,8 @@ impl<'a> Search<'a> {
         weight: f64,
     ) -> Result<Vec<Value>, String> {
         let mut queries = vec![];
+        let qualified = self.properties.qualified(name);
+        let name = qualified.as_ref();
         let (f, scope) = self
             .properties
             .resolve(name)
@@ -301,12 +369,7 @@ impl<'a> Search<'a> {
         let facets = parse_facets(self.properties, &self.facets, &self.selection)?;
         errors.extend(facets.errors);
         errors.extend(facets.selection_errors);
-        let names = self
-            .properties
-            .fields()
-            .into_iter()
-            .map(|(p, _)| p)
-            .collect::<Vec<_>>();
+        let names = self.properties.field_names(false);
         let mut queries = vec![];
         for input in self.inputs.iter().filter(|i| !i.text.trim().is_empty()) {
             if self.no_keyword_search {
@@ -350,12 +413,7 @@ impl<'a> Search<'a> {
             boolean(vec![], vec![], vec![], vec![global_filter]),
             should(queries),
         ]);
-        if let Some((path, _)) = self
-            .properties
-            .fields()
-            .into_iter()
-            .find(|(_, f)| f.kind() == "boost")
-        {
+        if let Some((path, _)) = self.properties.boost_field() {
             query = function_score(
                 query,
                 "doc.containsKey(params.field) && doc[params.field].size() > 0 ? doc[params.field].value : 1",
@@ -383,7 +441,10 @@ impl<'a> Search<'a> {
             aggs[name] = custom.clone();
         }
         let mut body = json!({"query":query,"from":if facet_only{0}else{self.from},"size":if facet_only{0}else{self.size},"min_score":number(self.min_score)?,"sort":sort.value,"aggs":aggs,"track_total_hits":true});
-        let source = self.retrieve.as_ref().unwrap_or(&names);
+        let mut source = self.retrieve.clone().unwrap_or(names);
+        if self.retrieve_embeddings && !source.is_empty() && !source.iter().any(|name|name=="_embeddings") {
+            source.push("_embeddings".into());
+        }
         if self.retrieve.as_ref().is_some_and(Vec::is_empty) {
             body["_source"] = json!(false);
         } else if !self.except.is_empty() {
@@ -438,7 +499,7 @@ impl<'a> Search<'a> {
         if let Some(prefix) = self
             .autocomplete_prefix
             .as_deref()
-            .filter(|s| !s.is_empty())
+            .filter(|s| self.autocompletion && !s.is_empty())
             && let Some((field, _)) = self
                 .properties
                 .fields()
@@ -472,14 +533,6 @@ impl<'a> Search<'a> {
                     body["query"] = json!({"function_score":{"query":body["query"],"boost":1,"boost_mode":"multiply","min_score":number(self.min_score)?}});
                 }
             }
-            if self.engine == Engine::OpenSearch
-                && let Some(field) = v["field"].as_str()
-                && body["sort"]
-                    .as_array()
-                    .is_some_and(|s| s.len() == 1 && s[0].get(field).is_some())
-            {
-                body["fields"] = json!([field]);
-            }
         }
         let inner_names = self.attach_inner_hits(&mut body);
         Ok(Compiled {
@@ -503,11 +556,45 @@ fn number(f: f64) -> Result<Value, String> {
         json!(f)
     })
 }
+/// A point-in-time scan retains the formatting options of the search that opened it.
+pub struct SearchHits {
+    scan: crate::engine::Scan,
+    inner_hits: InnerHits,
+    inner_names: BTreeMap<String, (String, bool)>,
+    hide_vectors: bool,
+}
+
+impl SearchHits {
+    pub(super) fn raw(scan: crate::engine::Scan) -> Self {
+        Self { scan, inner_hits: InnerHits::default(), inner_names: BTreeMap::new(), hide_vectors: false }
+    }
+
+    pub(super) async fn next_document(&mut self) -> Result<Option<crate::engine::Hit>, crate::engine::Error> {
+        let Some(mut hit) = self.scan.next_hit().await? else { return Ok(None); };
+        if self.hide_vectors {
+            super::response::hide_vectors(&mut hit.raw);
+            if let Some(fields) = hit.document.source.as_object_mut() { fields.remove("_embeddings"); }
+        }
+        self.inner_hits.format(&mut hit.raw, &self.inner_names);
+        hit.inner_hits = hit.raw["inner_hits"].clone();
+        Ok(Some(hit))
+    }
+
+    pub async fn next_hit(&mut self) -> Result<Option<Value>, crate::engine::Error> {
+        Ok(self.next_document().await?.map(|hit| hit.raw))
+    }
+
+    pub async fn close(&mut self) -> Result<(), crate::engine::Error> { self.scan.close().await }
+}
+
+// Lucene's lowercase token filter uses the simple character mapping.
+fn lowercase_term(input: &str) -> String {
+    let mapper=icu_casemap::CaseMapper::new();
+    input.chars().map(|ch| mapper.simple_lowercase(ch)).collect()
+}
+
 fn clauses(f: &Field, name: &str, input: &str) -> Vec<Value> {
-    let analyzer = f.mapping["search_analyzer"]
-        .as_str()
-        .or(f.mapping["analyzer"].as_str())
-        .or(Some("default"));
+    let analyzer = f.configured_search_analyzer().or(Some("default"));
     let q = |ty| text(ty, name, input, analyzer);
     let prefix_for =
         |field: &str, s: &str| (s.encode_utf16().count() <= 1000).then(|| prefix(field, s));
@@ -529,19 +616,26 @@ fn clauses(f: &Field, name: &str, input: &str) -> Vec<Value> {
                 text("match", name, input, None),
             ]
         }
-        "boolean" if input.trim().to_lowercase() == f.name.to_lowercase() => vec![term(name, true)],
+        "boolean" => {
+            let mapper = icu_casemap::CaseMapper::new();
+            if mapper.fold_string(input.trim()) == mapper.fold_string(&f.name) {
+                vec![term(name, true)]
+            } else {
+                vec![]
+            }
+        }
         "keyword" => term_for(name, input)
             .into_iter()
             .chain(prefix_for(name, input))
             .collect(),
         "text" | "match_only_text" => match f.kind() {
-            "image" => vec![],
+            "image" | "combo" => vec![],
             "category" => std::iter::once(q("match"))
                 .chain(f.exact_name(name).and_then(|n| term_for(&n, input)))
                 .chain([q("match_phrase_prefix"), q("match_bool_prefix")])
                 .collect(),
             "name" => {
-                let part = format!("{}_text", f.name);
+                let part = f.name_prefix_subfield();
                 let mut result = vec![q("match")];
                 if let Some(a) = f.mapping["fields"][&part]["analyzer"].as_str() {
                     for ty in ["match_phrase_prefix", "match_bool_prefix", "match"] {
@@ -556,14 +650,14 @@ fn clauses(f: &Field, name: &str, input: &str) -> Vec<Value> {
             "title" => vec![q("match_phrase_prefix"), q("match_bool_prefix"), q("match")],
             "address" => vec![q("match_bool_prefix"), q("match")],
             "path" => {
-                let lower = input.to_lowercase();
+                let lower = lowercase_term(input);
                 prefix_for(name, &lower)
                     .into_iter()
                     .chain(term_for(name, &lower))
                     .collect()
             }
             "email" => std::iter::once(q("match"))
-                .chain(prefix_for(name, &input.to_lowercase()))
+                .chain(prefix_for(name, &lowercase_term(input)))
                 .chain(f.exact_name(name).and_then(|n| term_for(&n, input)))
                 .collect(),
             _ => vec![q("match")],

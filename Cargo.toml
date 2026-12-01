@@ -14,5 +14,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 ring = "0.17"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+icu_casemap = "2.2"
+icu_properties = "2.2"
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

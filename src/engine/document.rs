@@ -268,7 +268,7 @@ impl Client {
                 .filter(|items| items.len() == batch.len());
             let Some(items) = items else {
                 let error = if response.json["errors"] == true {
-                    engine_error(response.status, response.json)
+                    response.into_error()
                 } else {
                     Error::InvalidResponse("bulk item count differs from request")
                 };
@@ -313,12 +313,20 @@ impl Client {
                 None => json!({ "_id": id }),
             })
             .collect::<Vec<_>>();
+        self.multi_get(index, &json!({ "docs": docs }), None).await
+    }
+
+    /// Execute a multi-get body. Leaving realtime unset uses the engine default.
+    pub async fn multi_get(&self, index: &str, body: &Value, realtime: Option<bool>) -> Result<Vec<Document>, Error> {
+        require_target(index)?;
+        object(body)?;
+        let query = realtime.map(|enabled| [("realtime", if enabled { "true" } else { "false" })]);
         let response = self
             .send(
                 Method::POST,
                 &target(index, "_mget")?,
-                &[],
-                Body::Json(&json!({ "docs": docs })),
+                query.as_ref().map_or(&[], |query| &query[..]),
+                Body::Json(body),
             )
             .await?;
         let docs = response.json["docs"]
@@ -333,7 +341,7 @@ impl Client {
                     .as_u64()
                     .and_then(|status| u16::try_from(status).ok())
                     .unwrap_or(response.status);
-                return Err(engine_error(status, doc.clone()));
+                return Err(response.diagnostics(engine_error(status, doc.clone())));
             }
             if doc["found"]
                 .as_bool()
@@ -400,7 +408,7 @@ impl Client {
             )
             .await?;
         if failed_shards(&response.json) {
-            return Err(engine_error(response.status, response.json));
+            return Err(response.into_error());
         }
         Ok(response.json)
     }
@@ -436,7 +444,7 @@ impl Client {
         }
         response.check()?;
         if failed_shards(&response.json) {
-            return Err(engine_error(response.status, response.json));
+            return Err(response.into_error());
         }
         Ok(response.json["result"] == "deleted")
     }

@@ -1,11 +1,12 @@
 //! Batch keyword searches and raw engine queries in a single NDJSON request.
-use super::Search;
+use super::{PreparedSemanticSearch, Search, SearchHits};
 use crate::analytics::Dashboard;
-use crate::engine::{Client, Error, Hit, MultiSearchRequest, Scan};
+use crate::engine::{Client, Error, Hit, MultiSearchRequest};
 use serde_json::{Value, json};
 
 enum Entry<'a> {
     Search(Box<Search<'a>>),
+    Semantic(Box<PreparedSemanticSearch<'a>>),
     Raw(Value),
     Analytics(Box<Dashboard<'a>>),
 }
@@ -60,6 +61,10 @@ impl<'a> MultiSearch<'a> {
             .push((name.into(), index.into(), Entry::Raw(query)));
         self
     }
+    pub fn semantic(&mut self, index: &str, name: &str, search: PreparedSemanticSearch<'a>) -> &mut Self {
+        self.entries.push((name.into(), index.into(), Entry::Semantic(Box::new(search))));
+        self
+    }
     pub fn analytics(&mut self, index: &str, name: &str, dashboard: Dashboard<'a>) -> &mut Self {
         self.entries.push((name.into(), index.into(), Entry::Analytics(Box::new(dashboard))));
         self
@@ -87,11 +92,11 @@ impl<'a> MultiSearch<'a> {
     pub fn format_response(&self, engine: crate::engine::Engine, raw: &Value) -> Result<MultiSearchResults, String> {
         super::response::check(raw)?;
         let responses = raw["responses"].as_array().ok_or("Expected multi-search responses.")?;
-        if responses.len() != self.entries.len() {
-            return Err("Multi-search response count differs from request.".into());
-        }
         let mut results = Vec::with_capacity(responses.len());
-        for ((name, _, entry), response) in self.entries.iter().zip(responses) {
+        let mut responses = responses.iter();
+        let mismatch = "Multi-search response count differs from request.";
+        for (name, _, entry) in &self.entries {
+            let response = responses.next().ok_or(mismatch)?;
             if !response.is_object() { return Err("Expected a search response object.".into()); }
             super::response::check(response)?;
             let value = match entry {
@@ -101,10 +106,17 @@ impl<'a> MultiSearch<'a> {
                         u16::try_from(status).map_err(|_| "Invalid HTTP status.")?)?
                 }
                 Entry::Raw(_) => super::response::summary(response),
+                Entry::Semantic(search) => {
+                    search.check_engine(engine).map_err(|error| error.to_string())?;
+                    let facets = if search.facets.is_some() { Some(responses.next().ok_or(mismatch)?) } else { None };
+                    let status = u16::try_from(response["status"].as_u64().unwrap_or(200)).map_err(|_| "Invalid HTTP status.")?;
+                    search.format(response, facets, status)?
+                }
                 Entry::Analytics(dashboard) => dashboard.format_response(response)?,
             };
             results.push((name.clone(), value));
         }
+        if responses.next().is_some() { return Err(mismatch.into()); }
         Ok(MultiSearchResults { results })
     }
 
@@ -119,19 +131,33 @@ impl<'a> MultiSearch<'a> {
                     (plan.request.value.clone(), Some((search, plan)))
                 }
                 Entry::Raw(raw) => (raw.clone(), None),
+                Entry::Semantic(search) => {
+                    search.check_engine(client.engine())?;
+                    (search.body().clone(), None)
+                }
                 Entry::Analytics(dashboard) => (dashboard.request().map_err(Error::Validation)?, None),
             };
             plans.push((name, entry, plan));
             requests.push(MultiSearchRequest::new(index, body));
+            if let Entry::Semantic(search) = entry && let Some(facets) = &search.facets {
+                requests.push(MultiSearchRequest::new(index, facets.clone()));
+            }
         }
         let responses = client.multi_search(&requests).await?;
         let mut results = Vec::with_capacity(responses.len());
-        for ((name, entry, plan), response) in plans.into_iter().zip(responses) {
+        let mut responses = responses.into_iter();
+        for (name, entry, plan) in plans {
+            let response = responses.next().ok_or(Error::InvalidResponse("missing multi-search result"))?;
             let raw = response.raw();
             let formatted = if let Some((search, plan)) = plan {
                 search
                     .format_compiled_response(raw, None, response.status(), &plan)
                     .map_err(Error::Validation)?
+            } else if let Entry::Semantic(search) = entry {
+                let facets = if search.facets.is_some() {
+                    Some(responses.next().ok_or(Error::InvalidResponse("missing semantic facet result"))?)
+                } else { None };
+                search.format(raw, facets.as_ref().map(|r| r.raw()), response.status()).map_err(Error::Validation)?
             } else if let Entry::Analytics(dashboard) = entry {
                 dashboard.format_response(raw).map_err(Error::Validation)?
             } else {
@@ -147,7 +173,7 @@ impl<'a> MultiSearch<'a> {
 pub struct MultiSearchHits<'b, 'a> {
     entries: std::slice::Iter<'b, (String, String, Entry<'a>)>,
     client: &'b Client,
-    scan: Option<Scan>,
+    scan: Option<SearchHits>,
     finished: bool,
 }
 
@@ -162,7 +188,7 @@ impl MultiSearchHits<'_, '_> {
         if self.finished { return Ok(None); }
         loop {
             if let Some(scan) = &mut self.scan {
-                match scan.next_hit().await {
+                match scan.next_document().await {
                     Ok(Some(hit)) => return Ok(Some(hit)),
                     Ok(None) => self.scan = None,
                     Err(error) => { self.finished = true; return Err(error); }
@@ -170,15 +196,17 @@ impl MultiSearchHits<'_, '_> {
             }
             let Some((_, index, entry)) = self.entries.next() else { return Ok(None); };
             self.finished = true;
-            let mut body = match entry {
-                Entry::Search(search) => search.bound_to(self.client.engine()).compile(false)
-                    .map_err(Error::Validation)?.request.value,
-                Entry::Raw(raw) => raw.clone(),
-                Entry::Analytics(_) => { self.finished = false; continue; },
+            let scan = match entry {
+                Entry::Search(search) => search.lazy(self.client, index, 500).await?,
+                Entry::Semantic(search) => search.lazy(self.client, index).await?,
+                Entry::Raw(raw) => {
+                    let mut body = raw.clone();
+                    body.as_object_mut().ok_or(Error::InvalidInput("expected a search body object"))?.remove("size");
+                    SearchHits::raw(self.client.start_scan(index, &body, "1m").await?)
+                }
+                Entry::Analytics(_) => { self.finished = false; continue; }
             };
-            let options = body.as_object_mut().ok_or(Error::InvalidInput("expected a search body object"))?;
-            options.remove("size");
-            self.scan = Some(self.client.start_scan(index, &body, "1m").await?);
+            self.scan = Some(scan);
             self.finished = false;
         }
     }

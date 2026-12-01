@@ -1,4 +1,46 @@
 //! Date operands in a query support date math in addition to the mapping formats.
+use chrono::{DateTime, FixedOffset};
+use serde_json::{Value, json};
+
+impl super::Field {
+    /// Encode a timestamp for a mapped date or date-range bound.
+    pub fn date_for_write(&self, value: &DateTime<FixedOffset>) -> Result<Value, String> {
+        if !matches!(self.ty(), "date" | "date_nanos" | "date_range") {
+            return Err(format!("Field {} is not a date or date range.", self.name));
+        }
+        let formats = self.mapping["format"]
+            .as_str()
+            .unwrap_or("strict_date_optional_time");
+        for format in formats.split("||") {
+            let pattern = match format {
+                "epoch_second" => return Ok(json!(value.timestamp())),
+                "epoch_millis" => return Ok(json!(value.timestamp_millis())),
+                "strict_date_optional_time"
+                | "strict_date_optional_time_nanos"
+                | "date_optional_time" => {
+                    if self.kind() == "date_time"
+                        || (self.kind() == "date" && self.mapping["meta"]["type"] != "date")
+                    {
+                        "%Y-%m-%dT%H:%M:%S%.6f%:z"
+                    } else {
+                        "%Y-%m-%d"
+                    }
+                }
+                "date" | "strict_date" | "yyyy-MM-dd" | "uuuu-MM-dd" | "strict_year_month_day" => {
+                    "%Y-%m-%d"
+                }
+                "yyyy" | "uuuu" | "strict_year" => "%Y",
+                "dd/MM/yyyy" | "dd/MM/uuuu" => "%d/%m/%Y",
+                "MM/dd/yyyy" => "%m/%d/%Y",
+                "yyyy/MM/dd" => "%Y/%m/%d",
+                _ => continue,
+            };
+            return Ok(json!(value.format(pattern).to_string()));
+        }
+        Err(format!("Field {} has no supported date format.", self.name))
+    }
+}
+
 pub(super) fn date_operand(value: &str, format: Option<&str>) -> bool {
     if let Some(math) = value.strip_prefix("now") {
         return date_math(math);

@@ -1,6 +1,8 @@
 //! Analytics widgets over an explicit time window.
 mod breakdown;
 mod dashboard;
+mod grouped_trend;
+pub use grouped_trend::GroupedTrend;
 mod grouped_metrics;
 use crate::search::aggregation::{date_string, date_format};
 pub use breakdown::{Breakdown, Direction, MultiBreakdown};
@@ -8,6 +10,7 @@ pub use dashboard::{Dashboard, Widget};
 pub use grouped_metrics::{GroupedMetric, GroupedMetrics};
 mod period;
 mod request;
+mod execute;
 mod recipe;
 pub use recipe::QueryRecipe;
 mod heatmap;
@@ -82,14 +85,22 @@ impl Kpi<'_> {
     fn aggregation_name(&self) -> String { aggregation_name(self.name) }
 
     pub fn aggregation(&self) -> Value {
-        window(self.name, self.date_field, self.from, self.to, json!({"metric": self.metric.aggregation()}))
+        self.aggregation_scoped(&Scopes::default())
+    }
+
+    fn aggregation_scoped(&self, scopes:&Scopes) -> Value {
+        window(self.name, self.date_field, self.from, self.to, scopes.enter(self.date_field,self.metric.parts().1,json!({"metric": self.metric.aggregation()})))
     }
 
     pub fn extract(&self, aggregations: &Value) -> Value {
+        self.extract_scoped(&Scopes::default(), aggregations)
+    }
+
+    fn extract_scoped(&self, scopes:&Scopes, aggregations: &Value) -> Value {
         let bucket = &aggregations[self.aggregation_name()];
         let (metric,field) = self.metric.parts();
         json!({"type":"kpi","metric":metric,"field":field,
-            "value":self.metric.value(&bucket["metric"]),
+            "value":self.metric.value(&scopes.read(self.date_field,field,bucket)["metric"]),
             "count":bucket["doc_count"].as_u64().unwrap_or(0)})
     }
 }
@@ -97,7 +108,11 @@ impl Kpi<'_> {
 impl Kpi<'_> {
     /// Compare the current KPI with an explicit, independently scoped window.
     pub fn delta_aggregation(&self, previous_from: &str, previous_to: &str) -> Value {
-        let window = |name, from, to| Kpi { name, from, to, ..*self }.aggregation()[name].clone();
+        self.delta_aggregation_scoped(&Scopes::default(), previous_from, previous_to)
+    }
+
+    fn delta_aggregation_scoped(&self, scopes:&Scopes, previous_from: &str, previous_to: &str) -> Value {
+        let window = |name, from, to| Kpi { name, from, to, ..*self }.aggregation_scoped(scopes)[name].clone();
         json!({(self.aggregation_name()): {
             "filter": {"match_all": {}},
             "aggs": {"current":window("current",self.from,self.to),
@@ -106,9 +121,13 @@ impl Kpi<'_> {
     }
 
     pub fn extract_delta(&self, aggregations: &Value) -> Value {
+        self.extract_delta_scoped(&Scopes::default(), aggregations)
+    }
+
+    fn extract_delta_scoped(&self, scopes:&Scopes, aggregations: &Value) -> Value {
         let bucket = &aggregations[self.aggregation_name()];
-        let current = self.metric.value(&bucket["current"]["metric"]);
-        let previous = self.metric.value(&bucket["previous"]["metric"]);
+        let current = self.metric.value(&scopes.read(self.date_field,self.metric.parts().1,&bucket["current"])["metric"]);
+        let previous = self.metric.value(&scopes.read(self.date_field,self.metric.parts().1,&bucket["previous"])["metric"]);
         let change = current.as_f64().zip(previous.as_f64()).and_then(|(c,p)| {
             if p == 0.0 { return None; }
             let diff = c-p;
@@ -156,15 +175,23 @@ pub struct NumericSummary<'a> {
 
 impl NumericSummary<'_> {
     pub fn aggregation(&self) -> Value {
+        self.aggregation_scoped(&Scopes::default())
+    }
+
+    fn aggregation_scoped(&self, scopes:&Scopes) -> Value {
         let aggs = match self.kind {
             SummaryKind::Stats => json!({"stats":{"stats":{"field":self.field}}}),
             SummaryKind::Percentiles(p) => json!({"metric":{"percentiles":{"field":self.field,"percents":p}}}),
         };
-        window(self.name,self.date_field,self.from,self.to,aggs)
+        window(self.name,self.date_field,self.from,self.to,scopes.enter(self.date_field,self.field,aggs))
     }
 
     pub fn extract(&self, aggregations: &Value) -> Value {
-        let bucket = &aggregations[aggregation_name(self.name)];
+        self.extract_scoped(&Scopes::default(), aggregations)
+    }
+
+    fn extract_scoped(&self, scopes:&Scopes, aggregations: &Value) -> Value {
+        let bucket = scopes.read(self.date_field,self.field,&aggregations[aggregation_name(self.name)]);
         match self.kind {
             SummaryKind::Stats => {
                 let stats = &bucket["stats"];
@@ -203,15 +230,23 @@ pub struct Histogram<'a> {
 
 impl Histogram<'_> {
     pub fn aggregation(&self) -> Value {
+        self.aggregation_scoped(&Scopes::default())
+    }
+
+    fn aggregation_scoped(&self, scopes:&Scopes) -> Value {
         let mut buckets = json!({"histogram":{"field":self.field,"interval":self.interval.get(),"min_doc_count":1}});
         if let Some(metric) = self.metric {
-            buckets["aggs"] = json!({"metric":metric.aggregation()});
+            buckets["aggs"] = scopes.enter(self.field,metric.parts().1,json!({"metric":metric.aggregation()}));
         }
-        window(self.name,self.date_field,self.from,self.to,json!({"buckets":buckets}))
+        window(self.name,self.date_field,self.from,self.to,scopes.enter(self.date_field,self.field,json!({"buckets":buckets})))
     }
 
     pub fn extract(&self, aggregations: &Value) -> Result<Value, &'static str> {
-        let raw = &aggregations[aggregation_name(self.name)]["buckets"]["buckets"];
+        self.extract_scoped(&Scopes::default(), aggregations)
+    }
+
+    fn extract_scoped(&self, scopes:&Scopes, aggregations: &Value) -> Result<Value, &'static str> {
+        let raw = &scopes.read(self.date_field,self.field,&aggregations[aggregation_name(self.name)])["buckets"]["buckets"];
         let buckets = match raw {
             Value::Null => &[][..],
             Value::Array(buckets) => buckets.as_slice(),
@@ -226,7 +261,7 @@ impl Histogram<'_> {
                 let count = bucket["doc_count"].as_u64().unwrap_or(0);
                 if count == 0 { continue; }
                 let key = &bucket["key"];
-                let value = metric.value(&bucket["metric"]);
+                let value = metric.value(&scopes.read(self.field,field,bucket)["metric"]);
                 rows.push(json!({"key":key,"value":value,"count":count}));
                 series.push(json!({"label":key,"value":value,"count":count}));
             }
@@ -311,16 +346,24 @@ return dates;";
 
 impl Trend<'_> {
     pub fn aggregation(&self) -> Value {
+        self.aggregation_scoped(&Scopes::default())
+    }
+
+    fn aggregation_scoped(&self, scopes:&Scopes) -> Value {
         let from = date_string(self.from);
         let to = date_string(self.to);
         let hist = window_histogram(self.date_field, self.from, self.to, self.interval, self.time_zone, self.min_doc_count);
         window(self.name,self.date_field,&from,&to,json!({"series":{
-            "date_histogram":hist,"aggs":{"metric":self.metric.aggregation()}
+            "date_histogram":hist,"aggs":scopes.enter(self.date_field,self.metric.parts().1,json!({"metric":self.metric.aggregation()}))
         }}))
     }
 
     pub fn cumulative_aggregation(&self) -> Value {
-        let mut aggregation = self.aggregation();
+        self.cumulative_aggregation_scoped(&Scopes::default())
+    }
+
+    fn cumulative_aggregation_scoped(&self, scopes:&Scopes) -> Value {
+        let mut aggregation = self.aggregation_scoped(scopes);
         let series = &mut aggregation[aggregation_name(self.name)]["aggs"]["series"];
         series["date_histogram"]["min_doc_count"] = json!(0);
         let path = match self.metric {
@@ -328,24 +371,32 @@ impl Trend<'_> {
             Metric::Median(_) => "metric.50",
             _ => "metric",
         };
-        series["aggs"]["cumulative"] = json!({"cumulative_sum":{"buckets_path":path}});
+        series["aggs"]["cumulative"] = json!({"cumulative_sum":{"buckets_path":format!("{}{path}",scopes.path(self.date_field,self.metric.parts().1))}});
         aggregation
     }
 
     pub fn extract(&self, aggregations: &Value) -> Value {
-        self.series(aggregations, false)
+        self.extract_scoped(&Scopes::default(), aggregations)
+    }
+
+    fn extract_scoped(&self, scopes:&Scopes, aggregations: &Value) -> Value {
+        self.series(scopes,aggregations, false)
     }
 
     pub fn extract_cumulative(&self, aggregations: &Value) -> Value {
-        self.series(aggregations, true)
+        self.extract_cumulative_scoped(&Scopes::default(), aggregations)
     }
 
-    fn series(&self, aggregations: &Value, cumulative: bool) -> Value {
+    fn extract_cumulative_scoped(&self, scopes:&Scopes, aggregations: &Value) -> Value {
+        self.series(scopes,aggregations, true)
+    }
+
+    fn series(&self, scopes:&Scopes, aggregations: &Value, cumulative: bool) -> Value {
         let (_,_,interval) = self.interval.parts();
         let (metric,field) = self.metric.parts();
         let buckets = aggregations[aggregation_name(self.name)]["series"]["buckets"].as_array();
         let series:Vec<_> = buckets.into_iter().flatten().map(|b|json!({
-            "label":b["key_as_string"],"value":if cumulative { Metric::Sum("").value(&b["cumulative"]) } else { self.metric.value(&b["metric"]) }
+            "label":b["key_as_string"],"value":if cumulative { Metric::Sum("").value(&b["cumulative"]) } else { self.metric.value(&scopes.read(self.date_field,field,b)["metric"]) }
         })).collect();
         json!({"type":if cumulative { "cumulative" } else { "trend" },"metric":metric,"field":field,"interval":interval,"series":series})
     }
@@ -396,18 +447,26 @@ pub struct Geo<'a> {
 
 impl Geo<'_> {
     pub fn aggregation(&self) -> Result<Value, &'static str> {
+        self.aggregation_scoped(&Scopes::default())
+    }
+
+    fn aggregation_scoped(&self, scopes:&Scopes) -> Result<Value, &'static str> {
         if !(1..=12).contains(&self.precision) { return Err("Geohash precision must be between 1 and 12"); }
         let mut grid = json!({"field":self.field,"precision":self.precision});
         if let Some(size) = self.size { grid["size"] = json!(size.get()); }
-        Ok(window(self.name,self.date_field,self.from,self.to,json!({"grid":{
-            "geohash_grid":grid,"aggs":{"metric":self.metric.aggregation()}
-        }})))
+        Ok(window(self.name,self.date_field,self.from,self.to,scopes.enter(self.date_field,self.field,json!({"grid":{
+            "geohash_grid":grid,"aggs":scopes.enter(self.field,self.metric.parts().1,json!({"metric":self.metric.aggregation()}))
+        }}))))
     }
 
     pub fn extract(&self, aggregations: &Value) -> Value {
-        let grid = &aggregations[aggregation_name(self.name)]["grid"]["buckets"];
+        self.extract_scoped(&Scopes::default(), aggregations)
+    }
+
+    fn extract_scoped(&self, scopes:&Scopes, aggregations: &Value) -> Value {
+        let grid = &scopes.read(self.date_field,self.field,&aggregations[aggregation_name(self.name)])["grid"]["buckets"];
         let buckets:Vec<_> = grid.as_array().into_iter().flatten().map(|b|json!({
-            "geohash":b["key"],"value":self.metric.value(&b["metric"]),"count":b["doc_count"].as_u64().unwrap_or(0)
+            "geohash":b["key"],"value":self.metric.value(&scopes.read(self.field,self.metric.parts().1,b)["metric"]),"count":b["doc_count"].as_u64().unwrap_or(0)
         })).collect();
         json!({"type":"geo","metric":self.metric.parts().0,"field":self.field,"precision":self.precision,"buckets":buckets})
     }
