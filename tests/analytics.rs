@@ -149,3 +149,64 @@ fn named_periods_follow_local_calendar_transitions() {
         assert_eq!((from.to_rfc3339(),to.to_rfc3339()),(expected_from.into(),expected_to.into()));
     }
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+async fn event_funnel_and_geo_cells() -> Result<(),Box<dyn std::error::Error>> {
+    use sigmie::{engine::{Client,Document,Engine,Refresh}, analytics::{Funnel,Geo},search::{Field,Properties,parse_filter}};
+    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?,Engine::Elasticsearch)?;
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let index = format!("sigmie-events-{}-{nonce}",std::process::id());
+    client.create_index(&index,&json!({"number_of_replicas":0}),&json!({"properties":{
+        "created_at":{"type":"date"},"location":{"type":"geo_point"},"event":{"type":"keyword"}
+    }})).await?;
+    let result = async {
+        let mut docs = Vec::new();
+        for (i,(day,event)) in [(1,"visit"),(1,"visit"),(2,"visit"),(2,"visit"),(2,"signup"),(3,"signup"),(3,"paid")].into_iter().enumerate() {
+            let mut doc=json!({"event":event,"created_at":format!("2024-01-{day:02}")});
+            match i {
+                0 | 1 => doc["location"]=json!({"lat":52.37,"lon":4.90}),
+                2 => doc["location"]=json!({"lat":40.71,"lon":-74.0}),
+                _ => {}
+            }
+            docs.push(Document::new(doc));
+        }
+        client.collection(&index).with_refresh(Refresh::Immediate).merge(&docs).await?;
+        let props=Properties::new([Field::new("event","keyword")]);
+        let mut steps=Vec::new();
+        for (label,filter) in [("visited","event:'visit'"),("signed","event:'signup'"),("paid","event:'paid'")] {
+            steps.push((label,parse_filter(&props,filter)?.strict()?));
+        }
+        let funnel=Funnel{name:"signup",date_field:"created_at",from:"2024-01-01",to:"2024-01-04",steps};
+        let geo=Geo{name:"areas",date_field:funnel.date_field,from:funnel.from,to:funnel.to,field:"location",
+            precision:5,size:None,metric:Metric::CountDocumentsWith("created_at")};
+        let mut aggs=funnel.aggregation();
+        aggs["areas"]=geo.aggregation()?["areas"].clone();
+        let response=client.search(&index,&json!({"size":0,"aggs":aggs})).await?;
+        let a=&response.raw()["aggregations"];
+        Ok::<_,Box<dyn std::error::Error>>((funnel.extract(a),geo.extract(a)))
+    }.await;
+    let cleanup=client.delete_index(&index).await;
+    let (funnel,geo)=result?;
+    cleanup?;
+    assert_eq!(funnel,json!({"type":"funnel","steps":[
+        {"label":"visited","count":4,"conversion":1.0,"step_conversion":1.0},
+        {"label":"signed","count":2,"conversion":0.5,"step_conversion":0.5},
+        {"label":"paid","count":1,"conversion":0.25,"step_conversion":0.5}
+    ]}));
+    assert_eq!(geo["type"],"geo");
+    let cells=geo["buckets"].as_array().unwrap();
+    assert_eq!(cells.iter().map(|b|b["count"].as_u64().unwrap()).collect::<Vec<_>>(),[2,1]);
+    Ok(())
+}
+
+#[test]
+fn empty_first_funnel_step_has_no_conversion_rate() {
+    use sigmie::analytics::Funnel;
+    let funnel=Funnel{name:"steps",date_field:"date",from:"2024-01-01",to:"2024-01-04",
+        steps:vec![("first",json!({})),("second",json!({})),("third",json!({}))]};
+    let result=funnel.extract(&json!({"steps":{"step_1":{"doc_count":2},"step_2":{"doc_count":1}}}));
+    assert!(result["steps"][1]["conversion"].is_null());
+    assert!(result["steps"][1]["step_conversion"].is_null());
+    assert_eq!(result["steps"][2]["step_conversion"],0.5);
+}

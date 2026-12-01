@@ -320,3 +320,65 @@ return dates;";
         json!({"type":if cumulative { "cumulative" } else { "trend" },"metric":metric,"field":field,"interval":interval,"series":series})
     }
 }
+
+pub struct Funnel<'a> {
+    pub name: &'a str,
+    pub date_field: &'a str,
+    pub from: &'a str,
+    pub to: &'a str,
+    pub steps: Vec<(&'a str, Value)>,
+}
+
+impl Funnel<'_> {
+    pub fn aggregation(&self) -> Value {
+        let mut steps = serde_json::Map::new();
+        for (i, (_, query)) in self.steps.iter().enumerate() {
+            steps.insert(format!("step_{i}"), json!({"filter":query}));
+        }
+        window(self.name, self.date_field, self.from, self.to, Value::Object(steps))
+    }
+
+    pub fn extract(&self, aggregations: &Value) -> Value {
+        let scope = &aggregations[aggregation_name(self.name)];
+        let first = scope["step_0"]["doc_count"].as_u64().unwrap_or(0);
+        let mut previous = first;
+        let mut rows = Vec::with_capacity(self.steps.len());
+        for (i, (label, _)) in self.steps.iter().enumerate() {
+            let count = scope[format!("step_{i}")]["doc_count"].as_u64().unwrap_or(0);
+            let ratio = |base| (base != 0).then(|| count as f64 / base as f64);
+            rows.push(json!({"label":label,"count":count,"conversion":ratio(first),"step_conversion":ratio(previous)}));
+            previous = count;
+        }
+        json!({"type":"funnel","steps":rows})
+    }
+}
+
+pub struct Geo<'a> {
+    pub name: &'a str,
+    pub date_field: &'a str,
+    pub from: &'a str,
+    pub to: &'a str,
+    pub field: &'a str,
+    pub precision: u8,
+    pub size: Option<std::num::NonZeroU32>,
+    pub metric: Metric<'a>,
+}
+
+impl Geo<'_> {
+    pub fn aggregation(&self) -> Result<Value, &'static str> {
+        if !(1..=12).contains(&self.precision) { return Err("Geohash precision must be between 1 and 12"); }
+        let mut grid = json!({"field":self.field,"precision":self.precision});
+        if let Some(size) = self.size { grid["size"] = json!(size.get()); }
+        Ok(window(self.name,self.date_field,self.from,self.to,json!({"grid":{
+            "geohash_grid":grid,"aggs":{"metric":self.metric.aggregation()}
+        }})))
+    }
+
+    pub fn extract(&self, aggregations: &Value) -> Value {
+        let grid = &aggregations[aggregation_name(self.name)]["grid"]["buckets"];
+        let buckets:Vec<_> = grid.as_array().into_iter().flatten().map(|b|json!({
+            "geohash":b["key"],"value":self.metric.value(&b["metric"]),"count":b["doc_count"].as_u64().unwrap_or(0)
+        })).collect();
+        json!({"type":"geo","metric":self.metric.parts().0,"field":self.field,"precision":self.precision,"buckets":buckets})
+    }
+}
