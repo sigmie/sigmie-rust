@@ -368,3 +368,80 @@ fn table_resolves_sort_and_preserves_source_objects() {
     assert_eq!(Table {sort:Some("date:asc title:desc"),..table}.aggregation(&props).unwrap_err(),
         "Table sort must contain exactly one field.");
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+async fn dashboard_and_rows_share_a_multi_search() -> Result<(),Box<dyn std::error::Error>> {
+    use sigmie::analytics::{Breakdown, Dashboard, Direction, Widget};
+    use sigmie::engine::{Client, Document, Engine, Refresh};
+    use sigmie::search::MultiSearch;
+    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?,Engine::Elasticsearch)?;
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let index = format!("sigmie-dashboard-{}-{nonce}",std::process::id());
+    client.create_index(&index,&json!({"number_of_replicas":0}),&json!({"properties":{
+        "created_at":{"type":"date"},"amount":{"type":"integer"},"product":{"type":"keyword"}
+    }})).await?;
+    let result = async {
+        let documents = [(1,100,"A"),(1,50,"B"),(2,200,"A"),(3,30,"B"),(3,70,"A")].map(|(day,amount,product)|
+            Document::new(json!({"created_at":format!("2024-01-{day:02}"),"amount":amount,"product":product})));
+        client.collection(&index).with_refresh(Refresh::Immediate).merge(&documents).await?;
+        let configure = |dashboard: &mut Dashboard<'static>| {
+            let kpi = Kpi {name:"revenue", date_field:"created_at", from:"2024-01-01", to:"2024-01-04", metric:Metric::Sum("amount")};
+            let breakdown = Breakdown {name:"top_products", date_field:kpi.date_field, from:kpi.from, to:kpi.to,
+                group_by:"product", metric:kpi.metric, limit:10u32.try_into().unwrap(), direction:Direction::Descending};
+            let counts = Breakdown {name:"count_products",metric:Metric::CountDocumentsWith("created_at"),..breakdown};
+            let sliced = Breakdown {name:"only_a", ..breakdown};
+            let delta = Kpi {name:"a_revenue",from:"2024-01-02",..kpi};
+            dashboard.add_filtered(Widget::Breakdown(sliced),json!({"term":{"product":"A"}}));
+            dashboard.add_filtered(Widget::Delta(delta,"2023-12-31","2024-01-02"), json!({"term":{"product":"A"}}));
+            dashboard.add(Widget::Kpi(kpi)).add(Widget::Breakdown(counts)).add(Widget::Breakdown(breakdown));
+        };
+        let mut dashboard = Dashboard::default();
+        configure(&mut dashboard);
+        let mut batch = MultiSearch::new();
+        batch.raw(&index,"unformatted",dashboard.request()?).raw(&index,"rows",json!({"size":2}));
+        let raw = batch.execute(&client).await?;
+        let expected = dashboard.format_response(&raw.results[0].1)?;
+        assert_eq!(expected["revenue"]["value"],450.0);
+        let sliced = expected["only_a"]["rows"].as_array().unwrap();
+        assert_eq!(sliced.len(),1);
+        assert_eq!(sliced[0]["key"],"A");
+        assert_eq!(sliced[0]["value"],370.0);
+        let delta = &expected["a_revenue"];
+        assert_eq!((delta["value"].as_f64(),delta["previous"].as_f64(),delta["change_pct"].as_f64()),
+            (Some(270.),Some(100.),Some(170.)));
+        let rows = &expected["top_products"]["rows"];
+        assert_eq!(rows[0],json!({"key":"A","value":370.0,"count":3,"population":{
+            "document_count":3,"value_count":3,"field":"amount"}}));
+        assert_eq!(rows[1]["key"],"B");
+        assert_eq!(rows[1]["value"],80.0);
+        let counts = &expected["count_products"]["rows"][0]["population"];
+        assert_eq!(counts["document_count"],3);
+        assert_eq!(counts["value_count"],3);
+        assert_eq!(raw.results[1].1["hits"]["hits"].as_array().unwrap().len(),2);
+        let mut mixed = MultiSearch::new();
+        mixed.new_analytics(&index,"metrics",configure).raw(&index,"rows",json!({"size":2}));
+        let formatted = mixed.execute(&client).await?;
+        assert_eq!(formatted.results[0].1, expected);
+        assert_eq!(formatted.hits().len(),2);
+        let mut count = 0;
+        mixed.each(&client, |_| count += 1).await?;
+        assert_eq!(count,5);
+        Ok::<(),Box<dyn std::error::Error>>(())
+    }.await;
+    client.delete_index(&index).await?;
+    result
+}
+
+#[test]
+fn breakdown_preserves_integer_ranks_and_tie_order() {
+    use sigmie::analytics::{Breakdown, Direction, Scopes};
+    let widget = Breakdown {name:"rank",date_field:"date",from:"2024-01-01",to:"2024-02-01",
+        group_by:"code",metric:Metric::CountDocumentsWith("date"),limit:10u32.try_into().unwrap(),
+        direction:Direction::Descending};
+    let counts = [("a",9007199254740992_u64),("z",9007199254740993),("10",1),("2",1)];
+    let buckets=counts.map(|(key,count)|json!({"key":key,"metric":{"doc_count":count},"doc_count":count}));
+    let ranked=widget.extract(&Scopes::default(), &json!({"rank":{"groups":{"buckets":buckets}}}));
+    let keys:Vec<_>=ranked["rows"].as_array().unwrap().iter().map(|r|&r["key"]).collect();
+    assert_eq!(json!(keys),json!(["z","a","10","2"]));
+}

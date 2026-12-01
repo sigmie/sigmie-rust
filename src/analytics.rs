@@ -1,4 +1,8 @@
 //! Analytics widgets over an explicit time window.
+mod breakdown;
+mod dashboard;
+pub use breakdown::{Breakdown, Direction};
+pub use dashboard::{Dashboard, Widget};
 mod period;
 mod heatmap;
 mod retention;
@@ -393,5 +397,14 @@ impl Geo<'_> {
             "geohash":b["key"],"value":self.metric.value(&b["metric"]),"count":b["doc_count"].as_u64().unwrap_or(0)
         })).collect();
         json!({"type":"geo","metric":self.metric.parts().0,"field":self.field,"precision":self.precision,"buckets":buckets})
+    }
+}
+
+fn terms_key(bucket: &Value) -> Value {
+    match bucket["key_as_string"].as_str() {
+        Some("true") => json!(true),
+        Some("false") => json!(false),
+        Some(s) => json!(s),
+        None => bucket["key"].clone(),
     }
 }

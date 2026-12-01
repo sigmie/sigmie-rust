@@ -1,6 +1,6 @@
 use super::{Field, Properties};
 use serde_json::{Value, json};
-pub(super) fn check(v: &Value) -> Result<(), String> {
+pub(crate) fn check(v: &Value) -> Result<(), String> {
     let shards = &v["_shards"];
     let clusters = &v["_clusters"];
     if !v["error"].is_null() {

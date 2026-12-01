@@ -1,11 +1,13 @@
 //! Batch keyword searches and raw engine queries in a single NDJSON request.
 use super::Search;
+use crate::analytics::Dashboard;
 use crate::engine::{Client, Error, Hit, MultiSearchRequest, Scan};
 use serde_json::{Value, json};
 
 enum Entry<'a> {
     Search(Box<Search<'a>>),
     Raw(Value),
+    Analytics(Box<Dashboard<'a>>),
 }
 #[derive(Default)]
 pub struct MultiSearch<'a> {
@@ -58,6 +60,17 @@ impl<'a> MultiSearch<'a> {
             .push((name.into(), index.into(), Entry::Raw(query)));
         self
     }
+    pub fn analytics(&mut self, index: &str, name: &str, dashboard: Dashboard<'a>) -> &mut Self {
+        self.entries.push((name.into(), index.into(), Entry::Analytics(Box::new(dashboard))));
+        self
+    }
+
+    pub fn new_analytics(&mut self, index: &str, name: &str, configure: impl FnOnce(&mut Dashboard<'a>)) -> &mut Self {
+        let mut dashboard = Dashboard::default();
+        configure(&mut dashboard);
+        self.analytics(index, name, dashboard)
+    }
+
     /// Iterate over entries in insertion order. The first request occurs on `next_hit`.
     pub fn lazy<'b>(&'b self, client: &'b Client) -> MultiSearchHits<'b, 'a> {
         MultiSearchHits { entries: self.entries.iter(), client, scan: None, finished: false }
@@ -88,6 +101,7 @@ impl<'a> MultiSearch<'a> {
                         u16::try_from(status).map_err(|_| "Invalid HTTP status.")?)?
                 }
                 Entry::Raw(_) => super::response::summary(response),
+                Entry::Analytics(dashboard) => dashboard.format_response(response)?,
             };
             results.push((name.clone(), value));
         }
@@ -105,18 +119,21 @@ impl<'a> MultiSearch<'a> {
                     (plan.request.value.clone(), Some((search, plan)))
                 }
                 Entry::Raw(raw) => (raw.clone(), None),
+                Entry::Analytics(dashboard) => (dashboard.request().map_err(Error::Validation)?, None),
             };
-            plans.push((name, plan));
+            plans.push((name, entry, plan));
             requests.push(MultiSearchRequest::new(index, body));
         }
         let responses = client.multi_search(&requests).await?;
         let mut results = Vec::with_capacity(responses.len());
-        for ((name, plan), response) in plans.into_iter().zip(responses) {
+        for ((name, entry, plan), response) in plans.into_iter().zip(responses) {
             let raw = response.raw();
             let formatted = if let Some((search, plan)) = plan {
                 search
                     .format_compiled_response(raw, None, response.status(), &plan)
                     .map_err(Error::Validation)?
+            } else if let Entry::Analytics(dashboard) = entry {
+                dashboard.format_response(raw).map_err(Error::Validation)?
             } else {
                 raw.clone()
             };
@@ -157,6 +174,7 @@ impl MultiSearchHits<'_, '_> {
                 Entry::Search(search) => search.bound_to(self.client.engine()).compile(false)
                     .map_err(Error::Validation)?.request.value,
                 Entry::Raw(raw) => raw.clone(),
+                Entry::Analytics(_) => { self.finished = false; continue; },
             };
             let options = body.as_object_mut().ok_or(Error::InvalidInput("expected a search body object"))?;
             options.remove("size");

@@ -32,6 +32,10 @@ impl Scopes {
         wrappers
     }
 
+    pub(super) fn path(&self, from: &str, to: &str) -> String {
+        self.wrappers(from, to).into_iter().map(|(name, _)| format!("{name}>")).collect()
+    }
+
     pub(super) fn insert(&self, aggs: &mut Value, from: &str, to: &str, name: &str, bucket: Value) {
         let map = self.entered_map(aggs, from, to);
         map[name] = bucket;
@@ -87,21 +91,15 @@ impl Heatmap<'_> {
     }
 
     pub fn extract(&self, scopes:&Scopes, aggregations:&Value) -> Value {
-        fn key(bucket: &Value) -> Value {
-            match bucket["key_as_string"].as_str() {
-                Some("true") => json!(true), Some("false") => json!(false),
-                Some(s) => json!(s), None => bucket["key"].clone(),
-            }
-        }
         let (metric,field) = self.metric.parts();
         let scoped = scopes.read(self.date_field,self.row_field,&aggregations[aggregation_name(self.name)]);
         let rows: Vec<_> = scoped["rows"]["buckets"].as_array().into_iter().flatten().map(|row|{
             let scoped = scopes.read(self.row_field,self.col_field,row);
             let cells: Vec<_> = scoped["cols"]["buckets"].as_array().into_iter().flatten().map(|col|{
                 let value=self.metric.value(&scopes.read(self.col_field,field,col)["metric"]);
-                json!({"key":key(col),"count":col["doc_count"],"value":value})
+                json!({"key":super::terms_key(col),"count":col["doc_count"],"value":value})
             }).collect();
-            json!({"key":key(row),"count":row["doc_count"],"cells":cells})
+            json!({"key":super::terms_key(row),"count":row["doc_count"],"cells":cells})
         }).collect();
         json!({"type":"heatmap","metric":metric,"field":field,"row_field":self.row_field,"col_field":self.col_field,"rows":rows})
     }

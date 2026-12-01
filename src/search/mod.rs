@@ -9,6 +9,7 @@ mod inner_hits;
 mod mapping;
 pub mod query;
 mod response;
+pub(crate) use response::check as check_response;
 mod sort;
 mod validation;
 pub use builder::Search;
