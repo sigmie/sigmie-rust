@@ -40,6 +40,8 @@ The test comments identify the Rust check for each PHP method below.
 
 ### HttpAddressedTest
 
+- `a_cloud_id_keeps_the_elasticsearch_port`
+- `test_create_for_cloud_rejects_a_missing_elasticsearch_id`
 - `test_a_rollover_with_unmet_conditions_returns_its_status`
 - `test_an_unfollowed_redirect_is_a_failed_request`
 - `test_audit_date_math_slash_stays_inside_the_index_path_segment`
@@ -61,6 +63,11 @@ The test comments identify the Rust check for each PHP method below.
 - `test_unsigned_long_sort_values_preserve_every_digit`
 - `test_unsuccessful_opensearch_pit_close_is_reported`
 - `test_update_by_query_reports_conflicts_without_item_errors`
+
+### HttpTest
+
+- `create_for_cloud_returns_sigmie_instance`
+- `create_for_serverless_returns_sigmie_instance`
 
 ### IndexActionsTest
 
@@ -97,7 +104,7 @@ The [collection write tests](../collection/README.md) cover validation, embeddin
 | Area | Remaining work |
 | --- | --- |
 | Collection shape | Port the independent in-memory PHP collection utilities and keyed-array conversions used by PHP consumers. The engine collection returns Rust vectors. |
-| Connection management | Port multi-node selection and health tracking, Elastic Cloud ID parsing, and serverless-specific behavior. The client accepts one HTTP or HTTPS endpoint and a caller-configured HTTP client. |
+| Connection management | Port multi-node selection and health tracking. Cloud and serverless constructors use an API key. Serverless rebuild behavior has wire-test coverage. |
 | Search formatting | Port PHP-specific named result grouping, formatter injection, and conversion of raw inner hits into Sigmie match lists. The client preserves each search response and its raw hit metadata. |
 | Administrative coverage | Run the remaining PHP transport, mapping, template, rebuild, and resource cases against Rust equivalents. Only the cases listed above have direct checks here. |
 

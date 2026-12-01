@@ -1,5 +1,6 @@
 use std::{io::Read, time::Duration};
 
+use base64::{Engine as _, engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig}};
 use flate2::read::MultiGzDecoder;
 
 use reqwest::header::{
@@ -71,6 +72,40 @@ impl Response {
 }
 
 impl Client {
+    /// Connect to an Elastic Cloud deployment using its Cloud ID and encoded API key.
+    pub fn for_cloud(cloud_id: &str, api_key: &str) -> Result<Self, Error> {
+        let invalid = || Error::InvalidInput("Cloud ID not valid");
+        let (_, encoded) = cloud_id.split_once(':').ok_or_else(invalid)?;
+        let decoder = GeneralPurpose::new(&base64::alphabet::STANDARD,
+            GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent));
+        let encoded: Vec<_> = encoded.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+        let decoded = decoder.decode(encoded).map_err(|_| invalid())?;
+        let mut parts = std::str::from_utf8(&decoded).map_err(|_| invalid())?.split('$');
+        let domain = parts.next().ok_or_else(invalid)?;
+        let node = parts.next().ok_or_else(invalid)?;
+        let (domain, domain_port) = domain.split_once(':').unwrap_or((domain, ""));
+        let (node, node_port) = node.split_once(':').unwrap_or((node, ""));
+        for label in std::iter::once(node).chain(domain.split('.')) {
+            if label.is_empty() || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                return Err(invalid());
+            }
+        }
+        let mut endpoint = format!("https://{node}.{domain}");
+        let port = if node_port.is_empty() { domain_port } else { node_port };
+        if !port.is_empty() {
+            if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
+                return Err(invalid());
+            }
+            endpoint.push(':');
+            endpoint.push_str(port);
+        }
+        Self::new(&endpoint, Engine::Elasticsearch)?.with_api_key(api_key)
+    }
+
+    pub fn for_serverless(endpoint: &str, api_key: &str) -> Result<Self, Error> {
+        Ok(Self::new(endpoint, Engine::Elasticsearch)?.with_api_key(api_key)?.with_serverless())
+    }
+
     pub fn new(endpoint: &str, engine: Engine) -> Result<Self, Error> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -351,5 +386,46 @@ fn decode_json(status: u16, bytes: &[u8]) -> Result<Value, Error> {
                 "reason": error.to_string(),
             }),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose::STANDARD;
+
+    #[test]
+    fn cloud_id_selects_the_elasticsearch_endpoint_and_api_key() {
+        for (domain, elasticsearch, expected_port) in [
+            ("us-east-1.aws.found.io", "abc", 443),
+            ("us-east-1.aws.found.io:9243", "abc", 9243),
+            ("us-east-1.aws.found.io:9242", "abc:9243", 9243),
+        ] {
+            let payload = STANDARD.encode(format!("{domain}${elasticsearch}$kibana:9244"));
+            let client = Client::for_cloud(&format!("deploy:{payload}"), "test-key").unwrap();
+            assert_eq!(client.endpoint.host_str(), Some("abc.us-east-1.aws.found.io"));
+            assert_eq!(client.endpoint.port_or_known_default(), Some(expected_port));
+            assert_eq!(client.endpoint.scheme(), "https");
+            assert!(matches!(client.authentication, Some(Authentication::Authorization(h)) if h == "ApiKey test-key" && h.is_sensitive()));
+        }
+    }
+
+    #[test]
+    fn malformed_cloud_ids_are_rejected_before_authorization() {
+        for content in ["example.com$", "$abc", "example.com", "example.com$node/path",
+                        "example.com$abc:9243@other.example", "example.com$abc:65536"] {
+            let id = format!("deploy:{}", STANDARD.encode(content));
+            assert!(matches!(Client::for_cloud(&id, "test-key"), Err(Error::InvalidInput("Cloud ID not valid"))));
+        }
+        assert!(Client::for_cloud("deploy:!=", "test-key").is_err());
+    }
+
+    #[test]
+    fn serverless_client_uses_the_supplied_host_and_key() {
+        let client = Client::for_serverless("https://serverless.example", "test-key").unwrap();
+        assert_eq!(client.engine(), Engine::Elasticsearch);
+        assert!(client.is_serverless());
+        assert_eq!(client.endpoint.host_str(), Some("serverless.example"));
+        assert!(matches!(client.authentication, Some(Authentication::Authorization(h)) if h == "ApiKey test-key"));
     }
 }
