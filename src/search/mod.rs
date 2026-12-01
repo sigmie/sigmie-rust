@@ -22,4 +22,4 @@ mod template;
 pub use template::SearchTemplate;
 
 mod multi;
-pub use multi::{MultiSearch,MultiSearchResults};
+pub use multi::{MultiSearch, MultiSearchHits, MultiSearchResults};

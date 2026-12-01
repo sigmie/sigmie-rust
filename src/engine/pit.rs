@@ -62,6 +62,14 @@ impl Client {
         keep_alive: &str,
         mut on_hit: impl FnMut(Hit) -> ControlFlow<()>,
     ) -> Result<(), Error> {
+        let mut scan = self.start_scan(index, body, keep_alive).await?;
+        while let Some(hit) = scan.next_hit().await? {
+            if on_hit(hit).is_break() { break; }
+        }
+        scan.close().await
+    }
+
+    pub(crate) async fn start_scan(&self, index: &str, body: &Value, keep_alive: &str) -> Result<Scan, Error> {
         let mut body = object(body)?.clone();
         let size = match body.get("size") {
             Some(size) => size
@@ -139,18 +147,16 @@ impl Client {
                 .ok_or(Error::InvalidInput(
                     "a supplied point in time requires an ID",
                 ))?;
-            let mut pit = PointInTime {
+            let pit = PointInTime {
                 client: self.clone(),
                 id: id.to_owned(),
                 keep_alive: base["keep_alive"].as_str().map(str::to_owned),
             };
-            return pit.scan_pages(body, size, cursor, &mut on_hit).await;
+            return Ok(Scan::new(pit, false, body, size, cursor));
         }
 
-        let mut pit = self.open_point_in_time(index, keep_alive).await?;
-        let result = pit.scan_pages(body, size, cursor, &mut on_hit).await;
-        let closed = pit.close().await;
-        result.and(closed)
+        let pit = self.open_point_in_time(index, keep_alive).await?;
+        Ok(Scan::new(pit, true, body, size, cursor))
     }
 }
 
@@ -212,32 +218,63 @@ impl PointInTime {
         Ok(())
     }
 
-    async fn scan_pages(
-        &mut self,
-        mut body: Value,
-        size: u64,
-        mut cursor: Cursor,
-        on_hit: &mut impl FnMut(Hit) -> ControlFlow<()>,
-    ) -> Result<(), Error> {
-        loop {
-            let hits = self.search(&body).await?.hits()?;
-            let full = hits.len() as u64 >= size;
-            let next = if full { cursor.advance(&hits) } else { None };
-            for hit in hits {
-                if on_hit(hit).is_break() {
-                    return Ok(());
-                }
-            }
+}
 
-            let Some((key, value)) = next else {
-                return Ok(());
-            };
-            if body[key] == value {
-                return Err(Error::InvalidResponse(
-                    "point-in-time cursor did not advance",
-                ));
-            }
-            body[key] = value;
+pub(crate) struct Scan {
+    pit: Option<PointInTime>,
+    owns_snapshot: bool,
+    body: Value,
+    size: u64,
+    cursor: Cursor,
+    hits: std::vec::IntoIter<Hit>,
+    more: bool,
+    repeated_cursor: bool,
+}
+
+impl Scan {
+    fn new(pit: PointInTime, owns_snapshot: bool, body: Value, size: u64, cursor: Cursor) -> Self {
+        Self { pit: Some(pit), owns_snapshot, body, size, cursor, hits: Vec::new().into_iter(),
+            more: true, repeated_cursor: false }
+    }
+
+    pub(crate) async fn close(&mut self) -> Result<(), Error> {
+        if let Some(pit) = self.pit.take() && self.owns_snapshot { pit.close().await?; }
+        Ok(())
+    }
+
+    pub(crate) async fn next_hit(&mut self) -> Result<Option<Hit>, Error> {
+        if let Some(hit) = self.hits.next() { return Ok(Some(hit)); }
+        let Some(pit) = &mut self.pit else { return Ok(None); };
+        if self.repeated_cursor {
+            let _ = self.close().await;
+            return Err(Error::InvalidResponse("point-in-time cursor did not advance"));
+        }
+        if !self.more {
+            self.close().await?;
+            return Ok(None);
+        }
+        let hits = match pit.search(&self.body).await.and_then(|response| response.hits()) {
+            Ok(hits) => hits,
+            Err(error) => { let _ = self.close().await; return Err(error); }
+        };
+        let next = if hits.len() as u64 >= self.size { self.cursor.advance(&hits) } else { None };
+        self.more = next.is_some();
+        if let Some((key, value)) = next {
+            self.repeated_cursor = self.body[key] == value;
+            self.body[key] = value;
+        }
+        self.hits = hits.into_iter();
+        let hit = self.hits.next();
+        if hit.is_none() { self.close().await?; }
+        Ok(hit)
+    }
+}
+
+impl Drop for Scan {
+    fn drop(&mut self) {
+        if self.owns_snapshot && let Some(pit) = self.pit.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { let _ = pit.close().await; });
         }
     }
 }

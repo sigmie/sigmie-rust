@@ -339,3 +339,60 @@ async fn engine_registers_ordered_token_filters() {
         }
     }
 }
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH or SIGMIE_TEST_OPENSEARCH"]
+// PHP MultiSearchTest::multi_lazy_sequences_two_new_search_queries
+// PHP MultiSearchTest::multi_lazy_includes_raw_queries
+// PHP MultiSearchTest::multi_lazy_includes_raw_queries_with_sort
+// PHP MultiSearchTest::multi_each_counts_hits
+async fn lazy_multi_search_visits_each_entry_in_order() -> Result<(), Box<dyn std::error::Error>> {
+    use sigmie::engine::{Client, Document, Engine, Refresh};
+    use sigmie::search::{MultiSearch, Search};
+    let engine = if std::env::var_os("SIGMIE_TEST_OPENSEARCH").is_some() {
+        Engine::OpenSearch
+    } else { Engine::Elasticsearch };
+    let client = Client::new(&endpoint(), engine)?;
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let prefix = format!("sigmie-lazy-{}-{nonce}", std::process::id());
+    let first = format!("{prefix}-first");
+    let second = format!("{prefix}-second");
+    let mut created = Vec::new();
+    let result = async {
+        for (index, names) in [(&first, vec!["Charlie","Alice","Bob"]), (&second, vec!["Gamma"])] {
+            client.create_index(index, &json!({"number_of_replicas":0}), &json!({"properties":{"name":{"type":"keyword"}}})).await?;
+            created.push(index);
+            let docs: Vec<_> = names.into_iter().map(|name| Document::new(json!({"name":name})).with_id(name)).collect();
+            client.collection(index).with_refresh(Refresh::Immediate).merge(&docs).await?;
+        }
+        let props = Properties::new([Field::new("name","keyword")]);
+        let mut keywords = Search::new(&props);
+        keywords.sort = "name:desc".into();
+        let mut batch = MultiSearch::new();
+        batch.add(&second,"second",Search::new(&props)).add(&first,"first",keywords)
+            .raw(&first,"sorted",json!({"sort":[{"name":"asc"}],"size":1}));
+        let mut cursor = batch.lazy(&client);
+        let mut ids = Vec::new();
+        while let Some(hit) = cursor.next_hit().await? { ids.push(hit.raw["_id"].clone()); }
+        let expected = json!(["Gamma","Charlie","Bob","Alice","Alice","Bob","Charlie"]);
+        assert_eq!(json!(ids),expected);
+        let mut seen = Vec::new();
+        batch.each(&client, |hit| seen.push(hit.raw["_id"].clone())).await?;
+        assert_eq!(json!(seen),expected);
+
+        batch.raw(&format!("{prefix}-absent"),"missing",json!({}));
+        let mut cursor = batch.lazy(&client);
+        assert_eq!(cursor.next_hit().await?.unwrap().raw["_id"], "Gamma");
+        cursor.close().await?;
+        assert!(cursor.next_hit().await?.is_none());
+
+        let mut failing = MultiSearch::new();
+        failing.raw(&format!("{prefix}-absent"), "missing", json!({})).raw(&first, "later", json!({}));
+        let mut cursor = failing.lazy(&client);
+        assert!(cursor.next_hit().await.is_err());
+        assert!(cursor.next_hit().await?.is_none());
+        Ok::<(),Box<dyn std::error::Error>>(())
+    }.await;
+    for index in created { client.delete_index(index).await?; }
+    result
+}

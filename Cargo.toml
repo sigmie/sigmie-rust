@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT"
 description = "Typed search for Elasticsearch and OpenSearch"
 [dependencies]
+tokio = { version = "1", features = ["rt"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"
 flate2 = "1"

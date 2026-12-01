@@ -19,6 +19,7 @@ pub use document::{BulkItem, BulkOperation, BulkResponse, Document, Revision, So
 pub use index::AliasAction;
 pub use lifecycle::{IndexMetadata, ManagedIndex};
 pub use pit::PointInTime;
+pub(crate) use pit::Scan;
 pub use rebuild::IndexRebuild;
 pub use response::{EngineError, Error, Hit, SearchResponse, SearchTotal};
 pub use transport::{Client, Engine, MultiSearchRequest};

@@ -1,6 +1,6 @@
 //! Batch keyword searches and raw engine queries in a single NDJSON request.
 use super::Search;
-use crate::engine::{Client, Error, MultiSearchRequest};
+use crate::engine::{Client, Error, Hit, MultiSearchRequest, Scan};
 use serde_json::{Value, json};
 
 enum Entry<'a> {
@@ -58,6 +58,17 @@ impl<'a> MultiSearch<'a> {
             .push((name.into(), index.into(), Entry::Raw(query)));
         self
     }
+    /// Iterate over entries in insertion order. The first request occurs on `next_hit`.
+    pub fn lazy<'b>(&'b self, client: &'b Client) -> MultiSearchHits<'b, 'a> {
+        MultiSearchHits { entries: self.entries.iter(), client, scan: None, finished: false }
+    }
+
+    pub async fn each(&self, client: &Client, mut visit: impl FnMut(Hit)) -> Result<(), Error> {
+        let mut hits = self.lazy(client);
+        while let Some(hit) = hits.next_hit().await? { visit(hit); }
+        Ok(())
+    }
+
     pub async fn execute(&self, client: &Client) -> Result<MultiSearchResults, Error> {
         let mut requests = vec![];
         let mut plans = vec![];
@@ -87,5 +98,45 @@ impl<'a> MultiSearch<'a> {
             results.push((name.clone(), formatted));
         }
         Ok(MultiSearchResults { results })
+    }
+}
+
+/// A paged multi-search cursor. Await `close` to confirm snapshot release when stopping early.
+pub struct MultiSearchHits<'b, 'a> {
+    entries: std::slice::Iter<'b, (String, String, Entry<'a>)>,
+    client: &'b Client,
+    scan: Option<Scan>,
+    finished: bool,
+}
+
+impl MultiSearchHits<'_, '_> {
+    pub async fn close(&mut self) -> Result<(), Error> {
+        self.finished = true;
+        if let Some(mut scan) = self.scan.take() { scan.close().await?; }
+        Ok(())
+    }
+
+    pub async fn next_hit(&mut self) -> Result<Option<Hit>, Error> {
+        if self.finished { return Ok(None); }
+        loop {
+            if let Some(scan) = &mut self.scan {
+                match scan.next_hit().await {
+                    Ok(Some(hit)) => return Ok(Some(hit)),
+                    Ok(None) => self.scan = None,
+                    Err(error) => { self.finished = true; return Err(error); }
+                }
+            }
+            let Some((_, index, entry)) = self.entries.next() else { return Ok(None); };
+            self.finished = true;
+            let mut body = match entry {
+                Entry::Search(search) => search.bound_to(self.client.engine()).compile(false)
+                    .map_err(Error::Validation)?.request.value,
+                Entry::Raw(raw) => raw.clone(),
+            };
+            let options = body.as_object_mut().ok_or(Error::InvalidInput("expected a search body object"))?;
+            options.remove("size");
+            self.scan = Some(self.client.start_scan(index, &body, "1m").await?);
+            self.finished = false;
+        }
     }
 }
