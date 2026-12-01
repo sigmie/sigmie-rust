@@ -1,0 +1,161 @@
+use serde_json::{Map, Value, json};
+
+use super::{Error, response::object};
+
+pub(super) const CONTENT_BLOCKS: [&str; 3] =
+    ["blocks.read", "blocks.write", "blocks.read_only_allow_delete"];
+pub(super) const METADATA_BLOCKS: [&str; 2] = ["blocks.read_only", "blocks.metadata"];
+pub(super) const REBUILD_KEYS: [&str; 5] = [
+    "rebuild_of",
+    "rebuild_replicas",
+    "rebuild_refresh",
+    "rebuild_targets",
+    "rebuild_deferred_blocks",
+];
+
+/// An engine-specific index definition. Settings accept flat and nested index keys.
+#[derive(Clone, Debug)]
+pub struct IndexDefinition {
+    settings: Map<String, Value>,
+    mappings: Value,
+}
+
+impl IndexDefinition {
+    pub fn new(settings: &Value, mappings: &Value) -> Result<Self, Error> {
+        object(settings)?;
+        object(mappings)?;
+        let mut settings = normalized_settings(settings);
+        if settings.get("analysis").is_some_and(|analysis| !analysis.is_object()) {
+            return Err(Error::InvalidInput("expected an index analysis settings object"));
+        }
+        for key in ["number_of_shards", "number_of_replicas"] {
+            if let Some(value) = settings.get(key).filter(|value| !value.is_null()) {
+                let Some(count) = unsigned(value).filter(|count| key != "number_of_shards" || *count > 0) else {
+                    return Err(Error::InvalidInput("invalid index shard or replica count"));
+                };
+                settings.insert(key.into(), json!(count));
+            } else {
+                settings.remove(key);
+            }
+        }
+        Ok(Self {
+            settings,
+            mappings: mappings.clone(),
+        })
+    }
+
+    pub fn settings(&self) -> &Map<String, Value> {
+        &self.settings
+    }
+
+    pub fn mappings(&self) -> &Value {
+        &self.mappings
+    }
+
+    /// Compare the requested settings and mapping with a physical index's metadata.
+    /// Engines add their own defaults and runtime fields to the returned settings.
+    pub fn matches(&self, raw: &Value) -> bool {
+        let actual = normalized_settings(&raw["settings"]);
+        self.settings.iter().all(|(key, expected)| {
+            actual.get(key).is_some_and(|value| same_setting(expected, value))
+        }) && comparable_mapping(&self.mappings) == comparable_mapping(&raw["mappings"])
+    }
+
+    pub(super) fn create_settings(&self, serverless: bool) -> Map<String, Value> {
+        let mut settings = self.settings.clone();
+        if serverless {
+            settings.remove("number_of_shards");
+            settings.remove("number_of_replicas");
+        } else {
+            settings.entry("number_of_shards").or_insert(json!(1));
+            settings.entry("number_of_replicas").or_insert(json!(2));
+        }
+        settings
+    }
+}
+
+fn comparable_mapping(mapping: &Value) -> Map<String, Value> {
+    let mut mapping = mapping.as_object().cloned().unwrap_or_default();
+    if let Some(meta) = mapping.get_mut("_meta").and_then(Value::as_object_mut) {
+        for key in REBUILD_KEYS {
+            meta.remove(key);
+        }
+    }
+    for key in ["properties", "_meta"] {
+        if mapping.get(key).and_then(Value::as_object).is_some_and(Map::is_empty) {
+            mapping.remove(key);
+        }
+    }
+    mapping
+}
+
+fn same_setting(expected: &Value, actual: &Value) -> bool {
+    if expected == actual {
+        return true;
+    }
+    match (expected, actual) {
+        (Value::Object(expected), Value::Object(actual)) => expected.len() == actual.len()
+            && expected.iter().all(|(key, value)| {
+                actual.get(key).is_some_and(|actual| same_setting(value, actual))
+            }),
+        (Value::Array(expected), Value::Array(actual)) => expected.len() == actual.len()
+            && expected.iter().zip(actual).all(|(expected, actual)| same_setting(expected, actual)),
+        (Value::Bool(_) | Value::Number(_), Value::String(actual)) => expected.to_string() == *actual,
+        (Value::String(expected), Value::Bool(_) | Value::Number(_)) => *expected == actual.to_string(),
+        _ => false,
+    }
+}
+
+pub(super) fn normalized_settings(settings: &Value) -> Map<String, Value> {
+    let mut normalized = Map::new();
+    if let Some(nested) = settings["index"].as_object() {
+        for (key, value) in nested {
+            insert_setting(&mut normalized, key, value);
+        }
+    }
+    if let Some(settings) = settings.as_object() {
+        for (key, value) in settings.iter().filter(|(key, _)| key.starts_with("index.")) {
+            insert_setting(&mut normalized, &key[6..], value);
+        }
+        for (key, value) in settings.iter().filter(|(key, _)| *key != "index" && !key.starts_with("index.")) {
+            insert_setting(&mut normalized, key, value);
+        }
+    }
+    normalized.retain(|key, _| !matches!(
+        key.as_str(),
+        "provided_name" | "creation_date" | "creation_date_string" | "uuid" | "version"
+    ) && !key.starts_with("version."));
+    normalized
+}
+
+fn insert_setting(settings: &mut Map<String, Value>, key: &str, value: &Value) {
+    if let Some(path) = key.strip_prefix("analysis.") {
+        let mut current = settings.entry("analysis").or_insert_with(|| json!({}));
+        let mut parts = path.split('.').peekable();
+        while let Some(part) = parts.next() {
+            if !current.is_object() {
+                *current = json!({});
+            }
+            if parts.peek().is_none() {
+                current[part] = value.clone();
+                return;
+            }
+            current = &mut current[part];
+        }
+    }
+    if key != "analysis" && let Some(nested) = value.as_object() {
+        for (part, value) in nested {
+            insert_setting(settings, &format!("{key}.{part}"), value);
+        }
+        return;
+    }
+    settings.insert(key.into(), value.clone());
+}
+
+pub(super) fn enabled(value: &Value) -> bool {
+    value == true || value == "true"
+}
+
+pub(super) fn unsigned(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}

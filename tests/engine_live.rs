@@ -188,3 +188,439 @@ async fn check_index(
     assert_eq!(client.collection(index).count().await?, 0);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable Elasticsearch endpoint in SIGMIE_TEST_ELASTICSEARCH"]
+async fn elasticsearch_index_lifecycle() {
+    live_lifecycle("SIGMIE_TEST_ELASTICSEARCH", Engine::Elasticsearch).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable OpenSearch endpoint in SIGMIE_TEST_OPENSEARCH"]
+async fn opensearch_index_lifecycle() {
+    live_lifecycle("SIGMIE_TEST_OPENSEARCH", Engine::OpenSearch).await;
+}
+
+async fn live_lifecycle(variable: &str, engine: Engine) {
+    let endpoint = std::env::var(variable).expect("set the disposable engine endpoint");
+    let client = Client::new(&endpoint, engine).unwrap();
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let namespace = format!("sigmie-rust-lifecycle-{}-{time}", std::process::id());
+    let check_client = client.clone();
+    let check_namespace = namespace.clone();
+    let check = tokio::spawn(async move {
+        check_lifecycle(&check_client, &check_namespace).await?;
+        check_copy_conflicts(&check_client, &endpoint, &check_namespace).await
+    }).await;
+    // Uniquely named test resources. Delete only matching, individually resolved names.
+    let pattern = format!("{namespace}*");
+    let mut cleanup = Vec::new();
+    if let Some(indices) = client.get_index(&pattern).await.unwrap() {
+        for name in indices.as_object().unwrap().keys().filter(|name| name.starts_with(&namespace)) {
+            let _ = client.put_index_settings(name, &json!({"index": {"blocks.read_only": false, "blocks.metadata": false}})).await;
+            cleanup.push(client.delete_index(name).await);
+        }
+    }
+    for suffix in ["pipeline", "final"] {
+        let name = format!("{namespace}-{suffix}");
+        if client.get_ingest_pipeline(&name).await.unwrap().is_some() {
+            cleanup.push(client.delete_ingest_pipeline(&name).await);
+        }
+    }
+    check.unwrap().unwrap();
+    for result in cleanup {
+        result.unwrap();
+    }
+}
+
+async fn check_lifecycle(client: &Client, namespace: &str) -> Result<(), sigmie::engine::Error> {
+    use sigmie::engine::{BulkOperation, IndexDefinition, IndexUpdateTask};
+
+    let alias = format!("{namespace}-movies");
+    let renamed = format!("{namespace}-renamed");
+    let def = IndexDefinition::new(
+        &json!({"index": {"number_of_shards": 1, "number_of_replicas": 0, "refresh_interval": "-1", "max_result_window": 2}}),
+        &json!({"properties": {"title": {"type": "keyword"}, "visible": {"type": "boolean"}}}),
+    )?;
+    // IndexUpdateTest::index_upsert_creates_new_index_when_none_exists
+    // IndexActionsTest::get_index
+    // IndexActionsTest::create_index
+    // IndexActionsTest::delete_index
+    // IndexActionsTest::list_indices
+    let created = client.upsert_index(&alias, &def).await?;
+    let original = created.metadata().name.clone();
+    assert!(def.matches(&created.metadata().raw));
+    assert_eq!(original.strip_prefix(&format!("{alias}_")).unwrap().len(), 20);
+    assert_eq!(client.create_managed_index_if_absent(&alias, &def).await?.metadata().name, original);
+    assert_eq!(client.list_indices(&format!("{alias}_*")).await?.len(), 1);
+    // IndexUpdateTest::test_lifecycle_update_refreshes_after_blocking
+    // IndexUpdateTest::test_update_copies_an_index_with_a_small_result_window
+    let collection = created.collection();
+    collection.merge(&[
+        Document::new(json!({"title":"one", "visible":true})).with_id("1"),
+        Document::new(json!({"title":"two", "visible":false})).with_id("2"),
+        Document::new(json!({"title":"three", "visible":true})).with_id("3"),
+    ]).await?;
+    // IndexUpdateTest::test_audit_index_update_keeps_the_filter_on_the_alias
+    let filter = json!({"term": {"visible":true}});
+    client.update_aliases(&[AliasAction::Add {
+        index: original.clone(),
+        alias: alias.clone(),
+        options: json!({"filter":filter, "is_write_index":true}),
+    }]).await?;
+    let changed = IndexDefinition::new(
+        &json!({"number_of_shards": 2, "index.number_of_replicas": 0, "refresh_interval": "2s"}),
+        &json!({"properties": {"title": {"type": "keyword"}, "visible": {"type": "boolean"}, "year": {"type": "integer"}}}),
+    )?;
+    assert!(!changed.matches(&created.metadata().raw));
+    // IndexUpdateTest::reindex_docs
+    // IndexUpdateTest::delete_old_index
+    // IndexUpdateTest::index_name
+    // IndexUpdateTest::mappings
+    // IndexUpdateTest::index_shards_and_replicas
+    // IndexUpdateTest::index_upsert_updates_existing_index
+    // IndexUpdateTest::test_lifecycle_update_swaps_the_alias_atomically
+    let updated = client.upsert_index(&alias, &changed).await?;
+    assert!(!client.index_exists(&original).await?);
+    assert!(changed.matches(&updated.metadata().raw));
+    assert_eq!(client.count(&updated.metadata().name, None).await?, 3);
+    assert_eq!(collection.count().await?, 2);
+    assert_eq!(updated.metadata().raw["aliases"][&alias]["filter"], filter);
+
+    // IndexUpdateTest::test_an_unfinished_update_exclusively_owns_the_source_write_block
+    // IndexUpdateTest::test_lifecycle_update_renames_the_alias_atomically
+    // IndexUpdateTest::test_lifecycle_unpack_resumes_the_same_task
+    // IndexUpdateTest::async_update
+    // IndexUpdateTest::change_index_alias
+    // IndexUpdateTest::update_index_wait_and_finish
+    // IndexAddressedTest::test_collection_from_an_aliased_index_requires_the_alias_for_writes
+    let task = updated.start_update_as(&renamed, &changed).await?;
+    assert!(updated.start_update(&changed).await.is_err());
+    let error = collection.add(Document::new(json!({"title":"blocked"}))).await.unwrap_err();
+    assert_eq!(error.kind(), Some("cluster_block_exception"));
+    let task = IndexUpdateTask::unpack(client.clone(), &task.pack())?;
+    let promoted = task.wait_and_finish(5).await?;
+    assert_eq!(promoted.alias(), renamed);
+    assert_eq!(promoted.metadata().name, task.destination());
+    assert!(!client.index_exists(task.source()).await?);
+    assert!(!client.alias_exists(&alias).await?);
+    assert_eq!(promoted.collection().count().await?, 2);
+    assert!(collection.add(Document::new(json!({"title":"no automatic index"}))).await.is_err());
+    assert!(!client.index_exists(&alias).await?);
+    assert_eq!(task.finish().await?.metadata().name, task.destination());
+
+    // IndexUpdateTest::test_lifecycle_rebuild_collection_requires_the_pending_alias_for_writes
+    // IndexUpdateTest::rebuild_fills_from_separate_handles_and_finishes_once
+    // IndexUpdateTest::rebuild_keeps_old_index_live_while_filling
+    // IndexUpdateTest::rebuild_swaps_alias_and_deletes_old_index
+    // IndexUpdateTest::test_audit_index_rebuild_returns_the_promoted_schema
+    // IndexUpdateTest::test_lifecycle_resumed_rebuild_restores_configured_refresh_interval
+    // IndexAddressedTest::a_declared_refresh_interval_survives_the_update
+    let stale = client.start_rebuild(&renamed, &changed).await?;
+    let current = client.start_rebuild(&renamed, &changed).await?;
+    assert!(!client.index_exists(stale.name()).await?);
+    // IndexUpdateTest::test_lifecycle_stale_rebuild_is_rejected_before_promotion
+    assert!(stale.finish(0).await.is_err());
+    assert!(stale.collection().add(Document::new(json!({}))).await.is_err());
+    let resumed = client.rebuilding(&renamed).await?.unwrap();
+    assert_eq!(current.name(), resumed.name());
+    assert_eq!(promoted.collection().count().await?, 2);
+    resumed.collection().add(Document::new(json!({"title":"replacement", "visible":true})).with_id("new")).await?;
+    assert_eq!(current.count().await?, 1);
+    let rebuilt = resumed.finish(1).await?;
+    assert!(!client.index_exists(&promoted.metadata().name).await?);
+    assert_eq!(rebuilt.collection().count().await?, 1);
+    assert_eq!(rebuilt.metadata().raw["aliases"][&renamed]["filter"], filter);
+    assert!(changed.matches(&rebuilt.metadata().raw));
+    // IndexUpdateTest::rebuilding_returns_null_without_a_pending_rebuild
+    assert!(client.rebuilding(&renamed).await?.is_none());
+    // IndexUpdateTest::test_lifecycle_repeated_finish_preserves_the_live_index
+    assert_eq!(current.finish(1).await?.metadata().name, rebuilt.metadata().name);
+    // IndexUpdateTest::test_lifecycle_abort_preserves_the_live_index
+    current.abort().await?;
+    assert!(client.index_exists(current.name()).await?);
+
+    // IndexUpdateTest::rebuild_refuses_empty_index_and_keeps_old_one
+    // IndexUpdateTest::rebuild_finish_refuses_fewer_than_min_documents
+    let empty = client.start_rebuild(&renamed, &changed).await?;
+    assert!(empty.finish(1).await.is_err());
+    assert!(!client.index_exists(empty.name()).await?);
+    assert_eq!(rebuilt.collection().count().await?, 1);
+
+    // IndexUpdateTest::test_retiring_an_index_preserves_other_live_aliases
+    let other = format!("{namespace}-other");
+    client.create_alias(&rebuilt.metadata().name, &other).await?;
+    let pending = client.start_rebuild(&renamed, &changed).await?;
+    assert!(pending.finish(0).await.is_err());
+    // IndexUpdateTest::rebuild_abort_drops_new_index_and_keeps_alias
+    pending.abort().await?;
+    assert!(!client.index_exists(pending.name()).await?);
+    assert_eq!(client.count(&other, None).await?, 1);
+    assert!(rebuilt.start_update(&changed).await.is_err());
+    client.delete_alias(&rebuilt.metadata().name, &other).await?;
+
+    // IndexUpdateTest::test_update_refuses_to_lose_fields_excluded_from_source
+    let filtered_alias = format!("{namespace}-source-filter");
+    let filtered_def = IndexDefinition::new(
+        &json!({"number_of_replicas":0}),
+        &json!({"_source":{"excludes":["secret"]}, "properties":{"secret":{"type":"keyword"}}}),
+    )?;
+    let mut filtered = client.create_managed_index(&filtered_alias, &filtered_def).await?;
+    assert!(filtered.update(&changed).await.err().unwrap().to_string().contains("filtered _source"));
+    assert_eq!(client.list_indices(&format!("{filtered_alias}_*")).await?.len(), 1);
+
+    // IndexUpdateTest::test_lifecycle_update_rejects_disabled_source_before_allocating_a_destination
+    let disabled_alias = format!("{namespace}-disabled-source");
+    let disabled_def = IndexDefinition::new(
+        &json!({"number_of_replicas":0}),
+        &json!({"_source":{"enabled":false}}),
+    )?;
+    let mut disabled = client.create_managed_index(&disabled_alias, &disabled_def).await?;
+    assert!(disabled.update(&changed).await.err().unwrap().to_string().contains("disabled or filtered _source"));
+    assert_eq!(client.list_indices(&format!("{disabled_alias}_*")).await?.len(), 1);
+
+    // IndexUpdateTest::test_lifecycle_update_defers_the_final_ingest_pipeline_until_cutover
+    // IndexUpdateTest::test_update_copies_documents_without_reapplying_the_default_pipeline
+    let pipeline = format!("{namespace}-pipeline");
+    let final_pipeline = format!("{namespace}-final");
+    for (name, field) in [(&pipeline, "default_pipeline"), (&final_pipeline, "final_pipeline")] {
+        client.put_ingest_pipeline(name, &json!({"processors":[{"set":{"field":field,"value":true}}]})).await?;
+    }
+    let pipeline_alias = format!("{namespace}-pipeline-data");
+    let mut source = client.create_managed_index(&pipeline_alias, &def).await?;
+    source.collection().add(Document::new(json!({"title":"before","visible":true})).with_id("old")).await?;
+    let with_pipeline = IndexDefinition::new(
+        &json!({"number_of_replicas":0, "default_pipeline":pipeline, "final_pipeline":final_pipeline}),
+        &json!({"properties":{"title":{"type":"keyword"}, "visible":{"type":"boolean"}}}),
+    )?;
+    let piped = source.update(&with_pipeline).await?;
+    let old = piped.collection().get("old").await?.unwrap().source;
+    assert_eq!(old, json!({"title":"before","visible":true}));
+    piped.collection().add(Document::new(json!({"title":"after","visible":true})).with_id("new")).await?;
+    let new = piped.collection().get("new").await?.unwrap().source;
+    assert_eq!(new["default_pipeline"], true);
+    assert_eq!(new["final_pipeline"], true);
+
+    // IndexUpdateTest::test_lifecycle_sync_reindex_failure_restores_source_writes
+    let incompatible = IndexDefinition::new(
+        &json!({"number_of_replicas":0}),
+        &json!({"properties":{"title":{"type":"long"}}}),
+    )?;
+    let mut failing = piped;
+    assert!(failing.update(&incompatible).await.is_err());
+    failing.collection().add(Document::new(json!({"title":"recovered"})).with_id("recovered")).await?;
+    assert_eq!(failing.collection().get("recovered").await?.unwrap().source["title"], "recovered");
+
+    // IndexUpdateTest::test_lifecycle_an_existing_write_block_is_acknowledged
+    // IndexUpdateTest::test_write_block_applies_after_documents_are_copied
+    let write_block = IndexDefinition::new(
+        &json!({"number_of_replicas":0, "index.blocks.write":true}),
+        &json!({}),
+    )?;
+    let mut blocked = failing.update(&write_block).await?;
+    assert_eq!(client.count(&blocked.metadata().name, None).await?, 3);
+    let operations = [BulkOperation::upsert("blocked", json!({"title":"blocked"}))];
+    assert!(client.bulk(blocked.alias(), &operations, Refresh::None, true).await.is_err());
+
+    // IndexUpdateTest::test_lifecycle_update_does_not_release_a_preexisting_write_block
+    assert!(blocked.update(&incompatible).await.is_err());
+    assert!(blocked.collection().add(Document::new(json!({}))).await.is_err());
+    assert!(blocked.start_update(&incompatible).await?.wait_and_finish(5).await.is_err());
+    assert!(blocked.collection().add(Document::new(json!({}))).await.is_err());
+    let cleared = blocked.start_update(&changed).await?.wait_and_finish(5).await?;
+    cleared.collection().add(Document::new(json!({"title":"unblocked"}))).await?;
+
+    check_rebuild_routing(client, namespace).await
+}
+
+async fn check_rebuild_routing(
+    client: &Client,
+    namespace: &str,
+) -> Result<(), sigmie::engine::Error> {
+    use sigmie::engine::IndexDefinition;
+
+    let alias = format!("{namespace}-routed");
+    let left = format!("{namespace}-left");
+    let right = format!("{namespace}-right");
+    let definition = IndexDefinition::new(
+        &json!({"number_of_shards":3,"number_of_replicas":0}),
+        &json!({"_routing":{"required":true},"properties":{"visible":{"type":"boolean"}}}),
+    )?;
+    let filter = json!({"bool":{"filter":[{"term":{"visible":true}}]}});
+    // IndexUpdateTest::test_rebuild_accepts_equivalent_search_routing_on_multiple_sources
+    // IndexAddressedTest::test_audit_alias_move_keeps_a_multi_index_alias_read_only
+    for (name, routes) in [(&left, "tenant,other"), (&right, "other,tenant,tenant")] {
+        client.put_index(name, &json!({
+            "settings": definition.settings(),
+            "mappings": definition.mappings(),
+            "aliases": {alias.clone(): {
+                "filter": filter,
+                "index_routing":"tenant",
+                "search_routing":routes
+            }},
+        })).await?;
+    }
+    // IndexActionsTest::alias_create_exists_delete_and_multi_index_errors_hit_elasticsearch
+    assert!(client.resolve_index(&alias).await.is_err());
+    let temporary_alias = format!("{namespace}-temporary");
+    assert!(!client.alias_exists(&temporary_alias).await?);
+    client.create_alias(&left, &temporary_alias).await?;
+    assert!(client.alias_exists(&temporary_alias).await?);
+    client.delete_alias(&left, &temporary_alias).await?;
+    assert!(!client.alias_exists(&temporary_alias).await?);
+    // IndexUpdateTest::test_routed_rebuild_writes_documents_with_the_live_alias_routing
+    let rebuild = client.start_rebuild(&alias, &definition).await?;
+    let resumed = client.rebuilding(&alias).await?.unwrap();
+    resumed.collection().add(Document::new(json!({"visible":true})).with_id("tenant-data")).await?;
+    let result = rebuild.finish(1).await?;
+    let options = &result.metadata().raw["aliases"][&alias];
+    assert_eq!(options["filter"], filter);
+    assert_eq!(options["index_routing"], "tenant");
+    assert_eq!(options["is_write_index"], false);
+    assert!(!client.index_exists(&left).await?);
+    assert!(!client.index_exists(&right).await?);
+    assert_eq!(result.collection().get("tenant-data").await?.unwrap().source["visible"], true);
+    assert!(result.collection().add(Document::new(json!({"visible":true}))).await.is_err());
+
+    // IndexUpdateTest::test_resumed_rebuild_rejects_changed_index_routing
+    let changing = client.start_rebuild(&alias, &definition).await?;
+    client.update_aliases(&[AliasAction::Add{
+        index: result.metadata().name.clone(),
+        alias: alias.clone(),
+        options: json!({"index_routing":"other","is_write_index":false}),
+    }]).await?;
+    assert!(changing.finish(0).await.err().unwrap().to_string().contains("routing changed"));
+    changing.abort().await?;
+
+    // IndexUpdateTest::rebuild_creates_alias_on_first_build
+    // IndexUpdateTest::test_rebuild_counts_documents_before_enabling_a_read_block
+    // IndexUpdateTest::test_read_only_block_applies_after_the_alias_moves
+    let blocked = format!("{namespace}-read-block");
+    let blocks = IndexDefinition::new(
+        &json!({"number_of_replicas":0,"index":{"blocks":{"read":true,"read_only":true}}}),
+        &json!({}),
+    )?;
+    let promoted = client.rebuild_index(&blocked, &blocks, 1, |collection| async move {
+        collection.add(Document::new(json!({"value":1}))).await
+    }).await?;
+    let settings = &promoted.metadata().raw["settings"]["index"]["blocks"];
+    assert_eq!(settings["read"], "true");
+    assert_eq!(settings["read_only"], "true");
+    assert!(promoted.collection().count().await.is_err());
+    assert!(promoted.collection().add(Document::new(json!({}))).await.is_err());
+    client.put_index_settings(&promoted.metadata().name, &json!({"index":{"blocks.read_only":false}})).await?;
+    client.put_index_settings(&promoted.metadata().name, &json!({"index":{"blocks.read":false}})).await?;
+    assert_eq!(promoted.collection().count().await?, 1);
+
+    // IndexUpdateTest::test_lifecycle_abort_cannot_delete_a_concurrently_promoted_rebuild
+    // IndexUpdateTest::test_lifecycle_finish_cannot_promote_a_concurrently_aborted_rebuild
+    let racing = format!("{namespace}-racing");
+    let unblocked = IndexDefinition::new(&json!({"number_of_replicas":0}), &json!({}))?;
+    let rebuild = client.start_rebuild(&racing, &unblocked).await?;
+    // IndexUpdateTest::rebuild_allows_empty_index_when_asked
+    let empty_alias = format!("{namespace}-empty");
+    let empty = client.rebuild_index(&empty_alias, &unblocked, 0, |_| async {
+        Ok::<(), sigmie::engine::Error>(())
+    }).await?;
+    assert_eq!(empty.collection().count().await?, 0);
+
+    // IndexUpdateTest::rebuild_drops_new_index_when_fill_throws
+    let error = client.rebuild_index(&empty_alias, &unblocked, 0, |_| async {
+        Err::<(), _>(sigmie::engine::Error::InvalidInput("fill failed"))
+    }).await.err().unwrap();
+    assert_eq!(error.to_string(), "fill failed");
+    assert_eq!(client.list_indices(&format!("{empty_alias}_*")).await?.len(), 1);
+    assert_eq!(client.managed_index(&empty_alias).await?.unwrap().metadata().name, empty.metadata().name);
+
+    // SigmieIndexTest::create_and_delete_index
+    assert!(client.index_exists(&empty_alias).await?);
+    empty.delete().await?;
+    assert!(!client.index_exists(&empty_alias).await?);
+
+    let (finish, abort) = tokio::join!(rebuild.finish(0), rebuild.abort());
+    abort?;
+    match finish {
+        Ok(index) => assert_eq!(client.managed_index(&racing).await?.unwrap().metadata().name, index.metadata().name),
+        Err(_) => {
+            assert!(client.managed_index(&racing).await?.is_none());
+            assert!(!client.index_exists(rebuild.name()).await?);
+        }
+    }
+
+    Ok(())
+}
+
+async fn check_copy_conflicts(
+    client: &Client,
+    endpoint: &str,
+    namespace: &str,
+) -> Result<(), sigmie::engine::Error> {
+    use sigmie::engine::IndexDefinition;
+
+    let http = reqwest::Client::new();
+    let alias = format!("{namespace}-versions");
+    let definition = IndexDefinition::new(&json!({"number_of_replicas":0}), &json!({}))?;
+    let mut index = client.create_managed_index(&alias, &definition).await?;
+    // IndexUpdateTest::test_update_keeps_external_document_versions
+    http.put(format!("{endpoint}/{alias}/_doc/versioned"))
+        .query(&[("version", "17"), ("version_type", "external"), ("refresh", "true")])
+        .json(&json!({"value":17})).send().await.unwrap().error_for_status().unwrap();
+    let updated = index.update(&definition).await?;
+    let version = http.get(format!("{endpoint}/{alias}/_doc/versioned"))
+        .send().await.unwrap().error_for_status().unwrap()
+        .json::<serde_json::Value>().await.unwrap();
+    assert_eq!(version["_version"], 17);
+
+    // IndexUpdateTest::test_a_recreated_source_cannot_be_retired_by_its_predecessors_task
+    let task = updated.start_update(&definition).await?;
+    for _ in 0..50 {
+        if task.is_completed().await? {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(task.is_completed().await?);
+    client.delete_index(task.source()).await?;
+    client.put_index(task.source(), &json!({
+        "settings":{"number_of_replicas":0},
+        "aliases":{alias.clone():{"is_write_index":true}},
+    })).await?;
+    assert!(task.finish().await.is_err());
+    let mut replacement = client.managed_index(&alias).await?.unwrap();
+    assert_eq!(replacement.metadata().name, task.source());
+    replacement.collection().add(Document::new(json!({"value":"replacement"})).with_id("new")).await?;
+    let updated = replacement.update(&definition).await?;
+    assert_eq!(updated.collection().get("new").await?.unwrap().source["value"], "replacement");
+
+    // IndexUpdateTest::test_audit_index_update_does_not_promote_a_copy_with_routing_collisions
+    let alias = format!("{namespace}-collision");
+    let routed = IndexDefinition::new(
+        &json!({"number_of_shards":2,"number_of_replicas":0}),
+        &json!({"_routing":{"required":true}}),
+    )?;
+    let mut source = client.create_managed_index(&alias, &routed).await?;
+    let mut routes = std::collections::BTreeMap::new();
+    for route in ["a", "b", "c", "d", "e", "f"] {
+        let response = http.get(format!("{endpoint}/{alias}/_search_shards"))
+            .query(&[("routing", route)]).send().await.unwrap().error_for_status().unwrap()
+            .json::<serde_json::Value>().await.unwrap();
+        routes.insert(response["shards"][0][0]["shard"].as_u64().unwrap(), route);
+        if routes.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(routes.len(), 2);
+    for route in routes.values() {
+        http.put(format!("{endpoint}/{alias}/_doc/collision"))
+            .query(&[("routing", *route), ("refresh", "true")])
+            .json(&json!({"value":*route})).send().await.unwrap().error_for_status().unwrap();
+    }
+    assert!(source.update(&definition).await.is_err());
+    assert_eq!(client.managed_index(&alias).await?.unwrap().metadata().name, source.metadata().name);
+    assert_eq!(source.collection().count().await?, 2);
+    http.put(format!("{endpoint}/{alias}/_doc/still-writable"))
+        .query(&[("routing", "tenant")]).json(&json!({"value":"still writable"}))
+        .send().await.unwrap().error_for_status().unwrap();
+
+    Ok(())
+}

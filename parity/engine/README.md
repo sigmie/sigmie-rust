@@ -4,6 +4,8 @@ The Rust client accepts JSON mapping and search bodies. It uses typed operations
 
 The PHP reference is the working tree at `f2b6538c38faebe0141e8b621a18c536a38e097e` in the sibling Sigmie checkout. The tests below port named behaviors. They run the Rust client against a loopback HTTP server or disposable engines.
 
+See [Index lifecycle parity](INDEX-LIFECYCLE.md) for generation creation, updates, rebuilds, and the exact open upstream cases.
+
 ## Run
 
 ```bash
@@ -13,7 +15,7 @@ SIGMIE_TEST_OPENSEARCH=http://127.0.0.1:32768 \
 cargo test --offline --test engine_live -- --ignored
 ```
 
-Set the endpoint variables to disposable instances. The live tests create a unique index and delete that exact index after each test. The tests ran on Elasticsearch 9.1.3 and OpenSearch 3.2.0.
+Set the endpoint variables to disposable instances. The live tests create uniquely named indices and delete those exact indices after each test. The tests ran on Elasticsearch 9.1.3 and OpenSearch 3.2.0.
 
 ## Upstream cases
 
@@ -92,7 +94,6 @@ The test comments identify the Rust check for each PHP method below.
 
 | Area | Remaining work |
 | --- | --- |
-| Index generations | Port the automatic rebuild workflow, including generation names, write blocks, conflict recovery, alias cutover, and retirement. The client exposes index creation, alias changes, reindex, and task operations. |
 | Collection writes | Connect schema validation, collection hooks, embedding generation, and source-aware, concurrency-guarded patches to the collection API. The client exposes JSON upserts and revision-guarded bulk updates. |
 | Collection shape | Port the independent in-memory PHP collection utilities and keyed-array conversions used by PHP consumers. The engine collection returns Rust vectors. |
 | Connection management | Port multi-node selection and health tracking, Elastic Cloud ID parsing, and serverless-specific behavior. The client accepts one HTTP or HTTPS endpoint and a caller-configured HTTP client. |

@@ -2,13 +2,22 @@ use std::{error, fmt};
 
 use serde_json::{Map, Value};
 
+use crate::semantic::SemanticError;
+
 use super::{BulkResponse, Document};
 
 #[derive(Debug)]
 pub enum Error {
     InvalidInput(&'static str),
+    Validation(String),
+    Embedding(Box<SemanticError>),
     Transport(reqwest::Error),
     InvalidResponse(&'static str),
+    Lifecycle(String),
+    LifecycleRecovery {
+        cause: Box<Error>,
+        recovery: Box<Error>,
+    },
     Engine(Box<EngineError>),
     Bulk(Box<BulkResponse>),
     /// A later request failed after the engine returned some operation results.
@@ -31,7 +40,7 @@ impl Error {
         match self {
             Self::Engine(error) => Some(error.status),
             Self::Bulk(response) => response.failures().next().map(|item| item.status),
-            Self::BulkInterrupted { cause, .. } => cause.status(),
+            Self::BulkInterrupted { cause, .. } | Self::LifecycleRecovery { cause, .. } => cause.status(),
             _ => None,
         }
     }
@@ -39,7 +48,7 @@ impl Error {
     pub fn kind(&self) -> Option<&str> {
         match self {
             Self::Engine(error) => error.kind.as_deref(),
-            Self::BulkInterrupted { cause, .. } => cause.kind(),
+            Self::BulkInterrupted { cause, .. } | Self::LifecycleRecovery { cause, .. } => cause.kind(),
             Self::Bulk(response) => response.failures().next().map(|item| {
                 item.error
                     .get("type")
@@ -55,7 +64,7 @@ impl Error {
         match self {
             Self::Engine(error) => error.reason.as_deref(),
             Self::Bulk(response) => response.failures().next()?.error["reason"].as_str(),
-            Self::BulkInterrupted { cause, .. } => cause.reason(),
+            Self::BulkInterrupted { cause, .. } | Self::LifecycleRecovery { cause, .. } => cause.reason(),
             _ => None,
         }
     }
@@ -66,6 +75,11 @@ impl fmt::Display for Error {
         match self {
             Self::InvalidInput(message) | Self::InvalidResponse(message) => {
                 formatter.write_str(message)
+            }
+            Self::Validation(message) | Self::Lifecycle(message) => formatter.write_str(message),
+            Self::Embedding(error) => write!(formatter, "embedding generation failed: {error}"),
+            Self::LifecycleRecovery { cause, recovery } => {
+                write!(formatter, "{cause}. Index lifecycle recovery failed: {recovery}")
             }
             Self::Transport(error) => write!(formatter, "engine transport failed: {error}"),
             Self::Engine(error) => match &error.kind {
@@ -98,7 +112,8 @@ impl error::Error for Error {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
             Self::Transport(error) => Some(error),
-            Self::BulkInterrupted { cause, .. } => Some(cause.as_ref()),
+            Self::Embedding(error) => Some(error.as_ref()),
+            Self::BulkInterrupted { cause, .. } | Self::LifecycleRecovery { cause, .. } => Some(cause.as_ref()),
             _ => None,
         }
     }
@@ -113,6 +128,8 @@ pub(super) fn object(value: &Value) -> Result<&Map<String, Value>, Error> {
 pub(super) fn engine_error(status: u16, payload: Value) -> Error {
     let details = [
         payload.pointer("/failures/0/cause"),
+        payload.pointer("/response/failures/0/cause"),
+        payload.pointer("/response/error"),
         payload.pointer("/_shards/failures/0/reason"),
         payload.pointer("/error/root_cause/0"),
         payload.pointer("/error/caused_by"),

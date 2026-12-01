@@ -30,6 +30,7 @@ pub struct Client {
     http: reqwest::Client,
     engine: Engine,
     authentication: Option<Authentication>,
+    serverless: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +104,7 @@ impl Client {
             http,
             engine,
             authentication: None,
+            serverless: false,
         })
     }
 
@@ -139,6 +141,16 @@ impl Client {
 
     pub fn engine(&self) -> Engine {
         self.engine
+    }
+
+    /// Omit dedicated-cluster shard and replica settings for managed indices.
+    pub fn with_serverless(mut self) -> Self {
+        self.serverless = true;
+        self
+    }
+
+    pub fn is_serverless(&self) -> bool {
+        self.serverless
     }
 
     pub async fn info(&self) -> Result<Value, Error> {

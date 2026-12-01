@@ -380,13 +380,25 @@ impl Client {
     }
 
     pub async fn reindex(&self, body: &Value, wait_for_completion: bool) -> Result<Value, Error> {
+        self.send_reindex(body, wait_for_completion, false).await
+    }
+
+    pub(super) async fn reindex_documents(&self, body: &Value, wait_for_completion: bool) -> Result<Value, Error> {
+        self.send_reindex(body, wait_for_completion, true).await
+    }
+
+    async fn send_reindex(&self, body: &Value, wait_for_completion: bool, refresh: bool) -> Result<Value, Error> {
         object(body)?;
         let wait = if wait_for_completion { "true" } else { "false" };
+        let mut query = vec![("wait_for_completion", wait)];
+        if refresh {
+            query.push(("refresh", "true"));
+        }
         let response = self
             .send(
                 Method::POST,
                 "/_reindex",
-                &[("wait_for_completion", wait)],
+                &query,
                 Body::Json(body),
             )
             .await?;
@@ -397,8 +409,13 @@ impl Client {
     }
 
     pub async fn task(&self, id: &str) -> Result<Value, Error> {
+        self.task_status(id, false).await
+    }
+
+    pub(super) async fn task_status(&self, id: &str, wait: bool) -> Result<Value, Error> {
         let path = format!("/_tasks/{}", segment(id, false)?);
-        let response = self.send(Method::GET, &path, &[], Body::Empty).await?;
+        let params = [("wait_for_completion", "true"), ("timeout", "1s")];
+        let response = self.send(Method::GET, &path, if wait { &params } else { &[] }, Body::Empty).await?;
         if response.json["completed"].as_bool().is_none() {
             return Err(Error::InvalidResponse(
                 "task response has no boolean completion flag",

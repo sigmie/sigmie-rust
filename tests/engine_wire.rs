@@ -86,6 +86,7 @@ fn fixture_with_headers(
                 307 => "Temporary Redirect",
                 400 => "Bad Request",
                 403 => "Forbidden",
+                500 => "Internal Server Error",
                 404 => "Not Found",
                 413 => "Content Too Large",
                 429 => "Too Many Requests",
@@ -971,4 +972,305 @@ async fn test_an_unfollowed_redirect_is_a_failed_request() {
         server.join().unwrap()[0].line,
         "POST /movies/_search HTTP/1.1"
     );
+}
+
+fn packed_update() -> Value {
+    json!({
+        "source": "source",
+        "dest": "dest",
+        "old_alias": "movies",
+        "new_alias": "movies",
+        "requested_replicas": 0,
+        "task": "node:1",
+        "owns_update_lock": true
+    })
+}
+
+#[tokio::test]
+async fn lifecycle_retirement_retry_preserves_recreated_index() {
+    // IndexAddressedTest::test_retry_after_lost_delete_response_preserves_recreated_source
+    // IndexUpdateTest::test_lifecycle_wait_can_be_retried_after_the_task_result_expires
+    // IndexUpdateTest::test_lifecycle_finish_resumes_cleanup_after_promotion
+    let retired = ".sigmie-retired-1d5e6a1edddf2cb59b7bbc0218e03c305de6c11485a2aa0d3bafc7466b4b8e3c";
+    let marked = json!({"source":{"aliases":{retired:{"is_hidden":true}}}}).to_string();
+    let live = r#"{"dest":{"aliases":{"movies":{}},"mappings":{},"settings":{}}}"#;
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, live),
+            (200, &marked),
+            (429, r#"{"error":{"type":"process_cluster_event_timeout_exception"}}"#),
+            (200, live),
+            (200, r#"{"source":{"aliases":{"replacement":{}}}}"#),
+            (200, live),
+        ],
+    );
+    let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed_update()).unwrap();
+    assert_eq!(task.finish().await.err().unwrap().status(), Some(429));
+    let live = task.wait_and_finish(0).await.unwrap();
+    assert_eq!(live.metadata().name, "dest");
+    let requests = server.join().unwrap();
+    assert_eq!(
+        requests.iter().map(|request| request.line.as_str()).collect::<Vec<_>>(),
+        [
+            "GET /_alias/movies HTTP/1.1",
+            "GET /source HTTP/1.1",
+            "DELETE /source HTTP/1.1",
+            "GET /_alias/movies HTTP/1.1",
+            "GET /source HTTP/1.1",
+            "GET /movies HTTP/1.1",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn lifecycle_terminal_task_failure_reports_unblock_failure() {
+    // IndexUpdateTest::test_lifecycle_update_preserves_the_reindex_error_when_unblocking_also_fails
+    let owner = ".sigmie-update-source-1d5e6a1edddf2cb59b7bbc0218e03c305de6c11485a2aa0d3bafc7466b4b8e3c";
+    let source = json!({"source":{"aliases":{owner:{"is_hidden":true}}}}).to_string();
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, r#"{"completed":true,"response":{"failures":[{"status":400,"cause":{"type":"mapper_parsing_exception"}}],"timed_out":false}}"#),
+            (200, &source),
+            (403, r#"{"error":{"type":"security_exception"}}"#),
+        ],
+    );
+    let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed_update()).unwrap();
+    let error = task.is_completed().await.unwrap_err();
+    match error {
+        Error::LifecycleRecovery { cause, recovery } => {
+            assert_eq!(cause.kind(), Some("mapper_parsing_exception"));
+            assert_eq!(recovery.kind(), Some("security_exception"));
+        }
+        error => panic!("expected both failures, got {error:?}"),
+    }
+    let requests = server.join().unwrap();
+    assert_eq!(requests[2].line, format!("PUT /{owner}/_settings HTTP/1.1"));
+    assert_eq!(requests[2].json(), json!({"index":{"blocks.write":false}}));
+}
+
+#[tokio::test]
+async fn lifecycle_missing_or_malformed_task_leaves_source_blocked() {
+    // IndexUpdateTest::test_lifecycle_missing_task_status_keeps_source_blocked_for_retry
+    // IndexAddressedTest::test_task_status_requires_a_boolean_completion_flag
+    // IndexAddressedTest::test_wait_and_finish_propagates_a_task_permission_error
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (404, r#"{"error":{"type":"resource_not_found_exception"}}"#),
+            (200, r#"{"completed":"false"}"#),
+            (404, r#"{"error":"alias [movies] missing"}"#),
+            (403, r#"{"error":{"type":"security_exception"}}"#),
+        ],
+    );
+    let task = sigmie::engine::IndexUpdateTask::unpack(client.clone(), &packed_update()).unwrap();
+    assert!(matches!(sigmie::engine::IndexUpdateTask::unpack(client, &json!({})), Err(Error::InvalidInput(_))));
+    assert_eq!(task.is_completed().await.unwrap_err().status(), Some(404));
+    assert!(matches!(task.is_completed().await, Err(Error::InvalidResponse(_))));
+    assert_eq!(task.wait_and_finish(3).await.err().unwrap().status(), Some(403));
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].line, "GET /_tasks/node%3A1 HTTP/1.1");
+    assert_eq!(requests[3].line, "GET /_tasks/node%3A1?wait_for_completion=true&timeout=1s HTTP/1.1");
+}
+
+#[tokio::test]
+async fn lifecycle_create_if_absent_resolves_alias_creation_races() {
+    // IndexAddressedTest::test_create_if_not_exists_returns_an_alias_created_between_checks
+    let definition = sigmie::engine::IndexDefinition::new(&json!({}), &json!({})).unwrap();
+    for create_status in [200, 404] {
+        let missing = r#"{"error":{"type":"index_not_found_exception"}}"#;
+        let existing = r#"{"created-elsewhere":{"aliases":{"movies":{}},"settings":{},"mappings":{}}}"#;
+        let mut responses = vec![(404, missing), (create_status, "")];
+        if create_status == 404 {
+            responses.push((400, r#"{"error":{"type":"illegal_state_exception"}}"#));
+        }
+        responses.push((200, existing));
+        let (client, server) = fixture(Engine::Elasticsearch, &responses);
+        let index = client.create_managed_index_if_absent("movies", &definition).await.unwrap();
+        assert_eq!(index.metadata().name, "created-elsewhere");
+        assert_eq!(server.join().unwrap().len(), responses.len());
+    }
+}
+
+#[tokio::test]
+async fn lifecycle_serverless_rebuild_uses_nested_refresh_without_shard_counts() {
+    // IndexAddressedTest::test_audit_serverless_rebuild_does_not_restore_replicas
+    // IndexAddressedTest::test_audit_rebuild_uses_nested_refresh_configuration
+    let (client, server) = fixture(Engine::Elasticsearch, &[
+        (404, "{}"),
+        (404, ""),
+        (200, "{}"),
+        (200, r#"{"acknowledged":true}"#),
+    ]);
+    let definition = sigmie::engine::IndexDefinition::new(
+        &json!({"index":{"number_of_replicas":"2","number_of_shards":1,"refresh_interval":"4s"}}),
+        &json!({}),
+    ).unwrap();
+    let rebuild = client.with_serverless().start_rebuild("movies", &definition).await.unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests[3].line, format!("PUT /{} HTTP/1.1", rebuild.name()));
+    let body = requests[3].json();
+    assert_eq!(body["settings"], json!({"refresh_interval":"-1"}));
+    assert_eq!(body["mappings"]["_meta"]["rebuild_refresh"], "4s");
+    assert!(body["mappings"]["_meta"]["rebuild_replicas"].is_null());
+}
+
+#[tokio::test]
+async fn lifecycle_wait_retries_real_engine_timeout_statuses_and_promotes_on_last_poll() {
+    // IndexUpdateTest::test_wait_and_finish_allows_time_between_pending_polls
+    // IndexUpdateTest::test_lifecycle_wait_promotes_on_the_last_poll_without_rereading_the_task
+    // IndexUpdateTest::test_lifecycle_update_swaps_the_alias_atomically
+    const DEST_HASH: &str = "1d5e6a1edddf2cb59b7bbc0218e03c305de6c11485a2aa0d3bafc7466b4b8e3c";
+    let owner = format!(".sigmie-update-source-{DEST_HASH}");
+    let retired = format!(".sigmie-retired-{DEST_HASH}");
+    // IndexUpdateTest::test_lifecycle_filtered_alias_keeps_an_unsigned_long_term
+    let old = r#"{"source":{"aliases":{"movies":{"filter":{"term":{"serial":18446744073709551615}}}}}}"#;
+    let locked = json!({"source":{"aliases":{"movies":{},owner.clone():{"is_hidden":true}}}}).to_string();
+    let retired = json!({"source":{"aliases":{retired:{"is_hidden":true}}}}).to_string();
+    let live = r#"{"dest":{"aliases":{"movies":{}},"mappings":{},"settings":{}}}"#;
+    let ack = r#"{"acknowledged":true}"#;
+    for (engine, timeout) in [(Engine::Elasticsearch, 429), (Engine::OpenSearch, 500)] {
+        let (client, server) = fixture(engine, &[
+            (200, old),
+            (timeout, r#"{"error":{"type":"timeout_exception"}}"#),
+            (200, r#"{"completed":true,"response":{"failures":[],"timed_out":false,"updated":0}}"#),
+            (200, old),
+            (200, ack),
+            (200, old),
+            (200, &locked),
+            (200, ack),
+            (200, &retired),
+            (200, ack),
+            (200, live),
+        ]);
+        let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed_update()).unwrap();
+        assert_eq!(task.wait_and_finish(2).await.unwrap().metadata().name, "dest");
+        let requests = server.join().unwrap();
+        let task_requests = requests.iter().filter(|request| request.line.starts_with("GET /_tasks")).collect::<Vec<_>>();
+        assert_eq!(task_requests.len(), 2);
+        assert!(task_requests.iter().all(|request| request.line.contains("wait_for_completion=true&timeout=1s")));
+        let actions = requests.iter().filter(|request| request.line == "POST /_aliases HTTP/1.1")
+            .map(Request::json).collect::<Vec<_>>();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0]["actions"][0]["remove"], json!({"index":"source","alias":"movies","must_exist":true}));
+        assert_eq!(actions[0]["actions"][1]["remove"]["alias"], owner);
+        assert_eq!(actions[0]["actions"][3]["add"], json!({
+            "index":"dest","alias":"movies","is_write_index":true,
+            "filter":{"term":{"serial":u64::MAX}},
+        }));
+    }
+}
+
+#[tokio::test]
+async fn lifecycle_settings_must_be_acknowledged_before_cutover() {
+    // IndexAddressedTest::test_update_does_not_promote_an_index_when_settings_are_unacknowledged
+    let old = r#"{"source":{"aliases":{"movies":{}}}}"#;
+    let (client, server) = fixture(Engine::Elasticsearch, &[
+        (200, old),
+        (200, r#"{"completed":true,"response":{"failures":[],"timed_out":false}}"#),
+        (200, old),
+        (200, "{}"),
+    ]);
+    let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed_update()).unwrap();
+    assert!(matches!(task.finish().await, Err(Error::Engine(_))));
+    assert_eq!(server.join().unwrap()[3].line, "PUT /dest/_settings HTTP/1.1");
+}
+
+#[test]
+fn lifecycle_index_definition_matches_normalized_settings_and_mapping() {
+    // IndexAddressedTest::test_human_readable_creation_date_is_not_replayed_as_an_index_setting
+    // IndexAddressedTest::test_audit_index_config_keeps_a_fractional_merge_setting
+    // IndexAddressedTest::test_audit_settings_config_keeps_list_values
+    // IndexAddressedTest::test_settings_restore_mixed_prefixed_and_unprefixed_keys
+    // IndexAddressedTest::test_audit_mapping_round_trip_keeps_dynamic_rules
+    use sigmie::engine::IndexDefinition;
+
+    let mappings = json!({
+        "dynamic_templates": [{"strings":{"match_mapping_type":"string","mapping":{"type":"keyword"}}}],
+        "properties": {"0":{"type":"long"}},
+    });
+    let definition = IndexDefinition::new(
+        &json!({
+            "index.number_of_replicas":4,
+            "number_of_replicas":0,
+            "index.creation_date_string":"2026-01-01",
+            "index.version.created":"9010399",
+            "index.merge.policy.deletes_pct_allowed":21.5,
+            "index.routing.allocation.include._tier_preference":["data_hot","data_content"],
+        }),
+        &mappings,
+    ).unwrap();
+    assert_eq!(definition.settings()["number_of_replicas"], 0);
+    assert!(!definition.settings().contains_key("creation_date_string"));
+    assert!(!definition.settings().contains_key("version.created"));
+    let actual = json!({
+        "settings":{
+            "index.number_of_replicas":"0",
+            "index.merge.policy.deletes_pct_allowed":"21.5",
+            "index.routing.allocation.include._tier_preference":["data_hot","data_content"],
+            "index.uuid":"engine-owned",
+        },
+        "mappings":mappings,
+    });
+    assert!(definition.matches(&actual));
+    let mut changed = actual;
+    changed["mappings"]["dynamic_templates"][0]["strings"]["mapping"]["type"] = json!("text");
+    assert!(!definition.matches(&changed));
+    assert!(IndexDefinition::new(&json!({"index.number_of_shards":2.5}), &mappings).is_err());
+    assert!(IndexDefinition::new(&json!({"index.analysis":"invalid"}), &mappings).is_err());
+}
+
+#[tokio::test]
+async fn lifecycle_resolves_one_index_by_its_physical_response_key() {
+    // IndexActionsTest::get_index_uses_response_key_as_name_when_provided_name_is_absent
+    // IndexAddressedTest::get_index_uses_the_physical_name_for_a_date_math_index
+    // IndexAddressedTest::a_numeric_index_name_stays_a_string
+    // IndexAddressedTest::test_audit_index_from_raw_keeps_the_inspectable_payload
+    let response = r#"{"123":{"aliases":{"movies.current":{}},"settings":{"index":{"number_of_replicas":"0"}},"mappings":{"properties":{"0":{"type":"long"}}}}}"#;
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200, response), (200, response)]);
+    let index = client.resolve_index("<movies-{now/d}>").await.unwrap().unwrap();
+    assert_eq!(index.name, "123");
+    assert_eq!(index.raw["mappings"]["properties"]["0"]["type"], "long");
+    let managed = client.managed_index("movies.current").await.unwrap().unwrap();
+    assert_eq!(managed.alias(), "movies.current");
+    assert_eq!(managed.metadata().raw, index.raw);
+    let requests = server.join().unwrap();
+    assert!(requests[0].line.contains("now%2Fd"));
+    assert_eq!(requests[1].line, "GET /movies.current HTTP/1.1");
+}
+
+#[tokio::test]
+async fn lifecycle_alias_creation_requires_acknowledgement() {
+    // IndexAddressedTest::test_audit_alias_creation_rejects_missing_acknowledgement
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200, "{}")]);
+    assert!(matches!(client.create_alias("source", "movies").await, Err(Error::Engine(_))));
+    assert_eq!(server.join().unwrap()[0].line, "PUT /source/_alias/movies HTTP/1.1");
+}
+
+#[tokio::test]
+async fn lifecycle_bulk_creation_keeps_required_replicas() {
+    // IndexAddressedTest::test_bulk_index_creation_respects_required_active_shard_copies
+    let (client, server) = fixture(Engine::Elasticsearch, &[
+        (404, "{}"),
+        (404, ""),
+        (200, "{}"),
+        (200, r#"{"acknowledged":true}"#),
+    ]);
+    let definition = sigmie::engine::IndexDefinition::new(
+        &json!({"index":{"number_of_replicas":2,"write":{"wait_for_active_shards":"2"}}}),
+        &json!({}),
+    ).unwrap();
+    client.start_rebuild("movies", &definition).await.unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests[3].json()["settings"]["number_of_replicas"], 2);
+}
+
+#[tokio::test]
+async fn lifecycle_async_copy_requires_a_task_id() {
+    // IndexAddressedTest::test_starting_an_update_requires_a_reindex_task_id
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200, "{}")]);
+    let body = json!({"source":{"index":"source"},"dest":{"index":"dest"}});
+    assert!(matches!(client.reindex(&body, false).await, Err(Error::InvalidResponse(_))));
+    assert_eq!(server.join().unwrap()[0].line, "POST /_reindex?wait_for_completion=false HTTP/1.1");
 }
