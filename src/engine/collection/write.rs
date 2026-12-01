@@ -1,0 +1,196 @@
+use std::collections::HashSet;
+
+use serde_json::Value;
+
+use crate::source::document_values;
+use super::{Collection, patch::{Snapshot, merge_source}};
+use crate::{
+    engine::{BulkOperation, BulkResponse, Document, Error, response::object},
+    semantic::{EmbeddingPatch, FieldKind, ImageSource, SemanticField, embed_prepared, populate_combo},
+};
+
+impl Collection {
+    pub async fn add(&self, document: Document) -> Result<Document, Error> {
+        self.store(document, false).await
+    }
+
+    pub async fn replace(&self, document: Document) -> Result<Document, Error> {
+        self.store(document, true).await
+    }
+
+    async fn store(&self, mut document: Document, replace: bool) -> Result<Document, Error> {
+        self.validate(&document)?;
+        self.combos(&mut document.source, false, None);
+        self.embed(std::slice::from_mut(&mut document.source), &[None]).await?;
+        let source = document.source.clone();
+        let id = document.id.clone();
+        let operation = if replace && id.is_some() {
+            BulkOperation::Index { id, source }
+        } else {
+            BulkOperation::Create { id, source }
+        };
+        let response = self.client.bulk(&self.index, &[operation], self.refresh, self.require_alias).await?;
+        let item = response.items.into_iter().next().expect("single write returns one item");
+        document.id = item.id.or(document.id);
+        document.index = item.index;
+        Ok(document)
+    }
+
+    fn validate(&self, document: &Document) -> Result<(), Error> {
+        object(&document.source)?;
+        if document.id.as_deref() == Some("") { return Err(Error::InvalidInput("document ID must be nonempty")); }
+        self.properties.validate_document_for(&document.source, self.client.engine()).map_err(Error::Validation)?;
+        for field in &self.semantic_fields {
+            if field.kind != FieldKind::Image || field.vectors.is_empty() { continue; }
+            for value in document_values(&document.source, &field.path, Some(&self.properties)) {
+                validate_image(&field.path, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn needs_current(&self, source: &Value) -> bool {
+        let present = |path: &str| !document_values(source, path, Some(&self.properties)).is_empty();
+        let combo_count = self.semantic_fields.iter().filter(|f| matches!(f.kind, FieldKind::Combo(_))).count();
+        for field in &self.semantic_fields {
+            if let FieldKind::Combo(sources) = &field.kind {
+                let independent = combo_count == 1 && sources.len() == 1 && !sources[0].contains('.')
+                    && !field.path.contains('.')
+                    && self.properties.resolve(&sources[0]).is_some_and(|(f, _)| f.ty() == "text")
+                    && field.vectors.iter().all(|v| v.boosted_by.is_none());
+                if !independent && combo_paths(field, sources).iter().any(|path| present(path)) { return true; }
+            }
+            if self.generate_embeddings && !self.providers.is_empty()
+                && field.vectors.iter().filter_map(|v| v.boosted_by.as_deref())
+                    .any(|boost| present(boost) || present(&field.path)) { return true; }
+        }
+        self.properties.fields().iter().any(|(path, field)| {
+            (field.ty() == "geo_point" || field.ty().ends_with("_range"))
+                && document_values(source, path, Some(&self.properties)).iter().any(|v| v.is_object())
+        })
+    }
+
+    fn combos(&self, source: &mut Value, partial: bool, patch: Option<(&Value, &Value)>) {
+        let schema = (!self.properties.0.is_empty()).then_some(&self.properties);
+        for field in &self.semantic_fields {
+            let FieldKind::Combo(sources) = &field.kind else { continue };
+            if let Some((before, changes)) = patch
+                && !combo_paths(field, sources).iter().any(|path| {
+                    !document_values(changes, path, schema).is_empty()
+                        || document_values(before, path, schema) != document_values(source, path, schema)
+                }) { continue; }
+            populate_combo(source, &field.path, sources, partial, schema);
+        }
+    }
+
+    async fn embed(&self, sources: &mut [Value], patches: &[Option<EmbeddingPatch<'_>>]) -> Result<(), Error> {
+        if !self.generate_embeddings || self.providers.is_empty() || self.semantic_fields.is_empty() {
+            return Ok(());
+        }
+        let providers = self.providers.iter().map(|(key, provider)| (key.clone(), provider.as_ref())).collect();
+        let schema = (!self.properties.0.is_empty()).then_some(&self.properties);
+        embed_prepared(sources, &self.semantic_fields, &providers, patches, schema)
+            .await.map_err(|error| Error::Embedding(Box::new(error)))
+    }
+
+    /// Merge supplied fields into existing documents and create missing documents.
+    /// Derived values that depend on stored fields use an optimistic concurrency check.
+    pub async fn merge(&self, documents: &[Document]) -> Result<BulkResponse, Error> {
+        let mut result = BulkResponse::default();
+        if documents.is_empty() { return Ok(result); }
+        let mut reads = Vec::with_capacity(documents.len());
+        let mut contextual = HashSet::new();
+        for doc in documents {
+            self.validate(doc)?;
+            let id = doc.id.as_deref().filter(|_| self.needs_current(&doc.source));
+            reads.push(id);
+            if let Some(id) = id { contextual.insert(id); }
+        }
+
+        // A later patch to the same ID must read after its preceding write.
+        let mut seen = HashSet::new();
+        let mut start = 0;
+        for (pos, document) in documents.iter().enumerate() {
+            if let Some(id) = document.id.as_deref() && contextual.contains(id) && !seen.insert(id) {
+                let batch = self.write_batch(&documents[start..pos], &reads[start..pos]).await;
+                append_batch(&mut result, batch)?;
+                seen.clear();
+                seen.insert(id);
+                start = pos;
+            }
+        }
+        let batch = self.write_batch(&documents[start..], &reads[start..]).await;
+        append_batch(&mut result, batch)?;
+        Ok(result)
+    }
+
+    async fn write_batch(&self, docs: &[Document], reads: &[Option<&str>]) -> Result<BulkResponse, Error> {
+        let ids = reads.iter().copied().flatten().collect::<Vec<_>>();
+        let mut snapshots = self.snapshots(&ids).await?;
+        let mut sources = Vec::with_capacity(docs.len());
+        let mut patches = Vec::with_capacity(docs.len());
+        for doc in docs {
+            let snapshot = doc.id.as_ref().and_then(|id| snapshots.get(id));
+            if let Some(Snapshot::Found { source: before, .. }) = snapshot {
+                let mut merged = before.clone();
+                merge_source(&mut merged, &doc.source, Some(&self.properties));
+                self.combos(&mut merged, false, Some((before, &doc.source)));
+                let schema = Some(&self.properties);
+                let present = |path: &str| !document_values(&doc.source, path, schema).is_empty();
+                let paths = self.semantic_fields.iter().filter(|f| {
+                    present(&f.path) || document_values(before, &f.path, schema) != document_values(&merged, &f.path, schema)
+                        || f.vectors.iter().filter_map(|v| v.boosted_by.as_deref()).any(present)
+                }).map(|f| f.path.clone()).collect();
+                patches.push(Some(EmbeddingPatch { paths, supplied: doc.source.get("_embeddings") }));
+                sources.push(merged);
+            } else {
+                let mut source = doc.source.clone();
+                self.combos(&mut source, doc.id.is_some(), None);
+                sources.push(source);
+                patches.push(None);
+            }
+        }
+
+        self.embed(&mut sources, &patches).await?;
+        let operations: Vec<_> = docs.iter().zip(sources).map(|(doc, source)| match &doc.id {
+            None => BulkOperation::Create { id: None, source },
+            Some(id) => match snapshots.remove(id) {
+                Some(snapshot) => snapshot.write(id.clone(), source),
+                None => BulkOperation::upsert(id, source),
+            },
+        }).collect();
+        self.client.bulk(&self.index, &operations, self.refresh, self.require_alias).await
+    }
+}
+
+fn validate_image(path: &str, value: &Value) -> Result<(), Error> {
+    match value {
+        Value::Null => Ok(()),
+        Value::Array(values) => values.iter().try_for_each(|value| validate_image(path, value)),
+        Value::String(input) if ImageSource::detect(input).is_image() => Ok(()),
+        Value::String(input) => Err(Error::Validation(format!("Document validation failed: The field {path} contains an invalid image source: {input}. Must be a URL, base64 string, or existing file path."))),
+        _ => Err(Error::Validation(format!("Document validation failed: The field {path} mapped as image must be a string (URL, base64, or file path)"))),
+    }
+}
+
+fn combo_paths(field: &SemanticField, sources: &[String]) -> Vec<String> {
+    let parent = field.path.rsplit_once('.').map(|(parent, _)| format!("{parent}.")).unwrap_or_default();
+    sources.iter().map(|path| if path.starts_with(&parent) { path.clone() } else { format!("{parent}{path}") }).collect()
+}
+
+fn append_batch(result: &mut BulkResponse, batch: Result<BulkResponse, Error>) -> Result<(), Error> {
+    match batch {
+        Ok(mut batch) => result.items.append(&mut batch.items),
+        Err(Error::Bulk(mut failed)) => {
+            result.items.append(&mut failed.items);
+            return Err(Error::Bulk(Box::new(std::mem::take(result))));
+        }
+        Err(Error::BulkInterrupted { mut partial, cause }) => {
+            result.items.append(&mut partial.items);
+            return Err(Error::BulkInterrupted { partial: Box::new(std::mem::take(result)), cause });
+        }
+        Err(error) if result.items.is_empty() => return Err(error),
+        Err(error) => return Err(Error::BulkInterrupted { partial: Box::new(std::mem::take(result)), cause: Box::new(error) }),
+    }
+    Ok(())
+}

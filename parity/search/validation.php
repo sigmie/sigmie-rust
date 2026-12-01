@@ -10,9 +10,6 @@ use PhpParser\Node\Expr;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
 
-$path = $argv[1].'/tests/MappingsAddressedTest.php';
-$source = file_get_contents($path);
-$tree = (new PhpParser\ParserFactory)->createForHostVersion()->parse($source);
 $visitor = new class extends NodeVisitorAbstract {
     public function leaveNode(Node $node): ?Node {
         if ($node instanceof Expr\MethodCall && $node->name instanceof Node\Identifier && $node->name->name === 'validate') {
@@ -26,6 +23,12 @@ function record_validation($field, $key, $input, ...$args): array {
     global $case, $records;
     $result = $field->validate($key, $input, ...$args);
     $mapping = $field->toRaw()[$field->name] ?? ['type' => $field->type()];
+    // PHP lists with a mapped child named "0" are objects on the JSON wire.
+    if (isset(((array)($mapping['properties'] ?? []))['0']) && is_array($input)) {
+        $input = ($mapping['type'] ?? '') === 'nested'
+            ? array_map(fn ($item) => is_array($item) ? (object) $item : $item, $input)
+            : (object) $input;
+    }
     $row = ['case' => $case, 'mapping' => $mapping, 'name' => $key, 'input' => $input, 'valid' => $result[0]];
     if ($args !== []) { $row['engine'] = $args[0]->value; }
     // JSON has no token for NAN/INF. Long repeated strings stay small on disk.
@@ -37,17 +40,24 @@ function record_validation($field, $key, $input, ...$args): array {
     return $result;
 }
 $printer = new PhpParser\PrettyPrinter\Standard;
-$testClass = $tree[array_key_last($tree)];
-$methods = [];
 $finder = new PhpParser\NodeFinder;
-foreach ($finder->findInstanceOf($tree, Node\Stmt\ClassMethod::class) as $method) {
-    $body = $printer->prettyPrint($method->stmts ?? []);
-    if (str_starts_with($method->name->name, 'test_') && str_contains($body, '->validate(')
-        && !$method->params && !str_contains($body, '->create()')) { $methods[] = $method->name->name; }
-}
-eval($printer->prettyPrint((new NodeTraverser($visitor))->traverse($tree)));
-foreach ($methods as $method) {
-    $case = 'MappingsAddressedTest::'.$method;
-    (new Sigmie\Tests\MappingsAddressedTest($method))->$method();
+$parser = (new PhpParser\ParserFactory)->createForHostVersion();
+foreach (['MappingsAddressedTest','MappingsTest'] as $name) {
+    $tree = $parser->parse(file_get_contents($argv[1].'/tests/'.$name.'.php'));
+    $methods = [];
+    foreach ($finder->findInstanceOf($tree, Node\Stmt\ClassMethod::class) as $method) {
+        $body = $printer->prettyPrint($method->stmts ?? []);
+        $doc = $method->getDocComment()?->getText() ?? '';
+        if ($method->isPublic() && (str_starts_with($method->name->name, 'test_') || str_contains($doc,'@test'))
+            && str_contains($body, '->validate(') && !$method->params && !preg_match('/->(?:create|getMapping|newIndex)\(/', $body)) {
+            $methods[] = $method->name->name;
+        }
+    }
+    eval($printer->prettyPrint((new NodeTraverser($visitor))->traverse($tree)));
+    $class = 'Sigmie\\Tests\\'.$name;
+    foreach ($methods as $method) {
+        $case = $name.'::'.$method;
+        (new $class($method))->$method();
+    }
 }
 echo json_encode($records,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR), "\n";

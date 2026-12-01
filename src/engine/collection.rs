@@ -1,8 +1,12 @@
-use std::ops::ControlFlow;
+mod patch;
+mod write;
+
+use std::{collections::HashMap, ops::ControlFlow, sync::Arc};
+use crate::{search::Properties, semantic::{EmbeddingProvider, SemanticField}};
 
 use serde_json::{Value, json};
 
-use super::document::{BulkOperation, BulkResponse, Document, SourceFilter};
+use super::document::{BulkOperation, Document, SourceFilter};
 use super::response::{Error, object};
 use super::transport::{Client, Engine, require_target};
 
@@ -33,6 +37,10 @@ pub struct Collection {
     require_alias: bool,
     source: SourceFilter,
     sample_filters: Vec<Value>,
+    properties: Properties,
+    semantic_fields: Vec<SemanticField>,
+    providers: HashMap<String, Arc<dyn EmbeddingProvider>>,
+    generate_embeddings: bool,
 }
 
 impl Client {
@@ -44,6 +52,10 @@ impl Client {
             require_alias: false,
             source: SourceFilter::default(),
             sample_filters: Vec::new(),
+            properties: Properties::default(),
+            semantic_fields: Vec::new(),
+            providers: HashMap::new(),
+            generate_embeddings: true,
         }
     }
 }
@@ -76,61 +88,25 @@ impl Collection {
         Ok(self)
     }
 
-    pub async fn add(&self, document: Document) -> Result<Document, Error> {
-        let operation = BulkOperation::Create {
-            id: document.id.clone(),
-            source: document.source.clone(),
-        };
-        self.store(document, operation).await
+    pub fn with_properties(mut self, properties: Properties) -> Self {
+        self.properties = properties;
+        self
     }
 
-    pub async fn replace(&self, document: Document) -> Result<Document, Error> {
-        let Some(id) = document.id.clone() else {
-            return self.add(document).await;
-        };
-        let operation = BulkOperation::Index {
-            id: Some(id),
-            source: document.source.clone(),
-        };
-        self.store(document, operation).await
+    /// Declare vector fields and combos in dependency order.
+    pub fn with_semantic_fields(mut self, fields: impl IntoIterator<Item = SemanticField>) -> Self {
+        self.semantic_fields = fields.into_iter().collect();
+        self
     }
 
-    async fn store(
-        &self,
-        mut document: Document,
-        operation: BulkOperation,
-    ) -> Result<Document, Error> {
-        let mut response = self
-            .client
-            .bulk(&self.index, &[operation], self.refresh, self.require_alias)
-            .await?;
-        let item = response
-            .items
-            .pop()
-            .expect("a single write returns one item");
-        document.id = item.id.or(document.id);
-        document.index = item.index;
-        Ok(document)
+    pub fn with_embedding_provider(mut self, name: impl Into<String>, provider: Arc<dyn EmbeddingProvider>) -> Self {
+        self.providers.insert(name.into(), provider);
+        self
     }
 
-    /// Merge supplied fields into existing documents and create missing documents.
-    pub async fn merge(&self, documents: &[Document]) -> Result<BulkResponse, Error> {
-        let operations = documents
-            .iter()
-            .map(|document| {
-                object(&document.source)?;
-                Ok(match document.id.as_ref() {
-                    Some(id) => BulkOperation::upsert(id, document.source.clone()),
-                    None => BulkOperation::Create {
-                        id: None,
-                        source: document.source.clone(),
-                    },
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-        self.client
-            .bulk(&self.index, &operations, self.refresh, self.require_alias)
-            .await
+    pub fn populate_embeddings(mut self, enabled: bool) -> Self {
+        self.generate_embeddings = enabled;
+        self
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<Document>, Error> {

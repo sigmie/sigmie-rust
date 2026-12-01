@@ -1,0 +1,248 @@
+{
+    "properties": {
+        "0": {
+            "type": "integer",
+            "meta": {
+                "type": "integer"
+            }
+        },
+        "cast": {
+            "type": "nested",
+            "properties": {
+                "screen_time": {
+                    "type": "integer",
+                    "meta": {
+                        "type": "integer"
+                    }
+                },
+                "role": {
+                    "type": "keyword",
+                    "meta": {
+                        "type": "keyword"
+                    },
+                    "normalizer": "role_field_normalizer"
+                }
+            }
+        },
+        "director": {
+            "type": "object",
+            "properties": {
+                "details": {
+                    "type": "object",
+                    "properties": {
+                        "birth_year": {
+                            "type": "integer",
+                            "meta": {
+                                "type": "integer"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "opaque": {
+            "type": "object",
+            "enabled": false,
+            "properties": {
+                "ignore": {
+                    "type": "integer",
+                    "meta": {
+                        "type": "integer"
+                    }
+                }
+            }
+        },
+        "released": {
+            "type": "date",
+            "meta": {
+                "type": "date_time"
+            },
+            "format": "strict_date_optional_time_nanos"
+        },
+        "calendar": {
+            "type": "date",
+            "meta": {
+                "type": "date"
+            },
+            "format": "strict_date_optional_time_nanos"
+        },
+        "release_epoch": {
+            "type": "date",
+            "meta": {
+                "type": "date_time"
+            },
+            "format": "strict_date_optional_time_nanos||epoch_second"
+        },
+        "archive_epoch": {
+            "type": "date",
+            "meta": {
+                "type": "date"
+            },
+            "format": "strict_date_optional_time_nanos||epoch_millis"
+        },
+        "window": {
+            "type": "integer_range",
+            "meta": {
+                "type": "integer_range"
+            }
+        }
+    },
+    "cases": [
+        {
+            "source": {
+                "cast": [
+                    null,
+                    {
+                        "screen_time": 12,
+                        "role": "Neo"
+                    }
+                ],
+                "director.details": {
+                    "birth_year": 1970
+                }
+            },
+            "error": null
+        },
+        {
+            "source": {
+                "cast": [
+                    {
+                        "screen_time": "bad"
+                    }
+                ]
+            },
+            "error": "Document validation failed: The field cast.screen_time mapped as integer must be a number"
+        },
+        {
+            "source": {
+                "cast": "nope"
+            },
+            "error": "Document validation failed: Nested field cast must be an object."
+        },
+        {
+            "source": {
+                "director": "Nolan"
+            },
+            "error": "Document validation failed: Object field director must be an object."
+        },
+        {
+            "source": {
+                "director.details": "nope"
+            },
+            "error": "Document validation failed: Object field director.details must be an object."
+        },
+        {
+            "source": {
+                "director": {
+                    "details": [
+                        1,
+                        2
+                    ]
+                }
+            },
+            "error": "Document validation failed: Object field director.details must be an array of objects."
+        },
+        {
+            "source": {
+                "director.details.birth_year": 2000,
+                "director": {
+                    "details": {
+                        "birth_year": "invalid"
+                    }
+                }
+            },
+            "error": "Document validation failed: The field director.details.birth_year mapped as integer must be a number"
+        },
+        {
+            "source": {
+                "director.details": {
+                    "birth_year": 2000
+                },
+                "director": {
+                    "details.birth_year": "invalid"
+                }
+            },
+            "error": "Document validation failed: The field director.details.birth_year mapped as integer must be a number"
+        },
+        {
+            "source": {
+                "director.details.birth_year": "invalid",
+                "director": {
+                    "details": {
+                        "birth_year": 2000
+                    }
+                }
+            },
+            "error": "Document validation failed: The field director.details.birth_year mapped as integer must be a number"
+        },
+        {
+            "source": {
+                "0": "invalid",
+                "cast": [
+                    {
+                        "role": 1
+                    }
+                ]
+            },
+            "error": "Document validation failed: The field 0 mapped as integer must be a number, The field cast.role mapped as keyword must be a string"
+        },
+        {
+            "source": {
+                "released": [
+                    "2024-01-01T12:34:56+01:00:30",
+                    "2024-01-01T12:34:56+010030"
+                ],
+                "release_epoch": -0.25,
+                "archive_epoch": "1234.5"
+            },
+            "error": null
+        },
+        {
+            "source": {
+                "calendar": "2024-02-30"
+            },
+            "error": "Document validation failed: The field calendar mapped as date must be a string in one of the following formats: Y-m-d"
+        },
+        {
+            "source": {
+                "released": "2024-01-01T03:04"
+            },
+            "error": "Document validation failed: The field released mapped as date_time must be a string in one of the following formats: Y-m-d\\TH:i:s.uP, Y-m-d\\TH:i:s.u\\Z, Y-m-d\\TH:i:s.uO, Y-m-d\\TH:i:s.u, Y-m-d\\TH:i:sP, Y-m-d\\TH:i:s\\Z, Y-m-d\\TH:i:sO, Y-m-d\\TH:i:s"
+        },
+        {
+            "source": {
+                "window": {
+                    "gte": 2,
+                    "lt": 2
+                }
+            },
+            "error": "Document validation failed: The field window has an empty integer_range interval"
+        },
+        {
+            "source": {
+                "window": {
+                    "gte": "bad"
+                }
+            },
+            "error": "Document validation failed: The field window has an invalid integer_range bound"
+        },
+        {
+            "source": {
+                "window": {
+                    "other": 2
+                }
+            },
+            "error": "Document validation failed: The field window mapped as integer_range must contain at least one of: gte, gt, lte, lt"
+        },
+        {
+            "source": {
+                "opaque": {
+                    "ignore": "anything"
+                },
+                "cast": [],
+                "0": 0
+            },
+            "error": null
+        }
+    ]
+}

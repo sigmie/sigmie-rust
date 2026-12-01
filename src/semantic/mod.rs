@@ -13,6 +13,7 @@ use serde_json::Value;
 
 pub use classify::{Classification, ClassificationResult, Example};
 pub use document::embed_documents;
+pub(crate) use document::{EmbeddingPatch, embed_prepared, populate_combo};
 pub use field::{FieldKind, Similarity, Strategy, VectorField, SemanticField, embedding_mapping};
 pub use image::{image_data_uri, image_url, ImageSource, fetch_image, resize_image, process_image};
 pub use provider::{CohereInput, EmbedInput, EmbeddingMode, EmbeddingProvider, EmbeddingService, HttpEmbeddings, JsonTransport, HttpTransport, ProviderFuture, VectorPool};

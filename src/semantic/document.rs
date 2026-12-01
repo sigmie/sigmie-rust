@@ -2,8 +2,9 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+use crate::{search::Properties, source::document_values};
 use crate::vector::scale;
-use super::{EmbedInput, EmbeddingMode, EmbeddingProvider, FieldKind, Result, SemanticError, SemanticField, Strategy, VectorField, flatten_scalars, is_blank, provider::checked_batch, source_values};
+use super::{EmbedInput, EmbeddingMode, EmbeddingProvider, FieldKind, Result, SemanticError, SemanticField, Strategy, VectorField, flatten_scalars, is_blank, provider::checked_batch};
 
 struct Work<'a> {
     document: usize,
@@ -23,37 +24,69 @@ pub async fn embed_documents(
     apis: &HashMap<String, &dyn EmbeddingProvider>,
     changed_paths: Option<&[Vec<String>]>,
 ) -> Result<Vec<Value>> {
-    let mut documents = documents.to_vec();
-    if apis.is_empty() || fields.is_empty() {
-        return Ok(documents);
-    }
+    if apis.is_empty() || fields.is_empty() { return Ok(documents.to_vec()); }
     if changed_paths.is_some_and(|paths| paths.len() != documents.len()) {
         return Err(SemanticError::Configuration("Supply changed paths for each document.".into()));
+    }
+    let mut documents = documents.to_vec();
+    let mut patches = Vec::new();
+    for (index, document) in documents.iter_mut().enumerate() {
+        let paths = changed_paths.map(|paths| &paths[index]);
+        for field in fields {
+            if let FieldKind::Combo(sources) = &field.kind
+                && !field.vectors.is_empty()
+                && paths.is_none_or(|paths| paths.contains(&field.path))
+                && (paths.is_some() || supplied_vectors(document.get("_embeddings"), field).is_none())
+            {
+                populate_combo(document, &field.path, sources, paths.is_some(), None);
+            }
+        }
+        patches.push(paths.map(|paths| EmbeddingPatch { paths: paths.clone(), supplied: None }));
+    }
+    embed_prepared(&mut documents, fields, apis, &patches, None).await?;
+    Ok(documents)
+}
+
+fn supplied_vectors<'a>(embeddings: Option<&'a Value>, field: &SemanticField) -> Option<&'a Value> {
+    let stored = crate::source::source_values(embeddings?, &field.path).first().copied()?;
+    field.named_vectors().all(|(_, name)| stored[name].as_array().is_some_and(|v| !v.is_empty())).then_some(stored)
+}
+
+pub(crate) struct EmbeddingPatch<'a> {
+    pub paths: Vec<String>,
+    pub supplied: Option<&'a Value>,
+}
+
+pub(crate) async fn embed_prepared(
+    documents: &mut [Value],
+    fields: &[SemanticField],
+    apis: &HashMap<String, &dyn EmbeddingProvider>,
+    patches: &[Option<EmbeddingPatch<'_>>],
+    properties: Option<&Properties>,
+) -> Result<()> {
+    if apis.is_empty() || fields.is_empty() {
+        return Ok(());
     }
 
     let mut work = Vec::new();
     for (index, document) in documents.iter_mut().enumerate() {
         for field in fields {
-            let partial = changed_paths.map(|paths| &paths[index]);
-            if partial.is_some_and(|paths| !paths.contains(&field.path)) || field.vectors.is_empty() {
+            let partial = patches[index].as_ref();
+            if partial.is_some_and(|patch| !patch.paths.contains(&field.path)) || field.vectors.is_empty() {
                 continue;
             }
 
-            let stored = source_values(&document["_embeddings"], &field.path);
-            if let Some(stored) = stored.first().filter(|_| partial.is_none()) {
-                if field.named_vectors().all(|(_, name)| {
-                    let value = &stored[name];
-                    value.as_array().is_some_and(|array| !array.is_empty())
-                }) {
-                    continue;
-                }
+            let supplied = match partial {
+                Some(patch) => patch.supplied,
+                None => document.get("_embeddings"),
+            };
+            if supplied_vectors(supplied, field).is_some() {
+                // A guarded source already contains the vectors supplied by the patch.
+                continue;
             }
 
             let mut values = Vec::new();
-            if let FieldKind::Combo(sources) = &field.kind {
-                populate_combo(document, &field.path, sources, partial.is_some());
-            }
-            let source = source_values(document, &field.path);
+            let source = document_values(document, &field.path, properties);
             for value in &source {
                 if field.kind == FieldKind::Completion {
                     for item in value.as_array().map_or_else(|| vec![*value], |items| items.iter().collect()) {
@@ -71,7 +104,9 @@ pub async fn embed_documents(
                 continue;
             }
 
-            put_path(document, &format!("_embeddings.{}", field.path), json!({}));
+            if partial.is_none() {
+                put_path(document, &format!("_embeddings.{}", field.path), json!({}));
+            }
             for (vector, name) in field.named_vectors() {
                 let strategy = if field.kind == FieldKind::Image && vector.strategy() == Strategy::Concatenate {
                     Strategy::Average
@@ -121,7 +156,14 @@ pub async fn embed_documents(
         let document = &mut documents[first.document];
         let mut stored = first.strategy.format(&vectors, first.vector.normalize)?;
         if let Some(boost_path) = first.vector.boosted_by.as_deref() {
-            let values = source_values(document, boost_path);
+            if let Some(properties) = properties {
+                let numeric = properties.fields().iter().any(|(path, field)| path == boost_path && matches!(field.ty(),
+                    "byte" | "short" | "integer" | "long" | "float" | "half_float" | "double" | "scaled_float" | "unsigned_long"));
+                if !numeric {
+                    return Err(SemanticError::Configuration(format!("Boost field '{boost_path}' must have a numeric mapping.")));
+                }
+            }
+            let values = document_values(document, boost_path, properties);
             let value = if let [value] = values.as_slice() { *value } else { &Value::Null };
             let value = value.as_array().filter(|list| list.len() == 1).map_or(value, |list| &list[0]);
             let factor = value.as_f64().or_else(|| value.as_str().and_then(|number| number.parse::<f64>().ok()))
@@ -140,35 +182,40 @@ pub async fn embed_documents(
         }
         put_path(document, &format!("_embeddings.{}.{}", first.field.path, first.name), stored);
     }
-    Ok(documents)
+    Ok(())
 }
 
-fn populate_combo(document: &mut Value, path: &str, sources: &[String], partial: bool) {
+pub(crate) fn populate_combo(document: &mut Value, path: &str, sources: &[String], partial: bool, properties: Option<&Properties>) {
     let (parent, leaf) = path.rsplit_once('.').unwrap_or(("", path));
     let prefix = if parent.is_empty() { String::new() } else { format!("{parent}.") };
     let sources: Vec<_> = sources.iter().map(|source| source.strip_prefix(&prefix).unwrap_or(source)).collect();
-    write_combo(document, parent, leaf, &sources, partial);
+    write_combo(document, parent, leaf, &sources, partial, properties);
 }
 
-fn write_combo(node: &mut Value, parent: &str, leaf: &str, sources: &[&str], partial: bool) {
+fn write_combo(node: &mut Value, parent: &str, leaf: &str, sources: &[&str], partial: bool, properties: Option<&Properties>) {
     if let Some(items) = node.as_array_mut() {
         for item in items {
-            write_combo(item, parent, leaf, sources, false);
+            write_combo(item, parent, leaf, sources, false, properties);
         }
         return;
     }
-    let Some(object) = node.as_object_mut() else { return };
+    if !node.is_object() { return; }
     if parent.is_empty() {
-        let text = combo_text(&Value::Object(object.clone()), sources);
-        set_combo(object, leaf, text, partial);
+        let text = combo_text(node, sources, properties);
+        set_combo(node.as_object_mut().unwrap(), leaf, text, partial);
         return;
     }
 
+    let object = node.as_object_mut().unwrap();
     let keys: Vec<_> = std::iter::once(parent).chain(parent.rmatch_indices('.').map(|(offset, _)| &parent[..offset]))
         .filter(|candidate| object.contains_key(*candidate)).collect();
     for key in keys {
         let remaining = parent.get(key.len() + 1..).unwrap_or("");
-        write_combo(&mut object[key], remaining, leaf, sources, partial);
+        let container = properties.and_then(|p| p.0.iter().find(|field| field.name == key));
+        if properties.is_some() && !container.is_some_and(|f| matches!(f.ty(), "object" | "nested") && f.mapping["enabled"] != false) {
+            continue;
+        }
+        write_combo(&mut object[key], remaining, leaf, sources, partial, container.map(|f| &f.children));
     }
 
     let prefix = format!("{parent}.");
@@ -176,16 +223,16 @@ fn write_combo(node: &mut Value, parent: &str, leaf: &str, sources: &[&str], par
         path.strip_prefix(&prefix).map(|name| (name.to_owned(), value.clone()))
     }).collect();
     if !siblings.is_empty() {
-        let text = combo_text(&Value::Object(siblings), sources);
+        let text = combo_text(&Value::Object(siblings), sources, None);
         set_combo(object, &format!("{prefix}{leaf}"), text, partial);
     }
 }
 
-fn combo_text(node: &Value, sources: &[&str]) -> (String, bool) {
+fn combo_text(node: &Value, sources: &[&str], properties: Option<&Properties>) -> (String, bool) {
     let mut parts = Vec::new();
     let mut all_present = !sources.is_empty();
     for source in sources {
-        let values = source_values(node, source);
+        let values = document_values(node, source, properties);
         all_present &= !values.is_empty();
         for value in values {
             combo_parts(value, &mut parts);
