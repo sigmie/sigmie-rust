@@ -2,10 +2,12 @@
 mod breakdown;
 mod dashboard;
 mod grouped_metrics;
+use crate::search::aggregation::{date_string, date_format};
 pub use breakdown::{Breakdown, Direction, MultiBreakdown};
 pub use dashboard::{Dashboard, Widget};
 pub use grouped_metrics::{GroupedMetric, GroupedMetrics};
 mod period;
+mod request;
 mod heatmap;
 mod retention;
 mod table;
@@ -13,6 +15,7 @@ pub use table::Table;
 pub use retention::Retention;
 pub use heatmap::{Heatmap, Scopes};
 pub use period::Period;
+pub use request::{AnalyticsRequest, AnalyticsRequestError};
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy)]
@@ -123,10 +126,12 @@ fn aggregation_name(name: &str) -> String {
 }
 
 fn window(name: &str, date_field: &str, from: &str, to: &str, aggs: Value) -> Value {
+    let (a, b) = (date_format(from), date_format(to));
+    let format = if a == b { a.to_owned() } else { format!("{a}||{b}") };
     json!({(aggregation_name(name)): {
         "filter":{"range":{date_field:{
             "relation":"intersects","boost":1,"gte":from,"lt":to,
-            "format":"strict_date_optional_time_nanos"
+            "format":format
         }}},
         "aggs": aggs
     }})
@@ -295,7 +300,7 @@ return dates;";
     let first = from.timestamp_millis();
     let last = to.timestamp_millis() - i64::from(to.timestamp_subsec_nanos() % 1_000_000 == 0);
     let mut hist = json!({kind:interval,"min_doc_count":min_doc_count,
-        "script":{"source":date_script,"params":{"field":date_field,"from":from.to_rfc3339(),"to":to.to_rfc3339()}}
+        "script":{"source":date_script,"params":{"field":date_field,"from":date_string(from),"to":date_string(to)}}
     });
     hist["extended_bounds"] = json!({"min":first, "max":last.max(first)});
     if let Some(zone) = time_zone { hist["time_zone"] = json!(zone); }
@@ -304,8 +309,8 @@ return dates;";
 
 impl Trend<'_> {
     pub fn aggregation(&self) -> Value {
-        let from = self.from.to_rfc3339();
-        let to = self.to.to_rfc3339();
+        let from = date_string(self.from);
+        let to = date_string(self.to);
         let hist = window_histogram(self.date_field, self.from, self.to, self.interval, self.time_zone, self.min_doc_count);
         window(self.name,self.date_field,&from,&to,json!({"series":{
             "date_histogram":hist,"aggs":{"metric":self.metric.aggregation()}

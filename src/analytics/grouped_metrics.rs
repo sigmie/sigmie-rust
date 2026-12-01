@@ -52,9 +52,9 @@ impl Measure<'_> {
     }
 }
 
-struct Alias<'a> {
-    label: &'a str,
-    values: Vec<Value>,
+pub(super) struct Alias<'a> {
+    pub(super) label: &'a str,
+    pub(super) values: Vec<Value>,
 }
 
 impl GroupedMetrics<'_> {
@@ -108,15 +108,7 @@ impl GroupedMetrics<'_> {
                     };
                     mapping["normalizer"].as_str().is_some_and(|name| !name.is_empty())
                 });
-                let exclude: Vec<_> = aliases.iter().flat_map(|alias| &alias.values)
-                    .map(|value| match value.as_str() {
-                        // Lucene lowercases each code point without context or multi-letter expansion.
-                        Some(text) if lowercase => json!(text.chars().map(|c| {
-                            c.to_lowercase().next().unwrap_or(c)
-                        }).collect::<String>()),
-                        _ => value.clone(),
-                    })
-                    .collect();
+                let exclude = excluded_alias_values(&aliases, lowercase);
                 terms["exclude"] = json!(exclude);
             }
             aggs.insert("groups".into(), json!({"terms":terms,"aggs":children}));
@@ -253,37 +245,53 @@ impl GroupedMetrics<'_> {
 
     fn aliases(&self, properties: &Properties) -> Vec<Alias<'_>> {
         let field = properties.resolve(self.group_by).map(|(field, _)| field);
-        let mut aliases: Vec<Alias<'_>> = Vec::new();
-        for (label, values) in self.bucket_aliases {
-            let label = trim_key(label);
-            if label.is_empty() {
-                continue;
-            }
-            let label_value = json!(label);
-            let implicit = field.is_none_or(|field| accepts_alias_label(field, &label_value));
-            let values: Vec<_> = implicit.then_some(&label_value).into_iter().chain(*values).filter_map(|value| match value {
-                Value::Bool(_) => Some(value.clone()),
-                Value::String(text) if trim_key(text).is_empty() &&
-                    field.is_some_and(|field| field.ty() == "boolean" || numeric_field(field)) => None,
-                Value::String(_) | Value::Number(_) => Some(json!(bucket_label(value))),
-                _ => None,
-            }).collect();
-            if values.is_empty() {
-                continue;
-            }
-            let index = aliases.iter().position(|alias| alias.label == label).unwrap_or_else(|| {
-                aliases.push(Alias { label, values: Vec::new() });
-                aliases.len() - 1
-            });
-            let alias = &mut aliases[index];
-            for value in values {
-                if !alias.values.contains(&value) {
-                    alias.values.push(value);
-                }
+        normalized_aliases(self.bucket_aliases, field)
+    }
+}
+
+pub(super) fn normalized_aliases<'a>(input: &'a [(&'a str, &'a [Value])], field: Option<&Field>) -> Vec<Alias<'a>> {
+    let mut aliases: Vec<Alias<'_>> = Vec::new();
+    for (label, values) in input {
+        let label = trim_key(label);
+        if label.is_empty() {
+            continue;
+        }
+        let label_value = json!(label);
+        let implicit = field.is_none_or(|field| accepts_alias_label(field, &label_value));
+        let values: Vec<_> = implicit.then_some(&label_value).into_iter().chain(*values).filter_map(|value| match value {
+            Value::Bool(_) => Some(value.clone()),
+            Value::String(text) if trim_key(text).is_empty() &&
+                field.is_some_and(|field| field.ty() == "boolean" || numeric_field(field)) => None,
+            Value::String(_) | Value::Number(_) => Some(json!(bucket_label(value))),
+            _ => None,
+        }).collect();
+        if values.is_empty() {
+            continue;
+        }
+        let index = aliases.iter().position(|alias| alias.label == label).unwrap_or_else(|| {
+            aliases.push(Alias { label, values: Vec::new() });
+            aliases.len() - 1
+        });
+        let alias = &mut aliases[index];
+        for value in values {
+            if !alias.values.contains(&value) {
+                alias.values.push(value);
             }
         }
-        aliases
     }
+    aliases
+}
+
+pub(super) fn excluded_alias_values(aliases: &[Alias<'_>], lowercase: bool) -> Vec<Value> {
+    aliases.iter().flat_map(|alias| &alias.values)
+        .map(|value| match value.as_str() {
+            // Lucene lowercases each code point without context or multi-letter expansion.
+            Some(text) if lowercase => json!(text.chars().map(|c| {
+                c.to_lowercase().next().unwrap_or(c)
+            }).collect::<String>()),
+            _ => value.clone(),
+        })
+        .collect()
 }
 
 fn trim_key(text: &str) -> &str {

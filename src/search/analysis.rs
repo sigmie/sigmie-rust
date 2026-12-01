@@ -4,11 +4,15 @@ use serde_json::{Value, json};
 #[derive(Clone, Debug)]
 pub struct Analysis {
     raw: Value,
+    search_synonyms: Option<Value>,
+    index_settings: serde_json::Map<String, Value>,
 }
 impl Default for Analysis {
     fn default() -> Self {
         Self {
             raw: json!({"analyzer":{"default":{"tokenizer":"standard","char_filter":[],"filter":[]}},"filter":[],"char_filter":[],"tokenizer":{"standard":{"type":"standard","max_token_length":255}},"normalizer":[]}),
+            search_synonyms: None,
+            index_settings: serde_json::Map::new(),
         }
     }
 }
@@ -38,6 +42,8 @@ impl Analysis {
         }
         let mut out = Self {
             raw: json!({"analyzer":[],"normalizer":[],"tokenizer":[],"filter":[],"char_filter":[]}),
+            search_synonyms: None,
+            index_settings: serde_json::Map::new(),
         };
         for section in [
             Component::Tokenizer,
@@ -98,6 +104,9 @@ impl Analysis {
                             ("analyzer", "char_filter", "html_strip") => "html_strip",
                             (_, "filter", "ascii_folding" | "asciifolding") => "asciifolding",
                             (_, "filter", "lowercase" | "uppercase" | "decimal_digit") => name,
+                            ("analyzer", "filter", "autocomplete_german_normalization") => {
+                                "german_normalization"
+                            }
                             ("analyzer", "filter", "trim" | "unique") => name,
                             _ => continue,
                         };
@@ -115,6 +124,94 @@ impl Analysis {
     pub fn to_raw(&self) -> Value {
         self.raw.clone()
     }
+    pub fn component(&self, section: Component, name: &str) -> Option<&Value> {
+        self.raw[section.key()].get(name)
+    }
+
+    pub fn remove_stage(
+        &mut self,
+        pipeline: Component,
+        name: &str,
+        stage: Component,
+        component: &str,
+    ) -> bool {
+        let Some(stages) = self
+            .raw
+            .get_mut(pipeline.key())
+            .and_then(|pipelines| pipelines.get_mut(name))
+            .and_then(|pipeline| pipeline.get_mut(stage.key()))
+            .and_then(Value::as_array_mut)
+        else {
+            return false;
+        };
+        let count = stages.len();
+        stages.retain(|stage| stage != component);
+        stages.len() != count
+    }
+
+    /// Restore analysis from an index response or a settings object.
+    pub fn from_settings(raw: &Value) -> Result<Self, String> {
+        let settings = raw.get("settings").unwrap_or(raw);
+        let mut analysis = settings
+            .get("analysis")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if let Some(index_analysis) = settings["index"].get("analysis") {
+            merge_objects(&mut analysis, index_analysis);
+        }
+        let object = settings
+            .as_object()
+            .ok_or("Expected an index settings object.")?;
+        if let Some(flat) = object.get("index.analysis") {
+            analysis = flat.clone();
+        }
+        for (key, value) in object {
+            if let Some(path) = key.strip_prefix("index.analysis.") {
+                set_path(&mut analysis, path, value.clone());
+            }
+        }
+        Self::from_raw(analysis)
+    }
+
+    /// Apply index settings, resolving named analysis groups before dotted overrides.
+    pub fn configure(&mut self, settings: &Value) -> Result<&mut Self, String> {
+        let settings = settings
+            .as_object()
+            .ok_or("Expected an index settings object.")?;
+        let mut updated = self.raw.clone();
+        for key in ["analysis", "index.analysis"] {
+            if let Some(value) = settings.get(key) {
+                let groups = value.as_object().ok_or("Expected an analysis object.")?;
+                for (group, definitions) in groups {
+                    extend_section(&mut updated[group], definitions)?;
+                }
+            }
+        }
+        let paths = settings.iter().filter_map(|(key, value)| {
+            let key = key.strip_prefix("index.").unwrap_or(key);
+            Some((key.strip_prefix("analysis.")?, value))
+        });
+        for (path, value) in paths.clone().filter(|(path, _)| !path.contains('.')) {
+            extend_section(&mut updated[path], value)?;
+        }
+        for (path, value) in paths.filter(|(path, _)| path.contains('.')) {
+            set_path(&mut updated, path, value.clone());
+        }
+        Self::from_raw(updated.clone())?;
+        self.raw = updated;
+        for (key, value) in settings {
+            let key = key.strip_prefix("index.").unwrap_or(key);
+            if key != "analysis" && !key.starts_with("analysis.") {
+                self.index_settings.insert(key.into(), value.clone());
+            }
+        }
+        Ok(self)
+    }
+
+    pub fn search_synonyms(&mut self, rules: &[Synonym<'_>]) -> &mut Self {
+        self.search_synonyms = Some(synonyms(rules, true, true));
+        self
+    }
     pub fn register(&mut self, section: Component, name: &str, definition: Value) -> &mut Self {
         let entries = &mut self.raw[section.key()];
         if !entries.is_object() {
@@ -122,6 +219,43 @@ impl Analysis {
         }
         entries[name] = definition;
         self
+    }
+
+    /// Add analysis definitions from field pipelines without replacing shared components.
+    pub fn register_field_components(
+        &mut self,
+        field_analysis: &Self,
+    ) -> Result<&mut Self, String> {
+        let components = [
+            Component::Tokenizer,
+            Component::TokenFilter,
+            Component::CharFilter,
+            Component::Analyzer,
+            Component::Normalizer,
+        ]
+        .into_iter()
+        .flat_map(|section| {
+            field_analysis.raw[section.key()]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(move |(name, definition)| (section, name, definition))
+        });
+        for (section, name, definition) in components.clone() {
+            if matches!(
+                section,
+                Component::Tokenizer | Component::TokenFilter | Component::CharFilter
+            ) && let Some(existing) = self.component(section, name)
+                && restore_definition(section, existing, None)?
+                    != restore_definition(section, definition, None)?
+            {
+                return Err(duplicate_component(section, name));
+            }
+        }
+        for (section, name, definition) in components {
+            self.register(section, name, definition.clone());
+        }
+        Ok(self)
     }
     pub fn analyzer(
         &mut self,
@@ -153,7 +287,20 @@ impl Analysis {
         )
     }
     pub fn index_body(&self, props: &Properties, shards: u32, replicas: u32) -> Value {
+        self.try_index_body(props, shards, replicas)
+            .expect("Invalid analysis settings")
+    }
+
+    pub fn try_index_body(
+        &self,
+        props: &Properties,
+        shards: u32,
+        replicas: u32,
+    ) -> Result<Value, String> {
         let mut analysis = self.clone();
+        for field in &props.0 {
+            field.register_analysis(&mut analysis)?;
+        }
         analysis.field_analyzers(props);
         let mut mapping = props.to_raw();
         if mapping.get("_embeddings").is_none() {
@@ -173,8 +320,146 @@ impl Analysis {
             }
         }
         register(&mut analysis, &mapping);
-        json!({"settings":{"analysis":analysis.raw,"number_of_shards":shards,"number_of_replicas":replicas},"mappings":{"properties":mapping,"_meta":{"created_by":"sigmie","lib_version":env!("CARGO_PKG_VERSION"),"language":"no_lang"}}})
+        if analysis.search_synonyms.is_some()
+            || (analysis
+                .component(Component::Analyzer, "default_with_synonyms")
+                .is_none()
+                && has_synonym_field(&mapping))
+        {
+            analysis.register_search_synonyms()?;
+        }
+        let mut settings = Value::Object(analysis.index_settings);
+        settings["analysis"] = analysis.raw;
+        settings["number_of_shards"] = json!(shards);
+        settings["number_of_replicas"] = json!(replicas);
+        Ok(
+            json!({"settings":settings,"mappings":{"properties":mapping,"_meta":{"created_by":"sigmie","lib_version":env!("CARGO_PKG_VERSION"),"language":"no_lang"}}}),
+        )
     }
+
+    fn register_search_synonyms(&mut self) -> Result<(), String> {
+        let default = self.raw["analyzer"]
+            .get("default")
+            .cloned()
+            .unwrap_or_else(|| json!({"tokenizer":"standard","filter":["lowercase"]}));
+        let default = restore_definition(Component::Analyzer, &default, None)?;
+        if default["type"].as_str().is_some_and(|ty| ty != "custom") {
+            return Err("Search synonyms require a custom default analyzer.".into());
+        }
+
+        let mut name = "search_synonyms".to_owned();
+        let mut suffix = 2;
+        while self.component(Component::TokenFilter, &name).is_some() {
+            name = format!("search_synonyms_{suffix}");
+            suffix += 1;
+        }
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for filter in default["filter"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let ty = self.raw["filter"][filter]["type"]
+                .as_str()
+                .unwrap_or(filter);
+            match ty {
+                "shingle"
+                | "ngram"
+                | "edge_ngram"
+                | "word_delimiter"
+                | "word_delimiter_graph"
+                | "multiplexer"
+                | "fingerprint"
+                | "common_grams"
+                | "min_hash"
+                | "limit" => (),
+                "stop" | "keep" | "keep_types" | "length" | "unique" => after.push(filter),
+                _ => before.push(filter),
+            }
+        }
+        before.push(&name);
+        before.extend(after);
+        let tokenizer = default["tokenizer"].as_str().unwrap_or("standard");
+        let chars: Vec<_> = default["char_filter"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        self.analyzer("default_with_synonyms", tokenizer, &chars, &before);
+        self.register(
+            Component::TokenFilter,
+            &name,
+            self.search_synonyms
+                .clone()
+                .unwrap_or_else(|| synonyms(&[], true, true)),
+        );
+        Ok(())
+    }
+}
+
+fn has_synonym_field(properties: &Value) -> bool {
+    properties
+        .as_object()
+        .into_iter()
+        .flat_map(|fields| fields.values())
+        .any(|field| {
+            field["search_analyzer"] == "default_with_synonyms"
+                || has_synonym_field(&field["fields"])
+                || has_synonym_field(&field["properties"])
+        })
+}
+
+fn duplicate_component(section: Component, name: &str) -> String {
+    let label = match section {
+        Component::Tokenizer => "Tokenizer name",
+        Component::TokenFilter => "Token filter",
+        Component::CharFilter => "Char filter name",
+        _ => "Analysis component",
+    };
+    format!("{label} `{name}` already exists.")
+}
+
+fn merge_objects(target: &mut Value, source: &Value) {
+    match (target.as_object_mut(), source.as_object()) {
+        (Some(target), Some(source)) => {
+            for (key, value) in source {
+                merge_objects(target.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        _ => *target = source.clone(),
+    }
+}
+
+fn set_path(target: &mut Value, path: &str, value: Value) {
+    if !target.is_object() {
+        *target = json!({});
+    }
+    if let Some((group, rest)) = path.split_once('.') {
+        set_path(&mut target[group], rest, value);
+    } else {
+        target[path] = value;
+    }
+}
+
+fn extend_section(target: &mut Value, source: &Value) -> Result<(), String> {
+    let mut entries = target.as_object().cloned().unwrap_or_default();
+    if let Some(named) = source.as_object() {
+        entries.extend(named.clone());
+    } else if let Some(list) = source.as_array() {
+        entries.extend(
+            list.iter()
+                .cloned()
+                .enumerate()
+                .map(|(i, v)| (i.to_string(), v)),
+        );
+    } else {
+        return Err("Expected named analysis components.".into());
+    }
+    *target = Value::Object(entries);
+    Ok(())
 }
 /// Adds components to a named analyzer in the order callers declare them.
 pub struct AnalyzerPipeline<'a> {
@@ -199,6 +484,12 @@ impl AnalyzerPipeline<'_> {
         name: &str,
         settings: Value,
     ) -> Result<&mut Self, String> {
+        if let Some(existing) = self.analysis.component(kind, name)
+            && restore_definition(kind, existing, None)?
+                != restore_definition(kind, &settings, None)?
+        {
+            return Err(duplicate_component(kind, name));
+        }
         let pipeline = &mut self.analysis.raw["analyzer"][&self.name][kind.key()];
         if pipeline.is_null() {
             *pipeline = json!([]);
@@ -232,13 +523,38 @@ pub fn mapping_filter(pairs: &[(&str, &str)]) -> Value {
     }
     json!({"type":"mapping","mappings":pairs.iter().map(|(a,b)|format!("{} => {}",literal(a),literal(b))).collect::<Vec<_>>()})
 }
+
+/// Build a component with an ordered list-valued engine option.
+pub fn list_component(
+    ty: &str,
+    option: &str,
+    values: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Value {
+    let values: Vec<_> = values
+        .into_iter()
+        .map(|value| json!(value.as_ref()))
+        .collect();
+    json!({"type":ty,(option):values})
+}
+
+pub fn stemmer_overrides<'a>(rules: impl IntoIterator<Item = (&'a str, &'a [&'a str])>) -> Value {
+    let rules = rules
+        .into_iter()
+        .map(|(to, from)| format!("{} => {to}", from.join(", ")));
+    list_component("stemmer_override", "rules", rules)
+}
+
 #[derive(Clone, Debug)]
 pub enum Synonym<'a> {
     Rule(&'a str),
     Equivalent(&'a [&'a str]),
     To { from: &'a [&'a str], to: &'a str },
 }
-pub fn synonyms(rules: &[Synonym<'_>], graph: bool, expand: bool) -> Value {
+pub fn synonyms<'a, 'r: 'a>(
+    rules: impl IntoIterator<Item = &'a Synonym<'r>>,
+    graph: bool,
+    expand: bool,
+) -> Value {
     fn escape(s: &str) -> String {
         s.chars().fold(String::new(), |mut out, c| {
             if matches!(c, '\\' | ',' | '=' | '#') {
@@ -256,7 +572,7 @@ pub fn synonyms(rules: &[Synonym<'_>], graph: bool, expand: bool) -> Value {
             .join(", ")
     }
     let rules: Vec<_> = rules
-        .iter()
+        .into_iter()
         .map(|r| match r {
             Synonym::Rule(s) => s.to_string(),
             Synonym::Equivalent(v) => terms(v),
@@ -376,8 +692,12 @@ pub fn restore_definition(
         "mappings",
         "escaped_tags",
         "token_chars",
+        "stopwords",
     ] {
         if let Some(s) = def.get(key).and_then(Value::as_str) {
+            if key == "stopwords" && !s.contains(',') {
+                continue;
+            }
             let csv = s.trim_end_matches(',');
             let list: Vec<_> = if csv.is_empty() {
                 vec![]

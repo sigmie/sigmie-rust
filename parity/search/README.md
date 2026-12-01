@@ -13,7 +13,7 @@ The search port builds native JSON and runs keyword requests through the engine 
 
 ## Evidence
 
-[cases.tsv](cases.tsv) maps 341 distinct upstream PHPUnit case IDs to Rust checks. For recorded parser, validation and restoration calls, the check compares the Rust result to PHP's actual result. A row establishes the behavior exercised by its Rust test. A snapshot of one operation does not establish every assertion in its parent PHPUnit scenario.
+[cases.tsv](cases.tsv) maps 471 distinct upstream PHPUnit case IDs to Rust checks. For recorded parser, validation and restoration calls, the check compares the Rust result to PHP's actual result. A row establishes the behavior exercised by its Rust test. A snapshot of one operation does not establish every assertion in its parent PHPUnit scenario.
 
 | Reference | Checked inputs |
 | --- | ---: |
@@ -51,11 +51,11 @@ php parity/search/coverage.php --open > parity/search/open-cases.txt
 
 ## Remaining parity work
 
-[open-cases.txt](open-cases.txt) lists all 1,051 distinct upstream case IDs without a mapping in this ledger across its 24 search-related test classes. The list includes cases that touch collection, semantic or analytics work tracked by other suites.
+[open-cases.txt](open-cases.txt) lists all 921 distinct upstream case IDs without a mapping in this ledger across its 24 search-related test classes. The list includes cases that touch collection, semantic or analytics work tracked by other suites.
 
 All 36 upstream TemplateTest case IDs have corresponding Rust checks, including highlighted hits, completion suggestions, missing scripts and default facet execution.
 - Multi-search supports eager, lazy and callback iteration for raw and keyword entries. The standalone response formatter supports raw and keyword entries. Analytics entries compile and format their dashboard widgets in the same batch.
-- The query, aggregation and analysis builders accept arbitrary native JSON. Several PHP fluent conveniences and widgets still require callers to supply native options. The remaining aggregation and query cases identify which combinations lack verification.
+- The query, aggregation and analysis builders accept arbitrary native JSON. Several PHP fluent conveniences and widgets still require callers to supply native options. Both aggregation test classes now have Rust checks. The remaining query cases identify combinations that still need verification.
 - Date validation covers selected calendar, ISO, epoch and date-math formats. PHP date-object conversion, engine-specific date boundary behavior, and Unicode case folding require additional parity work.
 - Mappings authored with `Properties::new` preserve declaration order. Restoring from a `serde_json::Value` uses that value's object iteration order. Generated index metadata identifies the Rust crate version.
 - End-to-end evidence covers nested selection, facet counts and term chunking on Elasticsearch 9.1.3 and OpenSearch 3.2.0. The unmatched cases include additional query combinations, cursor/collapse behavior, mapping restoration and formatting edge cases.

@@ -387,7 +387,7 @@ async fn dashboard_and_rows_share_a_multi_search() -> Result<(),Box<dyn std::err
         client.collection(&index).with_refresh(Refresh::Immediate).merge(&documents).await?;
         let configure = |dashboard: &mut Dashboard<'static>| {
             let kpi = Kpi {name:"revenue", date_field:"created_at", from:"2024-01-01", to:"2024-01-04", metric:Metric::Sum("amount")};
-            let breakdown = Breakdown {name:"top_products", date_field:kpi.date_field, from:kpi.from, to:kpi.to,
+            let breakdown = Breakdown {bucket_aliases:&[], group_type:None, name:"top_products", date_field:kpi.date_field, from:kpi.from, to:kpi.to,
                 group_by:"product", metric:kpi.metric, limit:10u32.try_into().unwrap(), direction:Direction::Descending};
             dashboard.add(Widget::MultiBreakdown(sigmie::analytics::MultiBreakdown {
                 name:"pairs", date_field:kpi.date_field, from:kpi.from, to:kpi.to, group_by:&["product","channel"],
@@ -447,7 +447,7 @@ async fn dashboard_and_rows_share_a_multi_search() -> Result<(),Box<dyn std::err
 #[test]
 fn breakdown_preserves_integer_ranks_and_tie_order() {
     use sigmie::analytics::{Breakdown, Direction, Scopes};
-    let widget = Breakdown {name:"rank",date_field:"date",from:"2024-01-01",to:"2024-02-01",
+    let widget = Breakdown {bucket_aliases:&[], group_type:None, name:"rank",date_field:"date",from:"2024-01-01",to:"2024-02-01",
         group_by:"code",metric:Metric::CountDocumentsWith("date"),limit:10u32.try_into().unwrap(),
         direction:Direction::Descending};
     let counts = [("a",9007199254740992_u64),("z",9007199254740993),("10",1),("2",1)];
@@ -991,4 +991,40 @@ async fn grouped_metrics_supports_mapped_terms_and_explicit_field_counts() -> Re
     assert_eq!(grouped_row_keys(&output["_key"]),["b"]);
     assert_eq!(grouped_row_keys(&output["biggest"]),["present"]);
     Ok(())
+}
+
+#[test]
+fn analytics_request_matches_php_contract() {
+    use sigmie::analytics::{AnalyticsRequest, AnalyticsRequestError};
+
+    let mut fixtures = include_str!("../parity/analytics/request.jsonl").lines();
+    let contract: Value = serde_json::from_str(fixtures.next().unwrap()).unwrap();
+    assert_eq!(json!(AnalyticsRequest::KEYS), contract["keys"]);
+    assert_eq!(json!(AnalyticsRequest::WIDGETS), contract["widgets"]);
+    assert_eq!(AnalyticsRequest::INTERVAL_PATTERN, contract["interval_pattern"]);
+
+    for fixture in fixtures {
+        let fixture: Value = serde_json::from_str(fixture).unwrap();
+        let name = fixture["case"].as_str().unwrap();
+        if fixture.get("php_only").is_some() {
+            continue;
+        }
+
+        let input: Vec<(String, Value)> = serde_json::from_value(fixture["input"].clone()).unwrap();
+        match fixture.get("error") {
+            Some(expected) => {
+                let error: AnalyticsRequestError = AnalyticsRequest::from_array(input)
+                    .expect_err(name);
+                assert_eq!(error.to_string(), expected.as_str().unwrap(), "{name}");
+            }
+            None => {
+                let request = AnalyticsRequest::from_array(input)
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+                let expected = fixture["normalized"].as_object().unwrap();
+                assert_eq!(request.to_array(), expected, "{name}");
+                assert!(request.to_array().keys().is_sorted(), "{name}");
+                assert_eq!(request.fingerprint(), fixture["fingerprint"], "{name}");
+            }
+        }
+    }
 }

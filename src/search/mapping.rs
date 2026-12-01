@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
 
+use super::analysis::Analysis;
+
 type QueryFactory = dyn Fn(&Field, &str, &str) -> Vec<Value> + Send + Sync;
 #[derive(Clone)]
 struct CustomQueries(std::sync::Arc<QueryFactory>);
@@ -17,6 +19,9 @@ pub struct Field {
     pub children: Properties,
     pub disjunctive: bool,
     queries: Option<CustomQueries>,
+    analyzer: Option<Box<Analysis>>,
+    normalizer: Option<Box<Analysis>>,
+    subfields: Properties,
 }
 impl Field {
     pub fn raw(name: impl Into<String>, mapping: Value) -> Self {
@@ -30,6 +35,9 @@ impl Field {
             children,
             disjunctive: false,
             queries: None,
+            analyzer: None,
+            normalizer: None,
+            subfields: Properties::default(),
         }
     }
     pub fn new(name: &str, kind: &str) -> Self {
@@ -100,6 +108,34 @@ impl Field {
     ) -> Self {
         self.queries = Some(CustomQueries(std::sync::Arc::new(factory)));
         self
+    }
+
+    pub fn with_analyzer(mut self, name: &str, definitions: Analysis) -> Self {
+        self.mapping["analyzer"] = json!(name);
+        self.analyzer = Some(Box::new(definitions));
+        self
+    }
+
+    pub fn with_normalizer(mut self, name: &str, definitions: Analysis) -> Self {
+        self.mapping["normalizer"] = json!(name);
+        self.normalizer = Some(Box::new(definitions));
+        self
+    }
+
+    pub fn with_subfield(mut self, field: Field) -> Self {
+        self.mapping["fields"][&field.name] = field.to_raw();
+        self.subfields.insert(field);
+        self
+    }
+
+    pub(super) fn register_analysis(&self, analysis: &mut Analysis) -> Result<(), String> {
+        for definitions in self.analyzer.iter().chain(&self.normalizer) {
+            analysis.register_field_components(definitions)?;
+        }
+        for field in self.children.0.iter().chain(&self.subfields.0) {
+            field.register_analysis(analysis)?;
+        }
+        Ok(())
     }
     pub(super) fn custom_queries(&self, path: &str, text: &str) -> Option<Vec<Value>> {
         self.queries.as_ref().map(|q| (q.0)(self, path, text))

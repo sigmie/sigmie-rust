@@ -2,6 +2,8 @@ use std::num::NonZeroU32;
 
 use serde_json::{Value, json};
 
+use crate::search::{Field, query};
+use super::grouped_metrics::{normalized_aliases, excluded_alias_values};
 use super::{Metric, Scopes, aggregation_name, terms_key, window};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -12,6 +14,8 @@ pub struct Breakdown<'a> {
     pub date_field: &'a str,
     pub from: &'a str,
     pub to: &'a str,
+    pub bucket_aliases: &'a [(&'a str, &'a [Value])],
+    pub group_type: Option<&'a Field>,
     pub group_by: &'a str,
     pub metric: Metric<'a>,
     pub limit: NonZeroU32,
@@ -22,10 +26,20 @@ impl Breakdown<'_> {
     pub fn aggregation(&self, scopes: &Scopes) -> Value {
         let field = self.metric.parts().1;
         let (metrics, order) = ranked_metric(scopes,self.group_by,self.metric,self.direction,true);
-        let groups = scopes.enter(self.date_field,self.group_by,json!({"groups":{
+        let children = scopes.enter(self.group_by,field,metrics);
+        let mut groups = json!({"groups":{
             "terms":{"field":self.group_by,"size":self.limit.get(),"order":order},
-            "aggs":scopes.enter(self.group_by,field,metrics)
-        }}));
+            "aggs":children
+        }});
+        let aliases = normalized_aliases(self.bucket_aliases,self.group_type);
+        if !aliases.is_empty() {
+            let lowercase = self.group_type.is_some_and(|field| field.mapping["normalizer"].as_str().is_some_and(|s| !s.is_empty()));
+            groups["groups"]["terms"]["exclude"] = json!(excluded_alias_values(&aliases,lowercase));
+        }
+        for (index, alias) in aliases.iter().enumerate() {
+            groups[format!("alias_{index}")] = json!({"filter":query::terms(self.group_by,&alias.values),"aggs":children});
+        }
+        let groups = scopes.enter(self.date_field,self.group_by,groups);
         window(self.name,self.date_field,self.from,self.to,groups)
     }
 
@@ -36,6 +50,14 @@ impl Breakdown<'_> {
         for bucket in scoped["groups"]["buckets"].as_array().into_iter().flatten() {
             let measured = scopes.read(self.group_by,field,bucket);
             rows.push(measured_row(terms_key(bucket), bucket, measured, self.metric));
+        }
+        for (i, alias) in normalized_aliases(self.bucket_aliases,self.group_type).into_iter().enumerate() {
+            let bucket = &scoped[format!("alias_{i}")];
+            if bucket["doc_count"].as_u64().unwrap_or(0) == 0 { continue; }
+            let measured = scopes.read(self.group_by,field,bucket);
+            let mut row = measured_row(json!(alias.label),bucket,measured,self.metric);
+            row["source_keys"] = json!(alias.values);
+            rows.push(row);
         }
         rows.sort_by(|a, b| {
             let (a, b) = (&a["value"], &b["value"]);
@@ -49,7 +71,11 @@ impl Breakdown<'_> {
             match self.direction { Direction::Ascending => order, Direction::Descending => order.reverse() }
         });
         rows.truncate(self.limit.get() as usize);
-        json!({"type":"breakdown","metric":metric,"field":field,"group_by":self.group_by,"rows":rows})
+        let mut result = json!({"type":"breakdown","metric":metric,"field":field,"group_by":self.group_by,"rows":rows});
+        if !self.bucket_aliases.is_empty() {
+            result["bucket_aliases"] = Value::Object(self.bucket_aliases.iter().map(|(label, values)| ((*label).into(),json!(values))).collect());
+        }
+        result
     }
 }
 

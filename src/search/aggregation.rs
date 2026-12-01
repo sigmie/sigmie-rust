@@ -1,4 +1,5 @@
 //! Named metric, bucket and pipeline aggregation definitions.
+use chrono::{DateTime, FixedOffset, SecondsFormat};
 use serde_json::{Map, Value, json};
 #[derive(Clone, Debug)]
 pub struct Aggregation {
@@ -75,10 +76,66 @@ return values;"#;
             json!({"lang":"painless","source":SCRIPT,"params":{"fields":fields}}),
         )
     }
+    pub fn auto_date_histogram(field: &str, buckets: usize, minimum_interval: &str) -> Self {
+        Self::field("auto_date_histogram", field)
+            .option("buckets", json!(buckets))
+            .option("minimum_interval", json!(minimum_interval))
+    }
+    pub fn rare_terms(field: &str, max_doc_count: usize) -> Self {
+        Self::field("rare_terms", field).option("max_doc_count", json!(max_doc_count))
+    }
+    pub fn scripted_metric(init: &str, map: &str, combine: &str, reduce: &str) -> Self {
+        Self::new("scripted_metric")
+            .option("init_script", json!(init))
+            .option("map_script", json!(map))
+            .option("combine_script", json!(combine))
+            .option("reduce_script", json!(reduce))
+    }
+    pub fn composite(sources: Vec<Value>, size: usize, after: Option<Map<String, Value>>) -> Self {
+        let mut agg = Self::new("composite").option("sources", json!(sources)).option("size", json!(size));
+        if let Some(after) = after {
+            agg = agg.option("after", Value::Object(after));
+        }
+        agg
+    }
+    pub fn sort_bucket(path: &str, order: &str) -> Self {
+        Self::new("bucket_sort").option("sort", json!({path:{"order":order}}))
+    }
+    pub fn date_bounds(self, min: DateTime<FixedOffset>, max: DateTime<FixedOffset>) -> Self {
+        self.option("extended_bounds", json!({"min":min.timestamp_millis(),"max":max.timestamp_millis()}))
+    }
+    pub fn date_range_filter<K: AsRef<str>>(field: &str, bounds: impl IntoIterator<Item = (K, DateBound)>) -> Self {
+        let mut options = Map::new();
+        let mut formats = Vec::new();
+        let mut numeric = false;
+        for (op, bound) in bounds {
+            let value = match bound {
+                DateBound::Date(date) => {
+                    let value = date_string(date);
+                    let format = date_format(&value);
+                    if !formats.contains(&format) { formats.push(format); }
+                    json!(value)
+                }
+                DateBound::EpochMillis(ms) => { numeric = true; json!(ms) }
+            };
+            options.insert(op.as_ref().into(), value);
+        }
+        if !formats.is_empty() {
+            if numeric { formats.insert(0, "epoch_millis"); }
+            options.insert("format".into(), json!(formats.join("||")));
+        }
+        Self::range_filter(field, options)
+    }
     pub fn term_filter(field: &str, value: Value) -> Self {
         Self::filter(super::query::term(field, value))
     }
     pub fn range_filter(field: &str, bounds: Map<String, Value>) -> Self {
+        let bounds: Map<_, _> = bounds.into_iter().map(|(op, value)| {
+            let key = match op.as_str() {
+                ">=" => "gte", ">" => "gt", "<=" => "lte", "<" => "lt", _ => &op
+            };
+            (key.to_owned(), value)
+        }).collect();
         Self::filter(json!({"range":{field:bounds}}))
     }
     pub fn bucket_sort(sort: Vec<Value>, from: Option<usize>, size: Option<usize>) -> Self {
@@ -174,4 +231,34 @@ return values;"#;
 pub enum Interval<'a> {
     Fixed(&'a str),
     Calendar(&'a str),
+}
+
+pub enum DateBound {
+    Date(DateTime<FixedOffset>),
+    EpochMillis(i64),
+}
+
+pub(crate) fn date_format(bound: &str) -> &'static str {
+    let expanded = bound.starts_with(['+', '-']) && bound[1..].split('-').next().is_some_and(|year| year.len() > 4);
+    if !expanded {
+        return "strict_date_optional_time_nanos";
+    }
+    if bound.split_once('.').is_some_and(|(_, fraction)| fraction.bytes().take_while(u8::is_ascii_digit).count() == 9) {
+        "uuuu-MM-dd'T'HH:mm:ss.SSSSSSSSSXXX"
+    } else {
+        "uuuu-MM-dd'T'HH:mm:ss.SSSSSSXXX"
+    }
+}
+
+pub(crate) fn date_string(date: DateTime<FixedOffset>) -> String {
+    let precision = if date.timestamp_subsec_nanos().is_multiple_of(1000) {
+        SecondsFormat::Micros
+    } else {
+        SecondsFormat::Nanos
+    };
+    // RFC 3339 offsets have minute precision. Preserve the instant for historical zones.
+    if date.offset().local_minus_utc() % 60 != 0 {
+        return date.to_utc().to_rfc3339_opts(precision, false);
+    }
+    date.to_rfc3339_opts(precision, false)
 }

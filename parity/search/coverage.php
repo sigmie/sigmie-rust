@@ -30,6 +30,19 @@ foreach (['search', 'search_live'] as $suite) {
         }
     }
 }
+foreach (glob(__DIR__.'/*.tsv') as $path) {
+    if (basename($path) === 'cases.tsv') {
+        continue;
+    }
+    $rows = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    if (array_shift($rows) !== "php_case\trust_test") {
+        throw new UnexpectedValueException("Invalid coverage header in $path");
+    }
+    foreach ($rows as $row) {
+        [$case, $test] = explode("\t", $row, 2);
+        $cases[$case][$test] = true;
+    }
+}
 $invalid = array_diff(array_keys($cases), $all);
 if ($invalid) {
     throw new UnexpectedValueException('Missing PHPUnit IDs: '.implode(', ', $invalid));

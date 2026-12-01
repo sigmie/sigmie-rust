@@ -962,6 +962,7 @@ dependencies = [
  "flate2",
  "image",
  "reqwest",
+ "ring",
  "serde_json",
  "tokio",
 ]

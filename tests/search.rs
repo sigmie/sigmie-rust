@@ -1,3 +1,6 @@
+#[path = "search/analysis.rs"]
+mod analysis_cases;
+
 use serde_json::{Value, json};
 use sigmie::search::{analysis::Analysis, *};
 fn fixtures() -> Value {
@@ -957,3 +960,6 @@ fn stored_hybrid_template_parameters_and_source() {
     assert_eq!(params["_sigmie_lowercase"]["_embeddings_cost[net]"], "  café  ");
     assert_eq!(params["_sigmie_embedding_dimensions"], json!({"_embeddings_東京":{"128":true}}));
 }
+
+#[path = "search/aggregation.rs"]
+mod aggregation_parity;
