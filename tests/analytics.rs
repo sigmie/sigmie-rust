@@ -238,7 +238,7 @@ fn heatmap_preserves_nested_row_scope_and_filters_nested_items() {
     assert_eq!(nested["nested"],json!({"path":"tickets"}));
     assert_eq!(nested["aggs"]["items"]["filter"],json!({"term":{"tickets.open":true}}));
     let metric=&nested["aggs"]["items"]["aggs"]["rows"]["aggs"]["cols"]["aggs"]["metric"];
-    assert_eq!(metric,json!({"sum":{"field":"tickets.price"}}));
+    assert_eq!(metric,&json!({"sum":{"field":"tickets.price"}}));
     let data=json!({"sales":{"nested.tickets":{"items":{"rows":{"buckets":[{"key":"EU","doc_count":2,
         "cols":{"buckets":[{"key":1,"key_as_string":"true","doc_count":2,"metric":{"value":75}}]}}]}}}}});
     assert_eq!(map.extract(&scopes,&data)["rows"][0]["cells"][0],json!({"key":true,"count":2,"value":75}));
