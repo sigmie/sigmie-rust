@@ -831,3 +831,466 @@ async fn exact_similarity_scores_and_document_boosts_match_both_engines() -> std
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn document_semantics_join_nested_values_keep_zero_and_apply_numeric_boosts() {
+    let lookup = embeddings(20,&[("alpha bio beta bio",&[3.,4.]),("0",&[3.,4.]),("book",&[3.,4.])]);
+    let providers: HashMap<String,&dyn EmbeddingProvider>=HashMap::from([("default".into(),&lookup as &dyn EmbeddingProvider)]);
+    let vector = VectorField::accuracy(1,2).unwrap();
+    let mut scaled = vector.clone();
+    scaled.boosted_by = Some("items.0".into());
+    scaled.normalize = false;
+    let fields = [SemanticField::new("profile.bio",[vector.clone()]),SemanticField::new("title",[vector.clone()]),
+                  SemanticField::new("comments.body",[vector.clone()]),SemanticField::new("items.title",[scaled.clone()])];
+    let input = json!({"title":"0","comments":[{"body":"0"}],"profile":[{"bio":"alpha bio"},{"bio":"beta bio"}],
+                       "items":[{"0":[2],"title":"book"}]});
+    let out = embed_documents(&[input],&fields,&providers,None).await.unwrap();
+    let tree = &out[0]["_embeddings"];
+    let key = vector.name(&FieldKind::Text);
+    assert_eq!(tree["profile"]["bio"][&key],json!([0.6,0.8]));
+    assert_eq!(tree["title"][&key],json!([0.6,0.8]));
+    assert_eq!(tree["comments"]["body"][&key],json!([0.6,0.8]));
+    assert_eq!(tree["items"]["title"][scaled.name(&FieldKind::Text)],json!([6.,8.]));
+    let calls = lookup.calls.lock().unwrap().clone();
+    assert_eq!(calls[0].1.iter().map(|i|i.text.as_str()).collect::<Vec<_>>(),["alpha bio beta bio","0","0","book"]);
+    let stored = json!({"title":"book","_embeddings":{"title":{&key:[0.25,0.25]}}});
+    let blank = json!({"title":"","comments":[{"body":""}]});
+    let out = embed_documents(&[stored.clone(),blank],&fields[1..3],&providers,None).await.unwrap();
+    assert_eq!(out[0],stored);
+    assert_eq!(lookup.calls.lock().unwrap().len(),calls.len());
+    for replacement in [json!([]),Value::Null,json!([{"author":"Ada"}]),json!({"author":"Ada"})] {
+        let docs = embed_documents(&[json!({"comments":replacement})],&fields[2..3],&providers,None).await.unwrap();
+        if replacement.is_object() {
+            assert!(docs[0].get("_embeddings").is_none());
+        } else {
+            assert_eq!(docs[0]["_embeddings"],json!({"comments":{"body":null}}));
+        }
+    }
+    assert_eq!(scaled.effective_similarity(&FieldKind::Text),Similarity::DotProduct);
+    assert_eq!(vector.effective_similarity(&FieldKind::Image),Similarity::Euclidean);
+}
+
+#[tokio::test]
+async fn noop_embeddings_return_one_placeholder_per_input() {
+    let provider: &dyn EmbeddingProvider = &sigmie::semantic::NoopEmbeddings;
+    let input = EmbedInput::new("hello", Some(1));
+    assert_eq!(provider.embed(&input, EmbeddingMode::Document).await.unwrap(), [-1.0]);
+    assert_eq!(provider.embed_batch(&[input.clone(), input], EmbeddingMode::Query).await.unwrap(), [vec![-1.0], vec![-1.0]]);
+    assert!(provider.embed_batch(&[], EmbeddingMode::Query).await.unwrap().is_empty());
+    let fields = [SemanticField::new("title",[VectorField::accuracy(1,1).unwrap()])];
+    let providers = HashMap::from([("default".into(),provider)]);
+    let docs = embed_documents(&[json!({"title":"hello"})],&fields,&providers,None).await.unwrap();
+    let name = fields[0].named_vectors().next().unwrap().1;
+    assert_eq!(docs[0]["_embeddings"]["title"][name],json!([-1.]));
+    let plan = Rerank {query:Some("hello".into()),fields:vec!["title".into()],top_k:1};
+    let ranked = plan.run(&[hit("first",json!({"title":"hello"}))],&NoopReranker).await.unwrap();
+    assert_eq!(ranked[0]["_id"],"first");
+
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn hybrid_search_preserves_scores_across_pages_and_excludes_documents_without_vectors() -> std::result::Result<(),Box<dyn std::error::Error>> {
+    use sigmie::engine::{BulkOperation,Client,Refresh};
+    use sigmie::search::{analysis::Analysis, Field, Properties, Search};
+    for (engine, variable) in [(SemanticEngine::Elasticsearch,"SIGMIE_TEST_ELASTICSEARCH"), (SemanticEngine::OpenSearch,"SIGMIE_TEST_OPENSEARCH")] {
+        let client = Client::new(&std::env::var(variable)?,engine)?;
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let index = format!("sigmie-hybrid-contract-{nonce}");
+        let props = Properties::new([Field::new("title","text"),Field::new("sort_key","keyword"),
+            Field::new("group","keyword"),Field::new("position","integer"),Field::new("priority","float"),Field::new("photo","keyword")]);
+        let vector = VectorField::accuracy(1,2)?;
+        let key = vector.name(&FieldKind::Text);
+        let mut photo = SemanticField::new("photo",[vector.clone()]);
+        photo.kind = FieldKind::Image;
+        let photo_key = vector.name(&photo.kind);
+        let fields = [SemanticField::new("title",[vector]),photo];
+        let mut definition = Analysis::default().index_body(&props,1,0);
+        definition["mappings"]["properties"]["_embeddings"] = embedding_mapping(&fields,engine)?;
+        if engine == SemanticEngine::OpenSearch { definition["settings"]["index.knn"] = json!(true); }
+        client.put_index(&index,&definition).await?;
+        let cleanup_client = client.clone();
+        let cleanup_index = index.clone();
+        let checks = tokio::spawn(async move {
+            let rows = [("north",[1.,0.]),("east",[-0.1,0.995]),("central",[0.8,0.6])];
+            let mut writes: Vec<_> = rows.into_iter().map(|(id,coords)| BulkOperation::upsert(id,json!({
+                "title":id,"group":"compass","sort_key":id,"_embeddings":{"title":{&key:coords}}
+            }))).collect();
+            for (id,position,priority,coords) in [("first",1,1,[1.,0.]),("below",2,1,[-1.,0.]),("last",3,5,[1.,0.])] {
+                writes.push(BulkOperation::upsert(id,json!({"title":"guide","group":"books","position":position,"priority":priority,
+                    "_embeddings":{"title":{&key:coords}}})));
+            }
+            writes.push(BulkOperation::upsert("empty",json!({"sort_key":"empty"})));
+            writes.push(BulkOperation::upsert("photo",json!({"photo":"image","_embeddings":{"photo":{&photo_key:[1.,0.]}}})));
+            let bulk = client.bulk(&index,&writes,Refresh::Immediate,false).await?;
+            if bulk.failures().next().is_some() { return Err(format!("invalid hybrid fixture {bulk:?}").into()); }
+            let semantic = SemanticSearch {engine,..Default::default()};
+            let execute = async |search: &Search<'_>, inputs: &[SemanticQuery], config: &SemanticSearch| {
+                config.prepare_search(search,&fields,inputs,&HashMap::new(),&mut HashMap::new()).await?
+                    .execute(&client,&index).await.map_err(SemanticError::from)
+            };
+            let query = |path:&str, coords:[f64;2]| SemanticQuery { fields:Some(vec![path.into()]),
+                ..SemanticQuery::new(SemanticInput::Vector(coords.to_vec())) };
+            let vectors = [query("title",[1.,0.]),query("title",[0.,1.])];
+            let mut page = Search::new(&props);
+            page.no_keyword_search = true;
+            page.filters = "group:compass".into();
+            let all = execute(&page,&vectors,&semantic).await?;
+            let ordered = all["hits"].as_array().unwrap();
+            assert_eq!(ordered.iter().map(|h|h["_id"].as_str().unwrap()).collect::<Vec<_>>(),["central","north","east"]);
+            page.size = 1;
+            for (offset,hit) in ordered.iter().enumerate() {
+                page.offset(offset);
+                let one = execute(&page,&vectors,&semantic).await?;
+                assert_eq!(one["hits"][0]["_id"],hit["_id"]);
+                assert_eq!(one["hits"][0]["_score"],hit["_score"]);
+            }
+            page.offset(3);
+            assert_eq!(execute(&page,&vectors,&semantic).await?["hits"],json!([]));
+            page.offset(0);
+            page.size = 0;
+            let none = execute(&page,&vectors,&semantic).await?;
+            assert_eq!(none["hits"],json!([]));
+            assert_eq!(none["total"],3);
+            let image = execute(&Search::new(&props),&[query("photo",[1.,0.])],&semantic).await?;
+            assert_eq!(image["total"],1);
+            assert_eq!(image["hits"][0]["_id"],"photo");
+            let mut keyword = Search::new(&props);
+            keyword.query("north");
+            let fallback = execute(&keyword,&[SemanticQuery::new(SemanticInput::Text("north".into()))],&semantic).await?;
+            assert_eq!(fallback["total"],1);
+            assert_eq!(fallback["hits"][0]["_id"],"north");
+            let mut scoped = Search::new(&props);
+            scoped.scoped_query("north",1.,Some(vec!["sort_key".into()]));
+            scoped.sort="sort_key:asc".into();
+            let ignored=SemanticQuery {fields:Some(vec!["sort_key".into()]),..SemanticQuery::new(SemanticInput::Text("north".into()))};
+            let sorted=execute(&scoped,&[ignored],&semantic).await?;
+            assert_eq!(sorted["total"],1);
+            assert_eq!(sorted["hits"][0]["_id"],"north");
+            let mut pool=VectorPool::new(false);
+            let requested=EmbedInput::new("cached north",Some(2));
+            pool.seed(requested.clone(),vec![1.,0.]);
+            let mut pools=HashMap::from([("default".into(),pool)]);
+            let mut nearest=Search::new(&props);
+            nearest.no_keyword_search=true;
+            nearest.filters="group:compass".into();
+            nearest.size=1;
+            nearest.scoped_query("ignored text",1.,Some(vec!["title".into()]));
+            let cached=SemanticQuery {fields:Some(vec!["title".into()]),dimensions:Some(2),
+                ..SemanticQuery::new(SemanticInput::Text("cached north".into()))};
+            let direct=SemanticQuery { input:SemanticInput::Vector(vec![1.,0.]),..cached.clone() };
+            for input in [cached,direct] {
+                let plan=semantic.prepare_search(&nearest,&fields,&[input],&HashMap::new(),&mut pools).await?;
+                let hit=plan.execute(&client,&index).await?;
+                assert_eq!(hit["hits"][0]["_id"],"north");
+            }
+            assert_eq!(pools["default"].get(&requested),Some([1.,0.].as_slice()));
+            let mut hybrid = Search::new(&props);
+            hybrid.query("guide").query(" ");
+            hybrid.filters = "group:books OR _id:empty".into();
+            let boosted = SemanticSearch {engine,document_boost:Some(DocumentBoost{field:"priority".into()}),..Default::default()};
+            let hits = execute(&hybrid,&vectors[..1],&boosted).await?;
+            assert_eq!(hits["total"],3);
+            assert_eq!(hits["hits"][0]["_id"],"last");
+            assert_eq!(hits["hits"][1]["_id"],"first");
+            let scores = hits["hits"].as_array().unwrap();
+            assert!((scores[0]["_score"].as_f64().unwrap() - 5. * scores[1]["_score"].as_f64().unwrap()).abs() < 0.00001);
+            hybrid.sort = "position:asc".into();
+            hybrid.unique_by("group",2);
+            hybrid.min_score = (scores[1]["_score"].as_f64().unwrap()+scores[2]["_score"].as_f64().unwrap())/2.;
+            let collapsed = execute(&hybrid,&vectors[..1],&semantic).await?;
+            assert_eq!(collapsed["hits"][0]["_id"],"first");
+            let inner = collapsed["hits"][0]["inner_hits"]["top"]["hits"]["hits"].as_array().unwrap();
+            assert_eq!(inner.iter().map(|hit|hit["_id"].as_str().unwrap()).collect::<Vec<_>>(),["last"]);
+            Ok::<_,Box<dyn std::error::Error + Send + Sync>>(())
+        }).await;
+        cleanup_client.delete_index(&cleanup_index).await?;
+        checks?.map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn mapped_collections_rank_deep_fields_and_recompute_only_changed_embeddings() -> std::result::Result<(),Box<dyn std::error::Error>> {
+    use sigmie::{SigmieIndex,engine::{Client,Document,Refresh},search::{Field,MultiSearch,Properties}};
+    for (engine, variable) in [(SemanticEngine::Elasticsearch,"SIGMIE_TEST_ELASTICSEARCH"), (SemanticEngine::OpenSearch,"SIGMIE_TEST_OPENSEARCH")] {
+        let client = Client::new(&std::env::var(variable)?,engine)?;
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let path = "cast.details.meta.extra.deep.note";
+        let nearest = VectorField::accuracy(1,2)?;
+        let exact = VectorField::accuracy(7,2)?;
+        let name_key = nearest.name(&FieldKind::Text);
+        let mut branch = Field::new("note","text");
+        for name in ["deep","extra","meta","details","cast"] {
+            branch = Field::container(name,"nested",Properties::new([branch]));
+        }
+        let props = Properties::new([branch,Field::new("title","text"),Field::new("active","bool"),Field::new("status","keyword"), Field::raw("ages",json!({"type":"integer_range"})),
+            Field::container("profile","object",Properties::new([Field::new("bio","text")]))]);
+        let provider = std::sync::Arc::new(embeddings(8,&[("King",&[0.,1.]),("Queen",&[1.,0.]),("Princess",&[1.,0.]),
+            ("Lady",&[1.,0.]),("woman",&[1.,0.]),("writer",&[1.,0.]),("singer",&[0.,1.])]));
+        let mut index = SigmieIndex::new(client.clone(),format!("sigmie-deep-vectors-{nonce}"),props)?
+            .with_semantic_fields([SemanticField::new(path,[nearest.clone(),exact.clone()]),SemanticField::new("title",[nearest.clone()]),
+                SemanticField::new("profile.bio",[nearest])])
+            .with_embedding_provider("default",provider.clone());
+        index.replicas = 0;
+        index.create().await?;
+        let handle = index.clone();
+        let checks = tokio::spawn(async move {
+            let client = handle.client();
+            let collection = handle.collect().with_refresh(Refresh::Immediate);
+            let mut docs = Vec::new();
+            for (id,active,bio) in [("Queen",true,"writer"),("King",true,"singer"),("Lady",false,"writer"),("Princess",false,"singer")] {
+                docs.push(Document::new(json!({"active":active,"title":id,"profile":{"bio":bio},
+                    "cast":[{"details":[{"meta":[{"extra":[{"deep":[{"note":[id]}]}]}]}]}]})).with_id(id));
+            }
+            docs.push(Document::new(json!({"status":"no-parent"})).with_id("missing"));
+            collection.merge(&docs).await?;
+            let saved = collection.get("Queen").await?.unwrap().source;
+            let fields = handle.properties();
+            assert!(fields.resolve(path).is_some());
+            for vector in [name_key.clone(),exact.name(&FieldKind::Text)] {
+                let input = SemanticQuery {fields:Some(vec![path.into()]),vector_field:Some(vector.clone()),
+                    ..SemanticQuery::new(SemanticInput::Text("woman".into()))};
+                let prepared = handle.prepare_semantic_search(&[input],|search,_| {
+                    search.no_keyword_search = true;
+                    search.filters = "active:true".into();
+                }).await?;
+                let is_exact = vector != name_key;
+                if engine == SemanticEngine::Elasticsearch {
+                    assert_eq!(prepared.body().get("knn").is_none(),is_exact);
+                }
+                if is_exact { assert!(prepared.body()["query"].to_string().contains("cosineSimilarity")); }
+                let mut multi = MultiSearch::new();
+                multi.semantic(handle.name(),"characters",prepared);
+                let result = &multi.execute(client).await?.results[0].1;
+                assert_eq!(result["total"],2);
+                assert_eq!(result["hits"][0]["_source"]["cast"][0]["details"][0]["meta"][0]["extra"][0]["deep"][0]["note"][0],"Queen");
+                assert_eq!(result["hits"][1]["_id"],"King");
+                assert!(result["hits"].as_array().unwrap().iter().all(|h|h["_source"]["active"]==true));
+            }
+            let bio = SemanticQuery {fields:Some(vec!["profile.bio".into()]),..SemanticQuery::new(SemanticInput::Text("writer".into()))};
+            let prepared = handle.prepare_semantic_search(&[bio],|search,_|{search.no_keyword_search=true;search.filters="active:true".into();}).await?;
+            assert_eq!(prepared.execute(client,handle.name()).await?["hits"][0]["_id"],"Queen");
+            let missing = handle.filter("status:no-parent").await?;
+            assert_eq!(missing.hits()?[0].document.id.as_deref(),Some("missing"));
+            let mut source = handle.filter("_id:Queen").await?.hits()?.remove(0).document.source;
+            source["_embeddings"] = json!({"title":{&name_key:[]}});
+            assert!(handle.properties().resolve("ages").unwrap().0.validate(&json!("invalid")).is_err());
+            let apis = HashMap::from([("default".into(),provider.as_ref() as &dyn EmbeddingProvider)]);
+            let regenerate = [SemanticField::new("title",[VectorField::accuracy(1,2)?]),
+                SemanticField::new(path,[VectorField::accuracy(1,2)?])];
+            let replaced = embed_documents(&[source],&regenerate,&apis,None).await?;
+            assert_eq!(replaced[0]["_embeddings"]["title"][&name_key],json!([1.,0.]));
+            assert_eq!(replaced[0]["_embeddings"]["cast"]["details"]["meta"]["extra"]["deep"]["note"][&name_key],json!([1.,0.]));
+            let count = provider.calls.lock().unwrap().len();
+            collection.merge(&[Document::new(json!({"status":"published"})).with_id("Queen")]).await?;
+            let patch = collection.get("Queen").await?.unwrap().source;
+            assert_eq!(patch["status"],"published");
+            assert_eq!(patch["_embeddings"],saved["_embeddings"]);
+            collection.merge(&[Document::new(json!({"title":null,"cast":[]})).with_id("Queen")]).await?;
+            let removed = collection.get("Queen").await?.unwrap().source;
+            assert!(removed["_embeddings"]["title"].is_null());
+            assert!(removed["_embeddings"]["cast"]["details"]["meta"]["extra"]["deep"]["note"].is_null());
+            assert_eq!(removed["_embeddings"]["profile"],saved["_embeddings"]["profile"]);
+            assert_eq!(provider.calls.lock().unwrap().len(),count);
+            Ok::<_,Box<dyn std::error::Error+Send+Sync>>(())
+        }).await;
+        index.delete().await?;
+        checks?.map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn boosted_embeddings_keep_their_magnitude_and_rank_by_mapped_similarity() -> std::result::Result<(),Box<dyn std::error::Error>> {
+    use sigmie::{SigmieIndex,engine::{Client,Document,Refresh},search::{Field,Properties}};
+    for (engine, variable) in [(SemanticEngine::Elasticsearch,"SIGMIE_TEST_ELASTICSEARCH"), (SemanticEngine::OpenSearch,"SIGMIE_TEST_OPENSEARCH")] {
+        let client = Client::new(&std::env::var(variable)?,engine)?;
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let mut fields = Vec::new();
+        for (path,accuracy,normalize,similarity) in [
+            ("scaled",1,true,None),("exact",7,true,None),("raw",1,false,Some(Similarity::Euclidean)),
+            ("distance",7,false,Some(Similarity::Euclidean))
+        ] {
+            let mut field = VectorField::accuracy(accuracy,2)?;
+            field.boosted_by=Some("weight".into());
+            field.normalize=normalize;
+            field.similarity=similarity;
+            fields.push(SemanticField::new(path,[field]));
+        }
+        let mut props = Properties::new(fields.iter().map(|f|Field::new(&f.path,"text")));
+        props.insert(Field::new("weight","float"));
+        let mut index = SigmieIndex::new(client,format!("sigmie-boost-contract-{nonce}"),props)?
+            .with_semantic_fields(fields.clone()).with_embedding_provider("default",std::sync::Arc::new(embeddings(8,&[("guide",&[3.,4.])])));
+        index.replicas=0;
+        index.create().await?;
+        let handle=index.clone();
+        let checks=tokio::spawn(async move {
+            let col=handle.collect().with_refresh(Refresh::Immediate);
+            let docs = [("regular",1),("boosted",2)].map(|(id,weight)|Document::new(json!({
+                "weight":weight,"scaled":"guide","exact":"guide","raw":"guide","distance":"guide"
+            })).with_id(id));
+            col.merge(&docs).await?;
+            let first=col.get("regular").await?.unwrap();
+            let second=col.get("boosted").await?.unwrap();
+            for field in &fields {
+                let (vector,name)=field.named_vectors().next().unwrap();
+                let coordinates = |doc:&Document| {
+                    let stored=&doc.source["_embeddings"][&field.path][&name];
+                    let raw=if vector.strategy()==Strategy::ScriptScore { &stored[0]["vector"] } else {stored};
+                    raw.as_array().unwrap().iter().map(|v|v.as_f64().unwrap()).collect::<Vec<_>>()
+                };
+                let original=coordinates(&first);
+                let double=coordinates(&second);
+                assert_eq!(original.len(),2);
+                for (a,b) in original.iter().zip(&double) { assert!((b/a-2.).abs()<1e-5); }
+                let magnitude=double.iter().map(|n|n*n).sum::<f64>().sqrt();
+                assert!((magnitude-if vector.normalize{2.}else{10.}).abs()<1e-5);
+                let rank=async |coords:Vec<f64>| {
+                    let query=SemanticQuery {fields:Some(vec![field.path.clone()]),..SemanticQuery::new(SemanticInput::Vector(coords))};
+                    let prepared=handle.prepare_semantic_search(&[query],|search,_|{search.no_keyword_search=true;}).await?;
+                    prepared.execute(handle.client(),handle.name()).await
+                };
+                let response=rank(original.clone()).await?;
+                let expected=if vector.normalize {["boosted","regular"]}else{["regular","boosted"]};
+                assert_eq!(response["hits"][0]["_id"],expected[0],"{engine:?} {}",field.path);
+                assert_eq!(response["hits"][1]["_id"],expected[1]);
+                if field.path=="exact" {
+                    let negative=rank(original.iter().map(|v|-v).collect()).await?;
+                    assert_eq!(negative["hits"][0]["_id"],"regular");
+                    assert!(negative["hits"][1]["_score"].as_f64().unwrap()>0.);
+                }
+            }
+            Ok::<_,Box<dyn std::error::Error+Send+Sync>>(())
+        }).await;
+        index.delete().await?;
+        checks?.map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "quantized vector indexes require Elasticsearch"]
+async fn quantized_fields_search_stored_vectors_by_index_type() -> std::result::Result<(),Box<dyn std::error::Error>> {
+    use sigmie::{SigmieIndex,engine::{Client,Document,Refresh},search::{Field,Properties}};
+    let client=Client::new(&std::env::var("SIGMIE_TEST_ELASTICSEARCH")?,SemanticEngine::Elasticsearch)?;
+    let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let mut vectors=vec![];
+    for kind in ["int8_hnsw","bbq_hnsw"] {
+        let mut vector=VectorField::accuracy(1,128)?;
+        vector.index_type(kind)?;
+        vectors.push(vector);
+    }
+    let field=SemanticField::new("title",vectors);
+    let mut index=SigmieIndex::new(client,format!("sigmie-quantized-{nonce}"),Properties::new([Field::new("title","text")]))?
+        .with_semantic_fields([field.clone()]);
+    index.replicas=0;
+    let managed=index.create().await?;
+    let mapping=managed.metadata().raw["mappings"].clone();
+    let handle=index.clone();
+    let checks=tokio::spawn(async move {
+        let alpha:Vec<f64>=(0..128).map(|i|if i%2==0{1.}else{-1.}).collect();
+        let beta:Vec<f64>=(0..128).map(|i|if i%3==0{1.}else{-1.}).collect();
+        let gamma:Vec<f64>=alpha.iter().map(|n|-n).collect();
+        let docs=[("alpha",&alpha),("beta",&beta),("gamma",&gamma)].map(|(title,vector)|{
+            let mut stored=json!({});
+            for (_,key) in field.named_vectors() {stored[&key]=json!(vector);}
+            Document::new(json!({"title":title,"_embeddings":{"title":stored}})).with_id(title)
+        });
+        handle.merge(&docs,Refresh::Immediate).await?;
+        for ((_,key), expected_type) in field.named_vectors().zip(["int8_hnsw","bbq_hnsw"]) {
+            assert_eq!(mapping["properties"]["_embeddings"]["properties"]["title"]["properties"][&key]["index_options"]["type"],expected_type);
+            let query=SemanticQuery {vector_field:Some(key),..SemanticQuery::new(SemanticInput::Vector(alpha.clone()))};
+            let prepared=handle.prepare_semantic_search(&[query],|search,_|{search.no_keyword_search=true;}).await?;
+            let result=prepared.execute(handle.client(),handle.name()).await?;
+            assert_eq!(result["hits"][0]["_id"],"alpha");
+            assert!(result["hits"].as_array().unwrap()[1..].iter().any(|d| d["_id"]=="beta"));
+        }
+        Ok::<_,Box<dyn std::error::Error+Send+Sync>>(())
+    }).await;
+    index.delete().await?;
+    checks?.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn semantic_plans_keep_filters_and_neighbor_windows_when_rebound_or_paged() {
+    use sigmie::search::{Field, Properties, Search};
+    let empty = Properties::default();
+    let props = Properties::new([Field::new("author's note","text"),Field::new("title","text"),
+        Field::new("brand","keyword"),Field::new("rating","integer")]);
+    let fields = [SemanticField::new("title",[VectorField::accuracy(1,2).unwrap()]),
+        SemanticField::new("author's note",[VectorField::accuracy(7,2).unwrap()])];
+    let mut search = Search::new(&empty);
+    search.query("guide");
+    search.filters="brand:'books'".into();
+    search.facets="brand".into();
+    search.sort="rating:desc".into();
+    search.properties=&props;
+    let input = [SemanticQuery::new(SemanticInput::Vector(vec![1.,0.]))];
+    let config=SemanticSearch {multiplier:2.,..Default::default()};
+    let compile=async |search:&Search<'_>, config:&SemanticSearch| {
+        config.make_request(search,&fields,&input,&HashMap::new(),&mut HashMap::new(),false).await.unwrap()
+    };
+    search.size=10;
+    let first=compile(&search,&config).await;
+    assert!(first["knn"][0]["filter"].to_string().contains("books"));
+    assert!(first["query"].to_string().contains("books"));
+    assert_eq!(first["sort"],json!([{"rating":"desc"}]));
+    assert_eq!(first["aggs"]["brand"]["aggs"]["brand"]["terms"]["field"],"brand");
+    assert_eq!(first["knn"][0]["boost"],2.);
+    let script=&first["query"]["bool"]["must"][1]["bool"]["should"].as_array().unwrap().iter()
+        .find_map(|clause|clause.get("nested")).unwrap();
+    assert_eq!(script["boost"],2.);
+    let source=script["query"]["function_score"]["script_score"]["script"]["source"].as_str().unwrap();
+    assert!(source.contains(r"_embeddings.author\'s note."));
+    search.offset(10);
+    let next=compile(&search,&config).await;
+    assert_eq!(next["from"],10);
+    assert_eq!(next["size"],10);
+    assert!(next["knn"][0]["k"].as_u64().unwrap()>=20);
+    assert_eq!(next["knn"],first["knn"]);
+    let disabled=compile(&search,&SemanticSearch {enabled:false,..config}).await;
+    assert!(disabled.get("knn").is_none());
+    assert!(!disabled["query"].to_string().contains("cosineSimilarity"));
+    let fallback=SemanticSearch::default().make_request(&search,&fields,
+        &[SemanticQuery::new(SemanticInput::Text("book".into()))],&HashMap::new(),&mut HashMap::new(),false).await.unwrap();
+    assert!(fallback.get("knn").is_none());
+}
+
+#[tokio::test]
+async fn named_pool_seeds_keep_their_model_and_registry_replacements_start_fresh() {
+    use sigmie::{Provider, Sigmie, search::{Field, Properties}};
+    use std::sync::Arc;
+    let first = Arc::new(embeddings(2, &[("book",&[1.,0.])]));
+    let second = Arc::new(embeddings(2, &[("book",&[0.,1.])]));
+    let input = EmbedInput::new("book",Some(2));
+    let mut pool = VectorPool::new(false);
+    pool.seed(input.clone(), vec![5.,0.]);
+    let other = VectorPool::new(false);
+    assert_eq!(pool.get(&input),Some(&[5.,0.][..]));
+    assert_eq!(other.get(&input),None);
+    let mut vector = VectorField::accuracy(3,2).unwrap();
+    vector.api = Some("model".into());
+    vector.normalize = false;
+    let fields = [SemanticField::new("title",[vector])];
+    let inputs = [SemanticQuery::new(SemanticInput::Text("book".into()))];
+    let providers: HashMap<String, &dyn EmbeddingProvider> = HashMap::from([("model".into(), first.as_ref() as &dyn EmbeddingProvider)]);
+    let direct = SemanticSearch::default().prepare(&fields,&inputs,&providers,
+        &mut HashMap::from([("model".into(), pool),("other".into(), other)])).await.unwrap();
+    assert_eq!(direct.knn[0]["query_vector"],json!([5.,0.]));
+    assert!(first.calls.lock().unwrap().is_empty());
+
+    let client = sigmie::engine::Client::new("http://127.0.0.1:1", sigmie::engine::Engine::Elasticsearch).unwrap();
+    let mut sigmie = Sigmie::new(client);
+    let props = Properties::new([Field::new("title","text")]);
+    for (provider, expected) in [(first,json!([1.,0.])),(second,json!([0.,1.]))] {
+        sigmie.register_api("model",Provider::Embeddings(provider.clone()));
+        let index = sigmie.index("books",props.clone()).unwrap().with_semantic_fields(fields.clone());
+        let search = index.prepare_semantic_search(&inputs, |_,_|{}).await.unwrap();
+        assert_eq!(search.body()["knn"][0]["query_vector"],expected);
+        assert_eq!(provider.calls.lock().unwrap().len(),1);
+    }
+}

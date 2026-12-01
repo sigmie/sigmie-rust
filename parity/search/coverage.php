@@ -30,21 +30,30 @@ foreach (['search', 'search_live'] as $suite) {
         }
     }
 }
-foreach (glob(__DIR__.'/*.tsv') as $path) {
-    if (basename($path) === 'cases.tsv') {
+$families = explode(' ', 'AggregationAddressedTest AggregationTest AnalysisAddressedTest AnalysisTest AutocompletePipelineTest ComboFieldTest FacetParserTest FacetsTest FilterParserTest FromRawTest MapTest MappingsAddressedTest MappingsTest MultiSearchTest ParserCoverageTest QueryAddressedTest QueryTest SearchCorrectnessTest SearchTest SortParserTest SuggestTest TemplateTest TokenFilterTest UnionTermsTest');
+foreach (glob($root.'/parity/*/*.tsv') as $path) {
+    if ($path === __DIR__.'/cases.tsv') {
         continue;
     }
     $rows = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
     $header = explode("\t", array_shift($rows));
-    if ($header === ['php_case', 'reason', 'rust_equivalent']) {
+    $testColumn = array_search('rust_test', $header, true);
+    if ($testColumn === false) {
+        $testColumn = array_search('rust_case', $header, true);
+    }
+    if ($testColumn === false || $header[0] !== 'php_case') {
         continue;
     }
-    if ($header[0] !== 'php_case' || !in_array($header[1], ['rust_test', 'rust_case'], true)) {
-        throw new UnexpectedValueException("Invalid coverage header in $path");
-    }
+    $status = array_search('status', $header, true);
     foreach ($rows as $row) {
-        [$case, $test] = explode("\t", $row);
-        $cases[$case][$test] = true;
+        $cells = explode("\t", $row);
+        if (!in_array(explode('::', $cells[0], 2)[0], $families, true)) {
+            continue;
+        }
+        if ($status !== false && !in_array($cells[$status], ['verified', 'covered', 'mapped'], true)) {
+            continue;
+        }
+        $cases[$cells[0]][$cells[$testColumn]] = true;
     }
 }
 $invalid = array_diff(array_keys($cases), $all);
@@ -52,7 +61,6 @@ if ($invalid) {
     throw new UnexpectedValueException('Missing PHPUnit IDs: '.implode(', ', $invalid));
 }
 if (($argv[1] ?? '') === '--open') {
-    $families = explode(' ', 'AggregationAddressedTest AggregationTest AnalysisAddressedTest AnalysisTest AutocompletePipelineTest ComboFieldTest FacetParserTest FacetsTest FilterParserTest FromRawTest MapTest MappingsAddressedTest MappingsTest MultiSearchTest ParserCoverageTest QueryAddressedTest QueryTest SearchCorrectnessTest SearchTest SortParserTest SuggestTest TemplateTest TokenFilterTest UnionTermsTest');
     $open = array_filter(array_unique($all), fn ($id) => !isset($cases[$id]) && in_array(explode('::', $id)[0], $families, true));
     sort($open);
     foreach ($open as $id) { echo "$id\n"; }

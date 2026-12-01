@@ -109,11 +109,11 @@ pub struct Heatmap<'a> {
 }
 
 impl Heatmap<'_> {
-    pub fn aggregation(&self, scopes:&Scopes) -> Result<Value,&'static str> {
+    pub fn aggregation(&self, scopes:&Scopes) -> Result<Value,String> {
         let field = self.metric.parts().1;
         let row = scopes.scope(self.row_field);
         if row.is_some() && row != scopes.scope(self.col_field) && row == scopes.scope(field) {
-            return Err("Cannot return to the row's nested items after leaving them for the column");
+            return Err(format!("Heatmap field [{field}] is in the nested items of its row [{}]. The column [{}] between them leaves those items, and Elasticsearch cannot return to them.",self.row_field,self.col_field));
         }
         let metric = scopes.enter(self.col_field,field,json!({"metric":self.metric.aggregation()}));
         let cols = scopes.enter(self.row_field,self.col_field,json!({"cols":{

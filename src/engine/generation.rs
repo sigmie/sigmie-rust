@@ -74,6 +74,8 @@ mod tests {
         assert_eq!(reserve_generation(&frozen, reading), reading + 1);
         assert_eq!(reserve_generation(&frozen, reading), reading + 2);
         assert_eq!(utc_timestamp(0), "19700101000000000000");
+        // IndexBuilderTest::index_name_is_current_timestamp
+        assert_eq!(utc_timestamp(1_577_923_199_000_000), "20200101235959000000");
         assert_eq!(utc_timestamp(1_709_210_096_123_456), "20240229123456123456");
         // IndexAddressedTest::test_physical_index_names_follow_utc_through_the_fall_dst_transition
         assert_eq!(utc_timestamp(1_730_613_599_000_000), "20241103055959000000");

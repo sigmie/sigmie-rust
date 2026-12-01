@@ -509,3 +509,89 @@ async fn collection_batch_embeds_with_a_weight_read_from_a_nested_record() {
     let source=&server.join().unwrap()[0].lines()[1];
     assert_eq!(source["_embeddings"]["title"][key],json!([6.,8.]));
 }
+
+#[tokio::test]
+async fn invalid_semantic_boosts_fail_before_provider_calls() {
+    use sigmie::semantic::VectorField;
+    let client=Client::new("http://127.0.0.1:1",Engine::Elasticsearch).unwrap();
+    let adapter=std::sync::Arc::new(FixedProvider(Default::default()));
+    for (field,source,reason) in [
+        (None,json!({"title":"book"}),"does not exist in properties"),
+        (Some("text"),json!({"title":"book","priority":"loud"}),"must be a Number type"),
+        (Some("float"),json!({"title":"book"}),"is not present in document"),
+        (Some("float"),json!({"title":"book","priority":-2}),"must be a positive number"),
+    ] {
+        let mut props=Properties::new([Field::new("title","text")]);
+        if let Some(kind)=field { props.insert(Field::new("priority",kind)); }
+        let mut vector=VectorField::accuracy(1,2).unwrap();
+        vector.boosted_by=Some("priority".into());
+        let col=client.collection("movies").with_properties(props)
+            .with_semantic_fields([SemanticField::new("title",[vector])])
+            .with_embedding_provider("default",adapter.clone());
+        let error=col.add(Document::new(source)).await.unwrap_err();
+        assert!(matches!(error,sigmie::engine::Error::Embedding(_)));
+        assert!(error.to_string().contains(reason),"{error}");
+    }
+    assert!(adapter.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn nested_date_and_range_fields_preserve_the_instant_of_typed_values() {
+    use chrono::TimeZone;
+    let props = Properties::new([Field::container("jobs","nested",Properties::new([
+        Field::new("day","date"), Field::new("start","date_time"),Field::raw("span",json!({"type":"date_range"}))
+    ]))]);
+    let at = "2024-06-15T13:45:30.123456+02:00".parse().unwrap();
+    let value = |key:&str| props.resolve(key).unwrap().0.date_for_write(&at).unwrap();
+    let day = value("jobs.day");
+    let start = value("jobs.start");
+    let bound = value("jobs.span");
+    let job = json!({"day":day,"start":start,"span":{"gte":bound,"lte":bound}});
+    let doc = json!({"jobs":[job.clone(),job]});
+    props.validate_document(&doc).unwrap();
+    for row in doc["jobs"].as_array().unwrap() {
+        assert_eq!(row["day"],"2024-06-15");
+        assert_eq!(row["start"],"2024-06-15T13:45:30.123456+02:00");
+        assert_eq!(row["span"],json!({"gte":"2024-06-15","lte":"2024-06-15"}));
+    }
+    let paris = chrono_tz::Europe::Paris.with_ymd_and_hms(1900,1,1,12,0,0).unwrap()+chrono::Duration::microseconds(123456);
+    assert_eq!(props.resolve("jobs.start").unwrap().0.date_for_write(&paris.fixed_offset()).unwrap(),"1900-01-01T11:50:39.123456+00:00");
+    assert_eq!(paris.format("%H:%M:%S%.6f").to_string(),"12:00:00.123456");
+}
+
+#[tokio::test]
+async fn combo_fields_preserve_each_nested_record_and_aggregate_lists_for_embeddings() {
+    let (col, server) = fixture(vec![ok("create","generated")]);
+    let props = Properties::new([
+        Field::container("orders","object", Properties::new([
+            Field::container("items","nested",Properties::new([Field::new("sku","text")]))])),
+        Field::container("meta","object",Properties::new([Field::new("0","text")])),
+        Field::new("tags","text"),Field::raw("ranges",json!({"type":"integer_range"})),
+    ]);
+    let combo = |path:&str,sources:&[&str]| {
+        let mut field = SemanticField::new(path,[]);
+        field.kind = FieldKind::Combo(sources.iter().map(|name|(*name).into()).collect());
+        field
+    };
+    let vector = sigmie::semantic::VectorField::accuracy(1,2).unwrap();
+    let fields = [combo("full",&["orders.items.sku"]),combo("orders.items.full",&["sku"]),
+        combo("meta.full",&["meta.0"]),SemanticField::new("orders.items.sku",[vector.clone()]),
+        SemanticField::new("tags",[vector.clone()])];
+    let provider = std::sync::Arc::new(FixedProvider(Default::default()));
+    let source = json!({"orders":[{"items":[{"sku":"A"},{"sku":"B"}]},{"items":[{"sku":"C"}]}],
+        "meta":[{"0":"first"},{"0":"second"}],"tags":["A",null,["B","C"]],"ranges":[{"gt":10},{"lte":9}]});
+    let result = col.with_properties(props).with_semantic_fields(fields).with_embedding_provider("default",provider.clone())
+        .add(Document::new(source)).await.unwrap();
+    let stored = result.source;
+    assert_eq!(stored["full"],"A B C");
+    assert_eq!(stored["orders"][0]["items"][0]["full"],"A");
+    assert_eq!(stored["orders"][0]["items"][1]["full"],"B");
+    assert_eq!(stored["orders"][1]["items"][0]["full"],"C");
+    assert_eq!(stored["meta"][0]["full"],"first");
+    assert_eq!(stored["meta"][1]["full"],"second");
+    let key = vector.name(&FieldKind::Text);
+    assert!(stored["_embeddings"]["orders"]["items"]["sku"][&key].is_array());
+    assert_eq!(stored["_embeddings"]["orders"]["items"]["sku"][&key],stored["_embeddings"]["tags"][&key]);
+    assert_eq!(*provider.0.lock().unwrap(),["A B C","A B C"]);
+    assert_eq!(server.join().unwrap()[0].lines()[1],stored);
+}

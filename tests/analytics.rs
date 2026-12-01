@@ -161,6 +161,7 @@ fn named_periods_follow_local_calendar_transitions() {
         (Last30Days, "Africa/Cairo", "2024-04-25 12:00", "2024-03-27T00:00:00+02:00", "2024-04-26T01:00:00+03:00"),
         (Last90Days, "Africa/Cairo", "2024-04-25 12:00", "2024-01-27T00:00:00+02:00", "2024-04-26T01:00:00+03:00"),
         (Today, "America/Havana", "2024-11-03 12:00", "2024-11-03T00:00:00-04:00", "2024-11-04T00:00:00-05:00"),
+        (ThisMonth, "Asia/Tokyo", "2024-05-15 10:00", "2024-05-01T00:00:00+09:00", "2024-06-01T00:00:00+09:00"),
         (LastQuarter, "Asia/Tokyo", "2024-05-15 10:00", "2024-01-01T00:00:00+09:00", "2024-04-01T00:00:00+09:00"),
         (ThisWeek, "Asia/Tokyo", "2024-05-15 10:00", "2024-05-13T00:00:00+09:00", "2024-05-20T00:00:00+09:00"),
     ] {
@@ -721,7 +722,7 @@ async fn grouped_metrics_counts_documents_and_values_in_their_scopes() -> Result
     use sigmie::search::{Properties, query};
 
     let mappings = json!({
-        "created_at":{"type":"date"},"mrr":{"type":"integer"},
+        "plan":{"type":"keyword"},"created_at":{"type":"date"},"mrr":{"type":"integer"},
         "tickets":{"type":"nested","properties":{"category":{"type":"keyword"},"status":{"type":"keyword"},"hours":{"type":"integer"}}},
         "subscriptions":{"type":"nested","properties":{"product":{"type":"keyword"},"amount":{"type":"integer"}}}
     });
@@ -729,13 +730,35 @@ async fn grouped_metrics_counts_documents_and_values_in_their_scopes() -> Result
     let result = async {
         let collection = client.collection(&index).with_refresh(Refresh::Immediate);
         collection.merge(&[
-            Document::new(json!({"created_at":"2024-01-01","mrr":100,"tickets":[
+            Document::new(json!({"created_at":"2024-01-01","plan":"enterprise","mrr":100,"tickets":[
                 {"category":"billing","status":"open","hours":2},{"category":"billing","status":"closed","hours":3},
                 {"category":"bug","status":"open","hours":1}],"subscriptions":[{"product":"crm","amount":30}]})),
-            Document::new(json!({"created_at":"2024-01-02","mrr":20,"tickets":[
+            Document::new(json!({"created_at":"2024-01-02","plan":"starter","mrr":20,"tickets":[
                 {"category":"billing","status":"closed","hours":5}],"subscriptions":[{"product":"crm","amount":10},{"product":"bi","amount":5}]})),
-            Document::new(json!({"created_at":"2024-01-03","mrr":50,"tickets":[],"subscriptions":[{"product":"bi","amount":7}]})),
+            Document::new(json!({"created_at":"2024-01-03","plan":"enterprise","mrr":50,"tickets":[],"subscriptions":[{"product":"bi","amount":7}]})),
         ]).await?;
+        let configured=sigmie::SigmieIndex::new(client.clone(),&index,Properties::from_raw(&mappings))?;
+        let mut report=configured.analytics();
+        let kpi=|name,metric|Widget::Kpi(Kpi{name,date_field:"created_at",from:"2024-01-01",to:"2024-01-04",metric});
+        let breakdown=|name,group_by,metric,direction|Widget::Breakdown(sigmie::analytics::Breakdown{name,date_field:"created_at",from:"2024-01-01",to:"2024-01-04",bucket_aliases:&[],group_type:None,group_by,metric,limit:10u32.try_into().unwrap(),direction});
+        report.add(kpi("hours",Metric::Sum("tickets.hours"))).add(kpi("customers",Metric::CountDocumentsWith("created_at"))).add(kpi("tickets",Metric::CountValues("tickets.category")));
+        for (name,expr) in [("open_hours","tickets.status:'open'"),("closed_customers","NOT tickets.status:'open'"),("mixed","tickets.status:'open' OR plan:'starter'")] {
+            report.add_filtered_string(kpi(name,Metric::Sum("tickets.hours")),expr)?;
+        }
+        let count=Metric::CountDocumentsWith("created_at");
+        let sum=Metric::Sum("tickets.hours");
+        for (name,field,metric,direction) in [
+            ("by_customer","tickets.category",count,Direction::Descending),("mrr","tickets.category",Metric::Sum("mrr"),Direction::Descending),
+            ("by_hours","tickets.category",sum,Direction::Descending),("subscriptions","tickets.category",Metric::Sum("subscriptions.amount"),Direction::Descending),
+            ("ascending","tickets.category",Metric::Sum("mrr"),Direction::Ascending),("avg","tickets.category",Metric::Avg("tickets.hours"),Direction::Descending),("plans","plan",sum,Direction::Ascending),
+        ] {report.add(breakdown(name,field,metric,direction));}
+        let all_widgets=report.execute(&client,&index).await?;
+        report.filter_string("tickets.status:'open'")?;
+        let open_widgets=report.execute(&client,&index).await?;
+        let mut raw=configured.analytics();
+        raw.add(kpi("hours",sum));
+        raw.filters.push(json!({"nested":{"path":"tickets","query":{"term":{"tickets.status":"open"}}}}));
+        let raw_widgets=raw.execute(&client,&index).await?;
         let metrics = [
             GroupedMetric {key:"customers",label:None,metric:None},
             GroupedMetric {key:"mrr",label:None,metric:Some(Metric::Sum("mrr"))},
@@ -757,10 +780,21 @@ async fn grouped_metrics_counts_documents_and_values_in_their_scopes() -> Result
         filtered.scopes.items.insert("tickets".into(),query::term("tickets.status",json!("open")));
         filtered.add(Widget::GroupedMetrics(GroupedMetrics {sort_metric:"crm",bucket_aliases:aliases,..group}));
         let filtered = filtered.execute(&client,&index).await?;
-        Ok::<_,Box<dyn std::error::Error>>((unfiltered,filtered))
+        Ok::<_,Box<dyn std::error::Error>>((unfiltered,filtered,all_widgets,open_widgets,raw_widgets))
     }.await;
     client.delete_index(&index).await?;
-    let (unfiltered,filtered) = result?;
+    let (unfiltered,filtered,all,open,raw) = result?;
+    for (name,expected) in [("hours",11.),("customers",3.),("tickets",4.),("open_hours",3.),("closed_customers",5.),("mixed",11.)] {assert_eq!(all[name]["value"].as_f64(),Some(expected),"{name}");}
+    assert_eq!(open["hours"]["value"].as_f64(),Some(3.));
+    assert_eq!(open["hours"]["count"],1);
+    assert_eq!(raw["hours"]["value"].as_f64(),Some(6.));
+    let pairs=|widget:&Value,key:&str|widget["rows"].as_array().unwrap().iter().map(|r|(r["key"].as_str().unwrap().to_string(),r[key].as_f64().unwrap())).collect::<Vec<_>>();
+    for (widget,column,a,b) in [(&all["by_customer"],"value",2.,1.),(&all["by_customer"],"count",3.,1.),(&all["mrr"],"value",120.,100.),(&all["by_hours"],"value",10.,1.),(&all["subscriptions"],"value",45.,30.),(&open["by_customer"],"value",1.,1.),(&open["by_hours"],"value",2.,1.)] {
+        assert_eq!(pairs(widget,column),[("billing".into(),a),("bug".into(),b)]);
+    }
+    assert_eq!(grouped_row_keys(&all["ascending"]),["bug","billing"]);
+    assert_eq!(grouped_row_keys(&all["avg"]),["billing","bug"]);
+    assert_eq!(pairs(&all["plans"],"value"),[("starter".into(),5.),("enterprise".into(),6.)]);
     assert_eq!(grouped_row_keys(&unfiltered["categories"]),["bug","billing"]);
     assert_eq!(grouped_row_keys(&unfiltered["customers"]),["billing","bug"]);
     let rows = &unfiltered["categories"]["rows"];
@@ -1126,4 +1160,187 @@ fn refreshed_dashboards_and_deltas_preserve_independent_scopes() {
     assert_eq!((result["revenue"]["value"].as_i64(),result["revenue"]["previous"].as_i64()),(Some(40),Some(80)));
     assert_eq!(result["revenue_current"]["value"],4);
     assert_eq!(result["revenue_previous"]["value"],90);
+}
+
+#[test]
+fn filters_recompile_after_the_dashboard_mapping_changes() {
+    use sigmie::{analytics::{Dashboard,Widget},search::{Field,Properties}};
+    let mut report=Dashboard::default();
+    report.properties=Properties::new([Field::new("status","keyword")]);
+    let kpi=|name|Widget::Kpi(Kpi{name,date_field:"created_at",from:"2024-01-01",to:"2024-02-01",metric:Metric::CountDocumentsWith("created_at")});
+    report.add(kpi("events")).filter_string("status:'paid'").unwrap();
+    report.add_filtered_string(kpi("filtered"),"status:'paid'").unwrap();
+    let first=report.request().unwrap();
+    assert!(first["query"].to_string().contains("\"status\""));
+    assert!(!first["query"].to_string().contains("status.keyword"));
+    report.filters.push(json!({"term":{"plan":"monthly"}}));
+    report.properties=Properties::new([Field::raw("status",json!({"type":"text","fields":{"keyword":{"type":"keyword"}}}))]);
+    let second=report.request().unwrap();
+    assert!(second["query"].to_string().contains("monthly"));
+    assert!(second["query"].to_string().contains("status.keyword"));
+    assert!(second["aggs"]["filtered"]["filter"].to_string().contains("status.keyword"));
+}
+
+#[test]
+fn utility_analytics_totals_and_rows_keep_counts_null_deltas_and_ranking() {
+    use sigmie::analytics::{Breakdown, Direction, Scopes};
+    use sigmie::search::aggregation::Aggregation;
+
+    let kpi = Kpi {name:"revenue", date_field:"created_at", from:"2026-06-01", to:"2026-06-02", metric:Metric::Sum("price")};
+    for (previous, change) in [(100, json!(50.0)), (0, Value::Null)] {
+        let data = json!({"revenue":{"current":{"metric":{"value":150}},"previous":{"metric":{"value":previous}}}});
+        assert_eq!(kpi.extract_delta(&data)["change_pct"], change);
+    }
+    let median = Kpi {name:"median", metric:Metric::Median("price"), ..kpi};
+    assert_eq!(median.extract(&json!({"median":{"metric":{"values":{"50.0":12.5}}}}))["value"], 12.5);
+
+    let histogram = Histogram {name:"histogram", date_field:kpi.date_field, from:kpi.from,
+        to:kpi.to, field:"price", interval:5.try_into().unwrap(), metric:Some(Metric::CountDocumentsWith("id"))};
+    let histogram_data = json!({"histogram":{"buckets":{"buckets":[{"key":10,"doc_count":5,"metric":{"doc_count":2}}]}}});
+    assert_eq!(histogram.extract(&histogram_data).unwrap()["series"][0], json!({"label":10,"value":2,"count":5}));
+
+    let scopes = Scopes::default();
+    let mut ranks = Breakdown {name:"ranks", bucket_aliases:&[], group_type:None, date_field:kpi.date_field,
+        from:kpi.from, to:kpi.to, group_by:"category", metric:kpi.metric, limit:5.try_into().unwrap(),
+        direction:Direction::Ascending};
+    for (direction, beta, expected) in [(Direction::Ascending, 1, "alpha"),
+        (Direction::Ascending, 2, "alpha"), (Direction::Descending, 2, "beta")] {
+        ranks.direction = direction;
+        let data = json!({"ranks":{"groups":{"buckets":[
+            {"key":"alpha","doc_count":2,"metric":{"value":1}},
+            {"key":"beta","doc_count":1,"metric":{"value":beta}}
+        ]}}});
+        assert_eq!(ranks.extract(&scopes,&data)["rows"][0]["key"], expected);
+    }
+    assert_eq!(Aggregation::auto_date_histogram("created_at", 10, "day")
+        .option("missing", json!(0)).to_raw()["auto_date_histogram"]["missing"], 0);
+}
+
+#[test]
+fn numeric_aliases_exclude_exact_valid_terms() {
+    use sigmie::{analytics::{Breakdown,Direction,Scopes},search::Field};
+    let code=Field::new("code","double");
+    for (label,values,expected) in [("Valid",vec![json!(7),json!([9]),json!(" ")],"7"),("Close",vec![json!(1.2345678901234567)],"1.2345678901234567")] {
+        let ignored=[json!(8)]; let aliases=[(" ",ignored.as_slice()),(label,values.as_slice())];
+        let rank=Breakdown{name:"rank",date_field:"date",from:"2024-01-01",to:"2024-02-01",bucket_aliases:&aliases,group_type:Some(&code),group_by:"code",metric:Metric::CountDocumentsWith("date"),limit:10u32.try_into().unwrap(),direction:Direction::Descending};
+        let raw=rank.aggregation(&Scopes::default());
+        let aggs=&raw["rank"]["aggs"];
+        assert_eq!(aggs.as_object().unwrap().len(),2);
+        assert_eq!(aggs["groups"]["terms"]["exclude"],json!([expected]));
+        assert_eq!(aggs["alias_0"]["filter"]["terms"]["code"],json!([expected]));
+    }
+}
+
+#[test]
+fn shared_analytics_windows_recompile_hits_widgets_and_comparisons() {
+    use chrono::{DateTime,FixedOffset,TimeZone};
+    use sigmie::analytics::{AnalyticsWindow,Dashboard,Period,Widget,WindowFormat};
+    let date=|s:&str|DateTime::parse_from_rfc3339(s).unwrap();
+    let mut report=Dashboard::default();
+    let kpi=|name|Kpi{name,date_field:"date",from:"2024-01-01",to:"2024-02-01",metric:Metric::CountDocumentsWith("date")};
+    report.add(Widget::Kpi(kpi("events"))).add(Widget::Delta(kpi("delta"),"2023-12-01","2024-01-01"));
+    let from=date("2024-01-01T00:00:00Z");
+    let to=date("2024-02-01T00:00:00Z");
+    report.window=Some(("date",AnalyticsWindow::new(from,to).unwrap()));
+    let snapshot=report.request().unwrap();
+    let current=|body:&Value|body["post_filter"]["range"]["date"].clone();
+    assert_eq!(current(&snapshot)["gte"],"2024-01-01T00:00:00+00:00");
+    assert_eq!(current(&snapshot)["format"],"strict_date_optional_time_nanos");
+    assert_eq!(snapshot["aggs"]["events"]["filter"],snapshot["post_filter"]);
+    report.window.as_mut().unwrap().1.set_from(date("2024-01-02T00:00:00Z")).unwrap();
+    assert_eq!(current(&report.request().unwrap())["gte"],"2024-01-02T00:00:00+00:00");
+    report.window.as_mut().unwrap().1.set_to(date("2024-01-31T00:00:00Z")).unwrap();
+    assert_eq!(current(&report.request().unwrap())["lt"],"2024-01-31T00:00:00+00:00");
+    report.window.as_mut().unwrap().1.format=WindowFormat::Date;
+    assert_eq!(current(&report.request().unwrap())["lt"],"2024-01-31");
+    let now=chrono_tz::UTC.with_ymd_and_hms(2026,11,15,12,0,0).unwrap();
+    let w=&mut report.window.as_mut().unwrap().1;
+    w.format=WindowFormat::Iso;
+    w.range_at(Period::Today,now).unwrap();
+    w.timezone_offset(FixedOffset::east_opt(9*3600).unwrap()).unwrap();
+    assert_eq!(w.range_query("date")["range"]["date"]["gte"],"2026-11-15T00:00:00+09:00");
+    assert_eq!(w.range_query("date")["range"]["date"]["lt"],"2026-11-16T00:00:00+09:00");
+    w.range_at(Period::ThisMonth,now).unwrap();
+    assert_eq!(w.previous_query("date")["range"]["date"]["gte"],"2026-10-01T00:00:00+00:00");
+    w.timezone_offset(FixedOffset::east_opt(9*3600).unwrap()).unwrap();
+    assert_eq!(w.range_query("date")["range"]["date"]["gte"],"2026-11-01T00:00:00+09:00");
+    assert_eq!(w.range_query("date")["range"]["date"]["lt"],"2026-12-01T00:00:00+09:00");
+    w.set_bounds(date("2026-11-10T00:00:00Z"),date("2026-11-12T00:00:00Z")).unwrap();
+    assert_eq!(w.previous_query("date")["range"]["date"]["gte"],"2026-11-08T00:00:00+00:00");
+    assert_eq!(report.request().unwrap()["aggs"]["events"]["filter"],report.request().unwrap()["post_filter"]);
+    let override_window=AnalyticsWindow::new(from,to).unwrap();
+    report.window_for("events",override_window);
+    let updated=report.request().unwrap();
+    assert_eq!(updated["aggs"]["events"]["filter"],snapshot["post_filter"]);
+    assert_ne!(updated["post_filter"],snapshot["post_filter"]);
+    let w=&mut report.window.as_mut().unwrap().1;
+    w.format=WindowFormat::UnixSeconds;
+    assert!(report.request().unwrap()["aggs"]["delta"]["aggs"]["current"]["filter"]["range"]["date"].get("format").is_none());
+    assert_eq!(current(&snapshot)["lt"],"2024-02-01T00:00:00+00:00");
+}
+
+#[test]
+fn fractional_analytics_windows_preserve_precision_and_offset() {
+    use chrono::{DateTime, TimeZone};
+    use sigmie::analytics::{AnalyticsWindow,Dashboard,Widget,WindowFormat};
+    let date=|s:&str|DateTime::parse_from_rfc3339(s).unwrap();
+    let mut report=Dashboard::default();
+    let kpi=|name|Kpi{name,date_field:"at",from:"2024-01-01",to:"2024-02-01",metric:Metric::CountDocumentsWith("at")};
+    report.add(Widget::Kpi(kpi("event"))).add(Widget::Delta(kpi("delta"),"2023-12-01","2024-01-01"));
+    for (from,to,format,prev,lo,hi) in [
+        ("2024-01-01T00:00:00.250Z","2024-01-01T00:00:00.900Z",WindowFormat::Milliseconds,"2023-12-31T23:59:59.600+00:00","2024-01-01T00:00:00.250+00:00","2024-01-01T00:00:00.900+00:00"),
+        ("2024-01-01T00:00:00Z","2024-01-03T00:00:00Z",WindowFormat::Milliseconds,"2023-12-30T00:00:00.000+00:00","2024-01-01T00:00:00.000+00:00","2024-01-03T00:00:00.000+00:00"),
+        ("2024-01-01T00:00:00.000250Z","2024-01-01T00:00:00.000900Z",WindowFormat::Iso,"2023-12-31T23:59:59.999600+00:00","2024-01-01T00:00:00.000250+00:00","2024-01-01T00:00:00.000900+00:00"),
+        ("2024-01-01T12:00:00.125250Z","2024-01-01T12:00:00.750Z",WindowFormat::Iso,"2024-01-01T11:59:59.500500+00:00","2024-01-01T12:00:00.125250+00:00","2024-01-01T12:00:00.750+00:00"),
+    ] {
+        let mut window=AnalyticsWindow::new(date(from),date(to)).unwrap(); window.format=format;
+        report.window=Some(("at",window));
+        let body=report.request().unwrap();
+        assert_eq!(body["post_filter"],body["aggs"]["event"]["filter"]);
+        let hit=&body["post_filter"]["range"]["at"];
+        assert_eq!(hit["gte"],lo);assert_eq!(hit["lt"],hi);
+        let previous=&body["aggs"]["delta"]["aggs"]["previous"]["filter"]["range"]["at"];
+        assert_eq!(previous["gte"],prev);assert_eq!(previous["lt"],lo);
+    }
+    let mut ending=AnalyticsWindow::ending_at(date("2024-01-31T12:00:00.750Z")).unwrap();
+    ending.format=WindowFormat::Milliseconds;
+    assert_eq!(ending.range_query("at")["range"]["at"]["gte"],"2024-01-01T12:00:00.750+00:00");
+    assert_eq!(ending.range_query("at")["range"]["at"]["lt"],"2024-01-31T12:00:00.750+00:00");
+    let paris=chrono_tz::Europe::Paris.with_ymd_and_hms(1900,1,1,12,0,0).unwrap().fixed_offset();
+    let historic=AnalyticsWindow::new(paris,paris+chrono::Duration::days(1)).unwrap();
+    assert_eq!(historic.range_query("at")["range"]["at"]["gte"],"1900-01-01T11:50:39+00:00");
+    let default=AnalyticsWindow::default();
+    let range=default.range_query("at");
+    assert!(range["range"]["at"]["gte"].as_str().unwrap().ends_with("+00:00"));
+    assert!(range["range"]["at"]["lt"].as_str().unwrap().ends_with("+00:00"));
+}
+
+#[test]
+fn mapped_object_breakdowns_use_complete_keyword_paths() {
+    use sigmie::{analytics::{Breakdown,Dashboard,Direction,Widget},search::Properties};
+    let text=json!({"type":"text","fields":{"keyword":{"type":"keyword"}}});
+    let mut report=Dashboard::default();
+    report.properties=Properties::from_raw(&json!({"date":{"type":"date"},"contact":{"properties":{"name":text,"role":text}}}));
+    for (name,field) in [("by_name","contact.name"),("by_role","contact.role")] {
+        report.add(Widget::Breakdown(Breakdown{name,date_field:"date",from:"2024-01-01",to:"2024-02-01",bucket_aliases:&[],group_type:None,group_by:field,metric:Metric::CountDocumentsWith("date"),limit:10u32.try_into().unwrap(),direction:Direction::Descending}));
+    }
+    let body=report.request().unwrap();
+    assert_eq!(body["aggs"]["by_name"]["aggs"]["groups"]["terms"]["field"],"contact.name.keyword");
+    assert_eq!(body["aggs"]["by_role"]["aggs"]["groups"]["terms"]["field"],"contact.role.keyword");
+}
+
+#[test]
+fn percentile_json_preserves_requested_order_and_close_decimal_keys() {
+    use sigmie::analytics::{Dashboard,Widget};
+    for (cuts,values,expected) in [
+        (vec![90.,12.5,100.,0.],json!({"0.0":5,"12.5":7,"90.0":12,"100.0":20}),r#""percentiles":{"90":12,"12.5":7,"100":20,"0":5}"#),
+        (vec![50.00000000000001,50.],json!({"50.0":3,"50.00000000000001":4}),r#""percentiles":{"50.00000000000001":4,"50":3}"#),
+    ] {
+        let mut report=Dashboard::default();
+        report.add(Widget::Summary(NumericSummary{name:"duration",date_field:"date",from:"2024-01-01",to:"2024-02-01",field:"amount",kind:SummaryKind::Percentiles(&cuts)}));
+        let raw=json!({"aggregations":{"duration":{"metric":{"values":values}}}});
+        let encoded=report.format_response_json(&raw).unwrap();
+        assert!(encoded.contains(expected),"{encoded}");
+        assert_eq!(serde_json::from_str::<Value>(&encoded).unwrap(),report.format_response(&raw).unwrap());
+    }
 }

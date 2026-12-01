@@ -1103,3 +1103,40 @@ fn formatting_keeps_zero_histogram_bounds_and_reports_an_empty_error_list() {
         assert_eq!(result["facets"]["price"]["histogram"], expected);
     }
 }
+
+#[test]
+fn facet_output_preserves_diagnostics_and_field_order() {
+    let properties=Properties::new([Field::new("brand","keyword"),Field::new("עיר","keyword"),Field::new("色","keyword")]);
+    let facets=sigmie::search::parse_facets(&properties,"עיר\u{2009}色","").unwrap();
+    assert_eq!(facets.fields,["עיר","色"]);
+    let empty=json!({"hits":{"total":{"value":0},"hits":[]},"took":1});
+    let messages=|s:&Search<'_>|s.format_response(&empty,Some(&empty),200).unwrap()["errors"].as_array().unwrap().iter().map(|e|e["message"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let mut search=Search::new(&properties);
+    search.facets="brand unknown_facet".into();
+    search.selection="unknown_filter:bad brand:Apple".into();
+    assert_eq!(messages(&search),["Facet field 'unknown_filter' was not found.","Field unknown_facet does not exist."]);
+    search.query("laptop");
+    search.filters="nonexistent:\"x\"".into();
+    search.facets="brand".into();
+    search.selection="brand:'Apple'".into();
+    assert_eq!(messages(&search)[0],"Field nonexistent does not exist.");
+}
+
+#[test]
+fn raw_template_markers_preserve_unicode_per_occurrence_defaults_and_literals() {
+    use sigmie::search::SearchTemplate;
+    let source = SearchTemplate::source_from_raw(&json!({
+        "first":r#"@query_string({"term":{"title":"one"}})@endquery_string"#,
+        "second":r#"@query_string({"term":{"title":"two"}})@endquery_string"#,
+        "query":{"bool":{"filter":r#"@filters({"term":{"category":"café"}})@endfilters"#}},
+        "size":"@size(10)",
+        "highlight":{"tag":"{{kept_as_text}}"}
+    })).unwrap();
+    assert_eq!(source.matches("{{#query_string}}").count(), 2);
+    for term in ["one", "two"] {
+        assert!(source.contains(&format!(r#"{{{{#query_string}}}}{{"term":{{"title":"{term}"}}}}{{{{/query_string}}}}"#)));
+    }
+    assert!(source.contains(r#"{{^filters}}{"term":{"category":"café"}}{{/filters}}"#));
+    assert!(source.contains(r#""size":"@size(10)""#));
+    assert!(source.contains(r#"\u007b\u007bkept_as_text}}"#));
+}

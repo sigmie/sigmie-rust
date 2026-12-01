@@ -23,7 +23,7 @@ pub struct Field {
     pub children: Properties,
     pub disjunctive: bool,
     queries: Option<CustomQueries>,
-    pub(crate) facet_aggregation: Option<fn(&str, &str) -> Value>,
+    pub(crate) facet_aggregation: Option<fn(&str, &str) -> Result<Value, String>>,
     filter_subfield: Option<String>,
     analyzer: Option<Box<Analysis>>,
     normalizer: Option<Box<Analysis>>,
@@ -273,7 +273,7 @@ impl Field {
         self.keyword_requested = false;
         self
     }
-    pub fn with_facet_aggregation(mut self, factory: fn(&str, &str) -> Value) -> Self {
+    pub fn with_facet_aggregation(mut self, factory: fn(&str, &str) -> Result<Value, String>) -> Self {
         self.facet_aggregation = Some(factory);
         self
     }
@@ -517,6 +517,14 @@ impl Field {
     }
 
     pub fn names(&self, path: &str) -> Vec<String> {
+        if self.kind() == "name" {
+            let prefix = self.name_prefix_subfield();
+            let mut names = vec![path.to_owned()];
+            if self.mapping["fields"].get(&prefix).is_some() {
+                names.push(format!("{path}.{prefix}"));
+            }
+            return names;
+        }
         std::iter::once(path.to_owned())
             .chain(
                 self.mapping["fields"]

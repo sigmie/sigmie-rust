@@ -11,13 +11,15 @@ See [Index lifecycle parity](INDEX-LIFECYCLE.md) for generation creation, update
 ```bash
 cargo test --offline --test engine_wire
 SIGMIE_TEST_ELASTICSEARCH=http://127.0.0.1:9277 \
-SIGMIE_TEST_OPENSEARCH=http://127.0.0.1:32768 \
+SIGMIE_TEST_OPENSEARCH=http://127.0.0.1:32778 \
 cargo test --offline --test engine_live -- --ignored
 ```
 
 Set the endpoint variables to disposable instances. The live tests create uniquely named indices and delete those exact indices after each test. The tests ran on Elasticsearch 9.1.3 and OpenSearch 3.2.0.
 
 ## Upstream cases
+
+[Transport, resource, and lifecycle ledger](cases.tsv) records the verified Rust check or remaining gap for each of the 411 upstream cases. [API assertions](assertions.tsv) maps metadata and document checks. [Captured index definitions](index-definitions.jsonl) contains the mappings and settings produced by upstream case execution on a disposable Elasticsearch instance.
 
 The test comments identify the Rust check for each PHP method below.
 
@@ -112,6 +114,6 @@ The [in-memory collection module](../../src/collection.rs) handles grouping, key
 | Area | Remaining work |
 | --- | --- |
 | Search formatting | Port PHP-specific named result grouping, formatter injection, and conversion of raw inner hits into Sigmie match lists. The client preserves each search response and its raw hit metadata. |
-| Administrative coverage | Run the remaining PHP transport, mapping, template, rebuild, and resource cases against Rust equivalents. Only the cases listed above have direct checks here. |
+| Administrative coverage | See [the case ledger](cases.tsv) for remaining transport, mapping, template, and lifecycle checks. |
 
 Bulk results expose a generated ID and physical index in returned metadata. If a later batch fails, `Error::BulkInterrupted` retains earlier item results. A point-in-time scan closes its own snapshot when it finishes or when the callback breaks. Dropping an in-flight future leaves expiry to the engine's keep-alive.

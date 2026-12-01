@@ -70,10 +70,24 @@ impl Mappings {
                 }
             }
         }
+        let mut raw = mapping.clone();
+        if definitions["version"] == 1
+            && let Some(fields) = raw.pointer_mut("/_meta/_sigmie_fields/fields")
+                .and_then(Value::as_array_mut)
+        {
+            fields.retain(|definition| {
+                !definition["combo"].is_object()
+                    || definition["path"].as_str().is_none_or(|path| properties.resolve(path).is_some())
+            });
+            if fields.is_empty() {
+                raw["_meta"].as_object_mut().expect("metadata is an object")
+                    .remove("_sigmie_fields");
+            }
+        }
         Ok(Self {
             properties,
             analysis,
-            raw: mapping.clone(),
+            raw,
         })
     }
 

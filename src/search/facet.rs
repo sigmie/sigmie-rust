@@ -99,10 +99,13 @@ pub fn parse_facets_with_filter(props: &Properties, facets: &str, filter: &str) 
         };
         let mut scopes = BTreeMap::<String, Vec<Value>>::new();
         scopes.entry(target.to_owned()).or_default();
-        let clauses = &parsed.value["bool"]["must"];
-        let conjuncts = if clauses.as_array().is_some_and(|v| v.len() > 1)
-            && parsed.value["bool"].get("must_not").is_none() {
-            clauses.as_array().unwrap().iter().cloned().map(|q| must(vec![q])).collect()
+        let positive = parsed.value.pointer("/bool/must").and_then(Value::as_array);
+        let negative = parsed.value.pointer("/bool/must_not").and_then(Value::as_array);
+        let count = positive.map_or(0, Vec::len) + negative.map_or(0, Vec::len);
+        let conjuncts = if count > 1 {
+            positive.into_iter().flatten().map(|q| must(vec![q.clone()]))
+                .chain(negative.into_iter().flatten().map(|q| boolean(vec![],vec![],vec![q.clone()],vec![])))
+                .collect()
         } else {
             vec![parsed.value]
         };
@@ -134,7 +137,9 @@ pub fn parse_facets_with_filter(props: &Properties, facets: &str, filter: &str) 
 }
 
 fn filter_leaf_scopes<'a>(query: &Value, properties: &Properties, common: &mut Option<&'a str>) {
-    if let Some(q) = query.pointer("/nested/query") {
+    if query.pointer("/bool/must_not").is_some() {
+        *common = None;
+    } else if let Some(q) = query.pointer("/nested/query") {
         filter_leaf_scopes(q, properties, common);
     } else if let Some(clauses) = query["bool"].as_object() {
         for clause in clauses.values().filter_map(Value::as_array).flatten() {
@@ -284,7 +289,7 @@ fn bucket_count(nested: bool, b: &mut Value) {
 }
 fn buckets(f: &Field, path: &str, p: &str, nested: bool) -> Result<Value, String> {
     if let Some(factory) = f.facet_aggregation {
-        return Ok(factory(path, p));
+        return factory(path, p);
     }
     let unsupported = || format!("The field '{path}' does not support facets.");
     if f.mapping["doc_values"] == false

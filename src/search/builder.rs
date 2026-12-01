@@ -380,8 +380,8 @@ impl<'a> Search<'a> {
         let sort = parse_sort(self.properties, &self.sort);
         errors.extend(sort.errors);
         let facets = parse_facets(self.properties, &self.facets, &self.selection)?;
-        errors.extend(facets.errors);
         errors.extend(facets.selection_errors);
+        errors.extend(facets.errors);
         let names = self.properties.field_names(false);
         let mut queries = vec![];
         for input in self.inputs.iter().filter(|i| !i.text.trim().is_empty()) {

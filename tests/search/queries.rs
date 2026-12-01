@@ -354,4 +354,12 @@ fn utility_query_payloads_keep_aggregation_labels_and_suggestion_options() {
     assert_eq!(suggestion["title_completion"]["completion"]["analyzer"], "autocomplete_analyzer");
     assert_eq!(suggestion["title_completion"]["completion"]["fuzzy"],
         json!({"fuzziness":"AUTO","prefix_length":2,"min_length":4,"unicode_aware":true}));
+
+    let properties = Properties::new([Field::new("title", "title")]);
+    let mut search = sigmie::search::Search::new(&properties);
+    search.typo_fields = vec!["title".into()];
+    search.query("sigmie");
+    let request = search.make_search().unwrap();
+    let clause = request["query"].to_string();
+    assert!(clause.contains(r#""match_bool_prefix":{"title":{"analyzer":"title_field_analyzer","boost":1,"fuzziness":"AUTO:3,6","fuzzy_transpositions":true,"prefix_length":0,"query":"sigmie"}}"#), "{clause}");
 }

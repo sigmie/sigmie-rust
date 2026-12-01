@@ -38,6 +38,17 @@ pub trait EmbeddingProvider: Send + Sync {
     }
 }
 
+/// Sigmie's one-dimensional placeholder for applications that disable embeddings.
+pub struct NoopEmbeddings;
+
+impl EmbeddingProvider for NoopEmbeddings {
+    fn max_batch_size(&self) -> usize { 100 }
+
+    fn embed_batch<'a>(&'a self, inputs: &'a [EmbedInput], _: EmbeddingMode) -> ProviderFuture<'a, Vec<Vec<f64>>> {
+        Box::pin(async move { Ok(vec![vec![-1.0]; inputs.len()]) })
+    }
+}
+
 /// A batch returns vectors in input order. Validate the adapter boundary before
 /// the caller writes any vectors to a document or pool.
 pub(super) async fn checked_batch(

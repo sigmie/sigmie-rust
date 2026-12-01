@@ -25,8 +25,8 @@ foreach (glob(__DIR__.'/*/*.tsv') as $path) {
         if (in_array('rust_equivalent', $header, true)) { $classification = 'php-only'; }
         $state = match ($classification) {
             'verified', 'covered', 'mapped' => 'mapped',
-            'partial' => 'partial',
-            'adapter', 'php-only' => 'language-specific',
+            'partial', 'definition-replayed' => 'partial',
+            'adapter', 'php-only', 'php-specific' => 'language-specific',
             default => 'no mapping',
         };
         $record($cells[0], $state);

@@ -299,6 +299,32 @@ async fn tools_validate_requests_and_guards_before_engine_access() {
     );
 }
 
+#[tokio::test]
+async fn private_tool_listings_reject_each_upstream_dataset_without_echoing_values() {
+    let index = offline("contacts", Properties::new([
+        Field::new("region", "keyword"),
+        Field::new("secret", "keyword"),
+        Field::container("contacts", "nested", Properties::new([Field::new("email", "keyword")])),
+    ]));
+    let tools = IndexTools::new(&index).with_private_fields(["contacts.email", "secret"]);
+    for (tool, args, field) in [
+        (IndexTool::FilterValues, json!({"field":"contacts.email"}), "contacts.email"),
+        (IndexTool::FilterValues, json!({"field":"contacts.email","filters":"contacts:{email:'jane@example.com'}"}), "contacts.email"),
+        (IndexTool::FilterValues, json!({"field":"secret"}), "secret"),
+        (IndexTool::Search, json!({"query":"","facets":"region contacts.email:10"}), "contacts.email"),
+        (IndexTool::Search, json!({"query":"","facets":"contacts.email","facet_filters":"contacts.email:'jane@example.com'"}), "contacts.email"),
+        (IndexTool::Search, json!({"query":"","sort":"secret:asc"}), "secret"),
+    ] {
+        let response = tools.handle(tool, &args).await;
+        assert!(response["error"].as_str().unwrap().contains(&format!(
+            "Field {field} is private and cannot be listed, grouped, faceted or sorted; you can still filter on it."
+        )), "{response}");
+        for secret in ["SECRET-VALUE", "OTHER-SECRET", "jane@example.com", "john@example.com", "max@example.com"] {
+            assert!(!response.to_string().contains(secret));
+        }
+    }
+}
+
 fn scripted(
     replies: Vec<Value>,
     properties: Properties,

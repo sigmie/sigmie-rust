@@ -92,18 +92,15 @@ fn period(value: &str) -> Period {
 fn bounds(
     args: &serde_json::Map<String, Value>,
     offset: FixedOffset,
-) -> Result<(DateTime<FixedOffset>, DateTime<FixedOffset>), Error> {
-    let now = DateTime::<Utc>::from(SystemTime::now()).with_timezone(&offset);
+) -> Result<AnalyticsWindow, Error> {
+    let now = DateTime::<Utc>::from(SystemTime::now());
     if let Some(range) = args.get("range").and_then(Value::as_str) {
-        let local = chrono_tz::UTC.from_utc_datetime(&now.naive_local());
-        let (from, to) = period(range)
-            .resolve(local)
-            .ok_or_else(|| invalid("Invalid analytics period."))?;
-        return Ok((
-            offset.from_local_datetime(&from.naive_local()).unwrap(),
-            offset.from_local_datetime(&to.naive_local()).unwrap(),
-        ));
+        let mut window=AnalyticsWindow::ending_at(now.fixed_offset()).map_err(invalid)?;
+        window.range_at(period(range),now.with_timezone(&chrono_tz::UTC)).map_err(invalid)?;
+        window.timezone_offset(offset).map_err(invalid)?;
+        return Ok(window);
     }
+    let now=now.with_timezone(&offset);
     let to = args
         .get("to")
         .and_then(Value::as_str)
@@ -116,12 +113,32 @@ fn bounds(
         .map(|s| parse_date(s, offset))
         .transpose()?
         .unwrap_or(to - Duration::days(30));
-    Ok((from, to))
+    AnalyticsWindow::new(from,to).map_err(invalid)
 }
+fn percentile_cuts(input:&str)->Vec<f64> {
+    if input.is_empty(){vec![50.,75.,95.,99.]} else {csv_values(input).map(|s|s.parse().expect("validated percentile")).collect()}
+}
+
 impl AnalyticsRequest {
     /// Execute a widget, optionally returning document hits from the same search.
     pub async fn execute(&self, index: &SigmieIndex) -> Result<Value, Error> {
         self.execute_scoped(index, None, &[]).await
+    }
+
+    /// Execute and serialize the widget while preserving the requested percentile label order.
+    pub async fn execute_json(&self,index:&SigmieIndex)->Result<String,Error> {
+        let response=self.execute(index).await?;
+        let args=self.to_array();
+        if args.get("widget").and_then(Value::as_str)!=Some("percentiles") {
+            return Ok(response.to_string());
+        }
+        let requested=percentile_cuts(args.get("percents").and_then(Value::as_str).unwrap_or(""));
+        if let Some(result)=response.get("result") {
+            let encoded=super::percentile_json(result,&requested);
+            return Ok(super::json_members(response.as_object().unwrap().iter().map(|(k,v)|
+                (k.as_str(),if k=="result" {encoded.clone()} else {v.to_string()}))));
+        }
+        Ok(super::percentile_json(&response,&requested))
     }
 
     pub(crate) async fn execute_scoped(
@@ -139,6 +156,11 @@ impl AnalyticsRequest {
         let props = index.properties();
         let date = text("date_field");
         let timeline = props.resolve(date);
+        if date.match_indices('.').any(|(i, _)| props.resolve(&date[..i]).is_some_and(|(field, _)| field.ty() == "nested")) {
+            return Err(invalid(format!(
+                "Analytics timeline [{date}] is inside nested documents. The timeline must be a date field of the document."
+            )));
+        }
         if !timeline.is_some_and(|(f, _)| matches!(f.ty(), "date" | "date_nanos")) {
             let names = props
                 .fields()
@@ -152,12 +174,7 @@ impl AnalyticsRequest {
                 if names.is_empty() { "(none)" } else { &names }
             )));
         }
-        let (timeline, nesting) = timeline.unwrap();
-        if nesting.is_some() {
-            return Err(invalid(format!(
-                "Analytics timeline [{date}] is inside nested documents. The timeline must be a date field of the document."
-            )));
-        }
+        let (timeline, _) = timeline.unwrap();
         let specs = records("metrics");
         let groups = list("group_by_fields");
         for name in [
@@ -201,26 +218,19 @@ impl AnalyticsRequest {
             (args.contains_key("timezone_offset") && !calendar_day(props, f))
                 .then_some(zone.as_str())
         };
-        let (mut from, mut to) = bounds(args, offset)?;
+        let window=bounds(args,offset)?;
+        let (mut from,mut to)=window.bounds();
+        let mut previous=window.previous_start();
         if calendar_day(props, date) {
             let shift = |d: DateTime<FixedOffset>| {
                 (d.to_utc() + Duration::seconds(i64::from(offset.local_minus_utc()))).fixed_offset()
             };
+            previous=shift(previous);
             from = shift(from);
             to = shift(to);
         }
         let from_iso = date_string(from);
         let to_iso = date_string(to);
-        let previous = if let Some(range) = args.get("range").and_then(Value::as_str) {
-            // Fixed-offset requests resolve local calendar dates without DST transitions.
-            let local = chrono_tz::UTC.from_utc_datetime(&to.naive_local());
-            let start = chrono_tz::UTC.from_utc_datetime(&from.naive_local());
-            period(range).previous_start(start,local).and_then(|previous| {
-                from.offset().from_local_datetime(&previous.naive_local()).single()
-            })
-        } else {
-            from.checked_sub_signed(to - from)
-        }.ok_or_else(|| invalid("Analytics comparison window is out of range."))?;
         let previous = date_string(previous);
         let field = text("field");
         let resolved = term_field(props, field);
@@ -283,14 +293,7 @@ impl AnalyticsRequest {
                 }
             })
             .collect();
-        let cuts: Vec<f64> = if text("percents").is_empty() {
-            vec![50., 75., 95., 99.]
-        } else {
-            list("percents")
-                .iter()
-                .map(|s| s.parse().unwrap())
-                .collect()
-        };
+        let cuts=percentile_cuts(text("percents"));
         let steps = records("steps");
         let source = |key: &str| SourceFilter {
             includes: list(key).into_iter().map(str::to_owned).collect(),

@@ -273,6 +273,7 @@ async fn live_lifecycle(variable: &str, engine: Engine) {
     let check_namespace = namespace.clone();
     let check = tokio::spawn(async move {
         check_lifecycle(&check_client, &check_namespace).await?;
+        check_rebuild_retries(&check_client, &check_namespace).await?;
         check_copy_conflicts(&check_client, &endpoint, &check_namespace).await
     }).await;
     // Uniquely named test resources. Delete only matching, individually resolved names.
@@ -296,6 +297,53 @@ async fn live_lifecycle(variable: &str, engine: Engine) {
     }
 }
 
+async fn check_rebuild_retries(client: &Client, namespace: &str) -> Result<(), sigmie::engine::Error> {
+    use sigmie::engine::IndexDefinition;
+
+    // IndexUpdateTest::test_a_retried_finish_never_promotes_the_index_of_a_crashed_rebuild
+    // IndexUpdateTest::rebuild_applies_properties_to_new_index
+    let alias = format!("{namespace}-crashed");
+    let definition = IndexDefinition::new(&json!({"number_of_replicas":0}),
+        &json!({"properties":{"year":{"type":"integer"}}}))?;
+    let live = client.rebuild_index(&alias, &definition, 4, |docs| async move {
+        docs.merge(&(1..=4).map(|id| Document::new(json!({"year":1950})).with_id(id.to_string()))
+            .collect::<Vec<_>>()).await
+    }).await?;
+    assert_eq!(live.metadata().raw["mappings"]["properties"]["year"]["type"], "integer");
+    let first = client.start_rebuild(&alias, &definition).await?;
+    client.rebuilding(&alias).await?.unwrap().collection().merge(&[
+        Document::new(json!({"year":1950})).with_id("1"),
+        Document::new(json!({"year":1950})).with_id("2"),
+    ]).await?;
+    let second = client.start_rebuild(&alias, &definition).await?;
+    assert_eq!(client.rebuilding(&alias).await?.unwrap().name(), second.name());
+    assert!(!client.index_exists(first.name()).await?);
+    assert!(client.rebuilding(&alias).await?.unwrap().finish(1).await.is_err());
+    assert!(client.rebuilding(&alias).await?.is_none());
+    assert_eq!(client.managed_index(&alias).await?.unwrap().metadata().name, live.metadata().name);
+    assert_eq!(client.collection(&alias).count().await?, 4);
+    for suffix in ["MixedCase".to_owned(), "x".repeat(230)] {
+        let case_prefix = namespace.rsplit('-').next().unwrap();
+        let alias = format!("sr-{case_prefix}-{suffix}");
+        let source = format!("{namespace}-named-source");
+        client.create_index(&source, &json!({"number_of_replicas":0}), &json!({})).await?;
+        client.create_alias(&source, &alias).await?;
+        let pending = client.start_rebuild(&alias, &definition).await?;
+        let result: Result<(), sigmie::engine::Error> = async {
+            let resumed = client.rebuilding(&alias).await?.unwrap();
+            assert_eq!(resumed.name(), pending.name());
+            assert_ne!(resumed.name(), alias);
+            let promoted = resumed.finish(0).await?;
+            assert_eq!(promoted.metadata().name, pending.name());
+            assert!(!client.index_exists(&source).await?);
+            Ok(())
+        }.await;
+        client.delete_indices(&[pending.name(), &source]).await?;
+        result?;
+    }
+    Ok(())
+}
+
 async fn check_lifecycle(client: &Client, namespace: &str) -> Result<(), sigmie::engine::Error> {
     use sigmie::engine::{BulkOperation, IndexDefinition, IndexUpdateTask};
 
@@ -313,8 +361,16 @@ async fn check_lifecycle(client: &Client, namespace: &str) -> Result<(), sigmie:
     let created = client.upsert_index(&alias, &def).await?;
     let original = created.metadata().name.clone();
     assert!(def.matches(&created.metadata().raw));
+    // IndexTest::raw
+    assert!(created.metadata().get("settings.index.uuid").and_then(serde_json::Value::as_str)
+        .is_some_and(|uuid| !uuid.is_empty()));
     assert_eq!(original.strip_prefix(&format!("{alias}_")).unwrap().len(), 20);
     assert_eq!(client.create_managed_index_if_absent(&alias, &def).await?.metadata().name, original);
+    assert_eq!(client.list_indices(&format!("{alias}_*")).await?.len(), 1);
+    // IndexBuilderTest::creates_and_index_with_alias
+    // IndexBuilderTest::cannot_create_index_with_existing_alias
+    assert!(client.alias_exists(&alias).await?);
+    assert!(client.create_managed_index(&alias, &def).await.is_err());
     assert_eq!(client.list_indices(&format!("{alias}_*")).await?.len(), 1);
     // IndexUpdateTest::test_lifecycle_update_refreshes_after_blocking
     // IndexUpdateTest::test_update_copies_an_index_with_a_small_result_window
@@ -750,6 +806,27 @@ async fn check_administration(
     let flat = client.get_index_settings(index, true).await?;
     assert_eq!(flat[index]["settings"]["index.number_of_shards"], "2");
 
+    // IndexBuilderTest::standard_analyzer_mapping_returns_elasticsearch_hits
+    let standalone = format!("{index}-standard");
+    client.create_index(&standalone, &json!({"number_of_replicas":0}),
+        &json!({"properties":{"title":{"type":"text","analyzer":"standard"}}})).await?;
+    let result: Result<(), sigmie::engine::Error> = async {
+        let collection = client.collection(&standalone).with_refresh(Refresh::Immediate);
+        collection.merge(&[
+            Document::new(json!({"title":"Sigmie Search"})).with_id("matching"),
+            Document::new(json!({"title":"Other Engine"})).with_id("other"),
+        ]).await?;
+        let hits = client.search(&standalone, &json!({"query":{"match":{"title":"sigmie"}}})).await?.hits()?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].document.id.as_deref(), Some("matching"));
+        let metadata = client.resolve_index(&standalone).await?.unwrap();
+        assert_eq!(sigmie::search::Properties::from_raw(&metadata.raw["mappings"]["properties"])
+            .field_names(false), ["title"]);
+        Ok(())
+    }.await;
+    client.delete_index(&standalone).await?;
+    result?;
+
     // IndexBuilderTest::test_audit_index_create_rejects_a_concrete_name_without_leaving_an_index
     assert!(client.create_managed_index(index, &definition).await.is_err());
     assert!(client.list_indices(&format!("{index}_*")).await?.is_empty());
@@ -841,7 +918,11 @@ async fn php_index_definitions_round_trip_on_elasticsearch() {
         }
         count += 1;
         match client.resolve_index(&name).await {
-            Ok(Some(actual)) if definition.matches(&actual.raw) => {}
+            Ok(Some(actual)) if definition.matches(&actual.raw) => {
+                if let Err(error) = check_captured_analysis(&client, &name, &row, &actual.raw).await {
+                    failures.push(format!("{} analysis: {error}", row["case"]));
+                }
+            }
             Ok(Some(actual)) => {
                 failures.push(format!("{} definition changed: {} | {} -> {} | {}", row["case"],
                     definition.mappings(), settings, actual.raw["mappings"], actual.raw["settings"]));
@@ -854,6 +935,137 @@ async fn php_index_definitions_round_trip_on_elasticsearch() {
     }
     assert!(count >= 40, "expected actual PHP index definitions");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH"]
+async fn php_analysis_update_definitions_replace_the_live_generation() {
+    use serde_json::Value;
+    use sigmie::engine::IndexDefinition;
+
+    let endpoint = std::env::var("SIGMIE_TEST_ELASTICSEARCH").expect("set the disposable engine endpoint");
+    let client = Client::new(&endpoint, Engine::Elasticsearch).unwrap();
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let mut groups = std::collections::BTreeMap::<String, Vec<Value>>::new();
+    for line in include_str!("../parity/engine/index-definitions.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let case = row["case"].as_str().unwrap();
+        let Some(method) = case.strip_prefix("IndexUpdateTest::") else { continue };
+        if matches!(method,
+            "test_empty_search_synonyms_clear_the_rules_on_a_synonym_field" |
+            "test_update_combines_raw_normalizers_with_the_requested_default_analyzer" |
+            "analyzer_remove_html_char_filters" | "update_char_filter" | "default_char_filter" |
+            "default_tokenizer_configurable" | "default_tokenizer" | "update_index_one_way_synonyms" |
+            "update_index_stemming" | "update_index_synonyms" | "update_index_stopwords"
+        ) {
+            groups.entry(method.into()).or_default().push(row);
+        }
+    }
+    assert_eq!(groups.len(), 11);
+    for (position, (method, rows)) in groups.into_iter().enumerate() {
+        let [before, after]: [Value; 2] = rows.try_into().unwrap();
+        let alias = format!("sigmie-rust-a-update-{}-{time}-{position}", std::process::id());
+        let before_definition = IndexDefinition::new(&before["settings"], &before["mappings"]).unwrap();
+        let after_definition = IndexDefinition::new(&after["settings"], &after["mappings"]).unwrap();
+        let result: Result<(), Box<dyn std::error::Error>> = async {
+            let mut original = client.create_managed_index(&alias, &before_definition).await?;
+            let old_name = original.metadata().name.clone();
+            check_captured_analysis(&client, &alias, &before, &original.metadata().raw).await?;
+            let updated = original.update(&after_definition).await?;
+            assert_ne!(old_name, updated.metadata().name);
+            assert!(!client.index_exists(&old_name).await?);
+            assert!(after_definition.matches(&updated.metadata().raw));
+            check_captured_analysis(&client, &alias, &after, &updated.metadata().raw).await?;
+            let settings = &updated.metadata().raw["settings"]["index"]["analysis"];
+            if method == "analyzer_remove_html_char_filters" {
+                assert!(settings["analyzer"]["default"]["char_filter"].as_array().is_none_or(Vec::is_empty));
+                assert!(settings["char_filter"]["html_strip"].is_null());
+                assert!(settings["char_filter"]["some_char_filter_name"].is_null());
+            }
+            if method == "test_empty_search_synonyms_clear_the_rules_on_a_synonym_field" {
+                let response = client.analyze(&alias, &json!({"analyzer":"default_with_synonyms","text":"car"})).await?;
+                let tokens = response["tokens"].as_array().unwrap();
+                assert_eq!(tokens.len(), 1);
+                assert_eq!(tokens[0]["token"], "car");
+            }
+            if method == "test_update_combines_raw_normalizers_with_the_requested_default_analyzer" {
+                let response = client.analyze(&alias, &json!({"text":"Movies"})).await?;
+                let tokens = response["tokens"].as_array().unwrap();
+                assert_eq!(tokens.len(), 1);
+                assert_eq!(tokens[0]["token"], "MOVIES");
+                assert_eq!(settings["normalizer"]["fold"]["filter"], json!(["lowercase"]));
+            }
+            Ok(())
+        }.await;
+        for physical in client.list_indices(&format!("{alias}_*")).await.unwrap() {
+            client.delete_index(physical["index"].as_str().unwrap()).await.unwrap();
+        }
+        result.unwrap_or_else(|error| panic!("{method}: {error}"));
+    }
+}
+
+async fn check_captured_analysis(
+    client: &Client,
+    index: &str,
+    captured: &serde_json::Value,
+    restored: &serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use sigmie::search::analysis::{Analysis, Component};
+    let case = captured["case"].as_str().unwrap();
+    let expected = Analysis::from_settings(&captured["settings"])?;
+    let actual = Analysis::from_settings(restored)?;
+    let analysis = expected.to_raw();
+    for (key, section) in [
+        ("analyzer", Component::Analyzer),
+        ("normalizer", Component::Normalizer),
+        ("tokenizer", Component::Tokenizer),
+        ("filter", Component::TokenFilter),
+        ("char_filter", Component::CharFilter),
+    ] {
+        if let Some(components) = analysis[key].as_object() {
+            for (name, expected) in components {
+                let restored = actual.component(section, name)
+                    .ok_or_else(|| format!("{key} component {name} disappeared"))?;
+                for (property, value) in expected.as_object().into_iter().flatten() {
+                    let actual_value = &restored[property];
+                    if !value.is_null() && value != actual_value && value.to_string() != actual_value.as_str().unwrap_or("") {
+                        return Err(format!("{key} component {name}.{property}: {actual_value} != {value}").into());
+                    }
+                }
+            }
+        }
+    }
+    if case == "IndexBuilderTest::name_field_ngram_filter_is_restored_from_elasticsearch_settings" {
+        use sigmie::engine::Refresh;
+        let docs = client.collection(index).with_refresh(Refresh::Immediate);
+        docs.merge(&[
+            Document::new(json!({"name":"Nico Orfanos"})).with_id("nico"),
+            Document::new(json!({"name":"Other Person"})).with_id("other"),
+        ]).await?;
+        let hits = client.search(index, &json!({"query":{"match":{"name":"Nico"}}})).await?.hits()?;
+        assert_eq!(hits[0].document.id.as_deref(), Some("nico"));
+        let filters = actual.to_raw();
+        let ngram = filters["filter"].as_object().unwrap().values()
+            .find(|value| value["type"] == "ngram").unwrap();
+        assert_eq!(ngram["min_gram"], "4");
+        assert_eq!(ngram["max_gram"], "5");
+        assert_eq!(ngram["preserve_original"], "false");
+        return Ok(());
+    }
+    let (text, expected): (&str, &[&str]) = match case {
+        "IndexBuilderTest::english_lovins_stemmer_analyzes_with_elasticsearch" => ("running relational", &[]),
+        "IndexBuilderTest::simple_pattern_tokenizer_analyzes_matching_tokens" => ("abc ABC DEF 123", &["ABC", "DEF"]),
+        "IndexBuilderTest::simple_pattern_split_tokenizer_splits_text_with_elasticsearch" => ("alpha_beta_gamma", &["alpha", "beta", "gamma"]),
+        "IndexBuilderTest::ngram_tokenizer_analyzes_overlapping_tokens" => ("abcd", &["ab", "bc", "cd"]),
+        _ => return Ok(()),
+    };
+    let response = client.analyze(index, &json!({"analyzer":"default","text":text})).await?;
+    let tokens = response["tokens"].as_array().ok_or("missing analyze tokens")?
+        .iter().map(|token| token["token"].as_str().unwrap()).collect::<Vec<_>>();
+    if tokens != expected {
+        return Err(format!("{text:?} produced {tokens:?}, expected {expected:?}").into());
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -916,5 +1128,50 @@ async fn sigmie_application_registry_and_utility_endpoints_on_engine() -> Result
         assert_eq!(document.unwrap().source["title"], "Updated");
         assert_eq!(error.status(), Some(404));
     }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH"]
+async fn named_index_document_sources_alias_existence_and_filtered_batches() -> Result<(),Box<dyn std::error::Error>> {
+    use sigmie::search::{MultiSearch, query};
+    let endpoint=std::env::var("SIGMIE_TEST_ELASTICSEARCH")?;
+    let hosts=format!("{endpoint},");
+    let client=Client::from_hosts(hosts.split(','),Engine::Elasticsearch)?;
+    assert!(client.is_connected().await);
+    assert!(!client.is_serverless());
+    let nonce=SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let name=format!("sigmie-name-contract-{nonce}");
+    let other=format!("{name}-other");
+    let mut catalog=SigmieIndex::new(client.clone(),&name,Properties::new([Field::new("title","text"),Field::new("category","keyword")]))?;
+    catalog.replicas=0;
+    catalog.create().await?;
+    let work=async {
+        let docs=[json!({"title":"Alpha Guide","category":"docs"}),json!({"title":"Beta Search Notes","category":"notes"})].map(Document::new);
+        catalog.collect().with_refresh(Refresh::Immediate).merge(&docs).await?;
+        catalog.refresh().await?;
+        let hits=catalog.find(|search|{search.query("Alpha");}).await?;
+        let notes=catalog.query(&json!({"query":query::term("category","notes")})).await?;
+        let mut batch=MultiSearch::new();
+        catalog.add_search(&mut batch,"notes",|s|{s.query("Search");});
+        catalog.add_filter(&mut batch,"docs","category:'docs'")?;
+        let results=batch.execute(&client).await?.results;
+        let listed=client.listed_indices(&format!("*{name}*")).await?;
+        client.create_index(&other,&json!({"number_of_replicas":0}),&json!({})).await?;
+        client.update_aliases(&[AliasAction::Add{index:other.clone(),alias:name.clone(),options:json!({"is_write_index":false})}]).await?;
+        Ok::<_,sigmie::engine::Error>((hits,notes,results,listed,catalog.exists().await?))
+    }.await;
+    catalog.delete().await?;
+    if client.index_exists(&other).await? { client.delete_index(&other).await?; }
+    assert!(!catalog.exists().await?);
+    catalog.delete().await?;
+    let (hits,notes,results,listed,found)=work?;
+    assert!(found);
+    assert_eq!(hits["hits"][0]["_source"]["title"],"Alpha Guide");
+    assert_eq!(notes.hits()?[0].document.source["title"],"Beta Search Notes");
+    assert_eq!(results[0].1["total"],1);
+    assert_eq!(results[1].1["hits"]["total"]["value"],1);
+    assert_eq!(results[1].1["hits"]["hits"][0]["_source"]["category"],"docs");
+    assert!(listed.iter().any(|entry|entry.aliases.contains(&name) && entry.documents_count==2));
     Ok(())
 }

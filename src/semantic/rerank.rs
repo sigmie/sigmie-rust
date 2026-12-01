@@ -137,6 +137,18 @@ impl Default for Rerank {
 }
 
 impl Rerank {
+    /// Rerank a formatted search result, using its first nonblank query by default.
+    pub async fn run_formatted(&self, response: &Value, provider: &dyn RerankProvider) -> Result<Vec<Value>> {
+        crate::search::check_response(response).map_err(SemanticError::InvalidResponse)?;
+        let hits = response["hits"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let query = self.query.as_deref().or_else(|| {
+            response["query_strings"].as_array()?.iter().filter_map(Value::as_str)
+                .find(|query| !is_blank(query))
+        });
+        Self {query: query.map(str::to_owned), fields: self.fields.clone(), top_k:self.top_k}
+            .run(hits, provider).await
+    }
+
     pub fn payload(&self, hits: &[Value]) -> Vec<String> {
         hits.iter().map(|hit| {
             let source = &hit["_source"];

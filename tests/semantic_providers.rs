@@ -649,3 +649,15 @@ async fn provider_fixtures_observe_actual_model_dimension_guards() {
         assert_eq!(vector.len(),width);
     }
 }
+
+#[tokio::test]
+async fn voyage_vector_pool_requests_query_mode_for_single_and_batch_fetches() {
+    let transport = MockTransport::new(indexed_reversed);
+    let provider = HttpEmbeddings::with_transport(EmbeddingService::Voyage, "voyage-3", transport.clone());
+    let mut pool = VectorPool::default();
+    pool.fetch_many(&provider, &[EmbedInput::new("book",Some(1))]).await.unwrap();
+    pool.fetch(&provider, EmbedInput::new("another",Some(1))).await.unwrap();
+    provider.embed(&EmbedInput::new("document",None),EmbeddingMode::Document).await.unwrap();
+    assert_eq!(transport.requests().iter().map(|(_,body)|body["input_type"].clone()).collect::<Vec<_>>(),
+        [json!("query"),json!("query"),json!("document")]);
+}

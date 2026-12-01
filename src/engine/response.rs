@@ -272,12 +272,11 @@ impl Hit {
     pub fn to_raw(&self) -> Value {
         let mut raw = self.raw.as_object().cloned().unwrap_or_default();
         raw.insert("_source".into(), self.document.source.clone());
-        for (key, value) in [("_id", &self.document.id), ("_index", &self.document.index)] {
-            if let Some(value) = value {
-                raw.insert(key.into(), Value::String(value.clone()));
-            }
+        raw.insert("_id".into(), Value::from(self.document.id.as_deref()));
+        if let Some(index) = &self.document.index {
+            raw.insert("_index".into(), Value::String(index.clone()));
         }
-        if let Some(score) = self.score {
+        if let Some(score) = self.score && raw.get("_score").and_then(Value::as_f64) != Some(score) {
             let value = match score {
                 f64::INFINITY => Value::String("Infinity".into()),
                 f64::NEG_INFINITY => Value::String("-Infinity".into()),

@@ -45,6 +45,14 @@ impl Sigmie {
         &self.client
     }
 
+    pub fn is_serverless(&self) -> bool {
+        self.client.is_serverless()
+    }
+
+    pub async fn is_connected(&self) -> bool {
+        self.client.is_connected().await
+    }
+
     pub fn register_api(&mut self, name: impl Into<String>, provider: Provider) -> &mut Self {
         self.providers.insert(name.into(), provider);
         self
@@ -58,6 +66,14 @@ impl Sigmie {
 
     pub fn has_api(&self, name: &str) -> bool {
         self.providers.contains_key(name)
+    }
+
+    pub fn reranker(&self, name: &str) -> Result<&dyn RerankProvider, Error> {
+        match self.api(name)? {
+            Provider::Rerank(provider) => Ok(provider.as_ref()),
+            Provider::Embeddings(_) => Err(Error::Validation(
+                format!("Registered API \"{name}\" is not a reranking provider."))),
+        }
     }
 
     pub fn index(
@@ -301,6 +317,11 @@ impl SigmieIndex {
             {
                 body["settings"]["knn"] = json!(true);
             }
+        }
+        if self.client.is_serverless() {
+            let settings = body["settings"].as_object_mut().expect("index settings are an object");
+            settings.remove("number_of_shards");
+            settings.remove("number_of_replicas");
         }
         IndexDefinition::new(&body["settings"], &body["mappings"])
     }

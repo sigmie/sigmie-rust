@@ -17,7 +17,7 @@ pub(crate) use document::{EmbeddingPatch, embed_prepared, populate_combo};
 pub use field::{FieldKind, Similarity, Strategy, VectorField, SemanticField, embedding_mapping};
 pub(crate) use field::author_mapping;
 pub use image::{image_data_uri, image_url, ImageSource, fetch_image, resize_image, process_image};
-pub use provider::{CohereInput, EmbedInput, EmbeddingMode, EmbeddingProvider, EmbeddingService, HttpEmbeddings, JsonTransport, HttpTransport, ProviderFuture, VectorPool};
+pub use provider::{CohereInput, EmbedInput, EmbeddingMode, EmbeddingProvider, EmbeddingService, HttpEmbeddings, NoopEmbeddings, JsonTransport, HttpTransport, ProviderFuture, VectorPool};
 pub use query::{SemanticQuery, SemanticInput, SemanticClauses, SemanticEngine, SemanticSearch, DocumentBoost};
 pub use recommend::{Recommendation, diversify, document_vectors, reciprocal_rank_fusion};
 pub use rerank::{HttpReranker, NoopReranker, Rerank, Ranking, RerankProvider, RerankService};

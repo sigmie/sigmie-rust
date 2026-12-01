@@ -49,6 +49,26 @@ impl Document {
         response_value(&self.source, path)
     }
 
+    /// Collect a dotted path across arrays of objects, flattening array leaves one level.
+    /// Literal dotted keys take precedence and object leaves retain their JSON shape.
+    pub fn values_at(&self, path: &str) -> Vec<&Value> {
+        let matches = if path.is_empty() {
+            vec![&self.source]
+        } else {
+            crate::source::source_values(&self.source, path)
+        };
+        matches
+            .into_iter()
+            .filter(|value| !value.is_null())
+            .flat_map(|value| {
+                value
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_else(|| std::slice::from_ref(value))
+            })
+            .collect()
+    }
+
     /// Serialize the document with the identity assigned by the engine.
     pub fn to_raw(&self) -> Value {
         let mut raw = json!({"_id":self.id, "_source":self.source});

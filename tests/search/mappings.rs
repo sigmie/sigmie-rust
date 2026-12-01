@@ -2926,3 +2926,81 @@ async fn live_schema_views_preserve_user_fields_and_type_helpers() {
     let facets = parse_facets(&props, "price searchable", "").unwrap();
     assert_eq!(facets.errors.len(), 2);
 }
+
+#[test]
+fn utility_field_helpers_keep_identifier_validation_and_query_field_names() {
+    let html = Field::new("body", "html");
+    let id = Field::new("id", "id");
+    let name = Field::new("name", "name");
+    assert_eq!(id.exact_name("id").as_deref(), Some("id"));
+    assert_eq!(id.validate(&json!("abc")).unwrap_err(),
+        "The field id mapped as identifier must be an integer");
+    assert!(id.validate(&json!(123)).is_ok());
+    assert_eq!(name.names("name"), ["name", "name.name_text"]);
+    let mut fields = Properties::new([html, id, name, Field::raw("metadata",
+        json!({"type":"object","enabled":false}))]);
+    assert_eq!(fields.resolve("metadata").unwrap().0.to_raw(), json!({"type":"object","enabled":false}));
+    for (field, input, query_count) in [("body", "hello", 1), ("name", "Nico", 4), ("metadata", "ignored", 0)] {
+        let mut search = Search::new(&fields);
+        search.fields = Some(vec![field.to_owned()]);
+        search.query(input);
+        assert_eq!(search.make_search().unwrap()["query"].to_string().matches(&format!("\"query\":\"{input}\"")).count(), query_count);
+    }
+    let body = fields.resolve("body").unwrap().0.clone();
+    fields.insert(body.with_queries(|_, path, value| vec![sigmie::search::query::term(path,value)]));
+    let mut search = Search::new(&fields);
+    search.fields = Some(vec!["body".to_owned()]);
+    search.query("manual");
+    assert!(search.make_search().unwrap()["query"].to_string()
+        .contains(r#""term":{"body":{"boost":1,"value":"manual"}}"#));
+}
+
+#[test]
+fn utility_mapping_and_aggregation_presets_keep_native_options() {
+    use sigmie::search::aggregation::Aggregation;
+    let props = Properties::new([
+        Field::new("address", "address"),
+        Field::new("code", "case_sensitive_keyword"),
+        Field::new("published_at", "date").with_date_format("yyyy-MM-dd"),
+        Field::new("created_at", "date_time").with_date_format("yyyy-MM-dd HH:mm:ss"),
+        Field::new("location", "geo_point"),
+        Field::new("path", "path"),
+        Field::new("price", "price"),
+        Field::new("tags", "tags"),
+    ]);
+    let raw = props.to_raw();
+    assert!(raw["published_at"]["format"].as_str().unwrap().contains("yyyy-MM-dd"));
+    assert!(raw["created_at"]["format"].as_str().unwrap().contains("yyyy-MM-dd HH:mm:ss"));
+    assert_eq!(props.resolve("location").unwrap().0.validate(&json!([{"lat":1.0}])).unwrap_err(),
+        "The field location mapped as geo_point must have valid lat and lon coordinates.");
+    let mut search = Search::new(&props);
+    search.facets = "code:10,asc".into();
+    let response = json!({"hits":{"hits":[]},"aggregations":{"code":{"code":{"buckets":[{"key":"example","doc_count":2}]}}}});
+    assert_eq!(search.format_response(&response, None, 200).unwrap()["facets"]["code"], json!({"example":2}));
+    for (field, input, expected) in [
+        ("address", "street", 2),
+        ("path", "/docs/search", 2),
+        ("price", "19.99", 0),
+        ("tags", "#search", 3),
+    ] {
+        let mut search = Search::new(&props);
+        search.fields = Some(vec![field.to_owned()]);
+        search.query(input);
+        assert_eq!(search.make_search().unwrap()["query"].to_string().matches(&json!(input).to_string()).count(), expected);
+    }
+    let date = Aggregation::auto_date_histogram("created_at", 10, "day").option("time_zone", json!("UTC"));
+    assert_eq!(date.to_raw()["auto_date_histogram"]["time_zone"], "UTC");
+    let grid = Aggregation::field("geohash_grid", "location").option("size", json!(5));
+    assert_eq!(grid.to_raw()["geohash_grid"]["size"], 5);
+    let bounds = json!({"min":0,"max":100});
+    let histogram = Aggregation::histogram("price", 5.).unwrap().option("extended_bounds", bounds.clone());
+    assert_eq!(histogram.to_raw()["histogram"]["extended_bounds"], bounds);
+    for kind in ["cardinality","min","percentile_ranks","percentiles","stats","sum"] {
+        let metric = Aggregation::field(kind,"price").option("missing", json!(0));
+        assert_eq!(metric.to_raw()[kind]["missing"], 0);
+    }
+    for kind in ["max_bucket","min_bucket","sum_bucket"] {
+        let pipeline = Aggregation::pipeline(kind, json!("prices"));
+        assert_eq!(pipeline.to_raw()[kind]["buckets_path"], "prices");
+    }
+}

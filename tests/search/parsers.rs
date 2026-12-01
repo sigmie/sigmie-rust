@@ -285,7 +285,7 @@ fn check_parser_calls(capture: &Value) {
                 properties.insert(field);
             }
             Some("SearchCorrectnessTest::test_custom_facet_receives_the_complete_parameter") => {
-                let field = properties.0[0].clone().with_facet_aggregation(|path, name| json!({name:{"terms":{"field":path}}}));
+                let field = properties.0[0].clone().with_facet_aggregation(|path, name| Ok(json!({name:{"terms":{"field":path}}})));
                 properties.insert(field);
             }
             _ => (),
@@ -500,4 +500,14 @@ async fn geo_and_terms_requests(
     filter.filters = format!("sku:[{}]", list.join(","));
     let terms = filter.execute(client, terms).await?;
     Ok([geo, terms])
+}
+
+#[test]
+fn lenient_facet_parsing_retains_the_failing_factory_and_field_diagnostic() {
+    let schema = Properties::new([sigmie::search::Field::new("broken_facet", "keyword")
+        .with_facet_aggregation(|_, _| Err("Broken facet aggregation".into()))]);
+    let facets = sigmie::search::parse_facets(&schema, "broken_facet", "").unwrap();
+    assert_eq!(facets.aggregations, json!([]));
+    assert_eq!(facets.errors,
+        [json!({"message":"Broken facet aggregation","field":"broken_facet"})]);
 }

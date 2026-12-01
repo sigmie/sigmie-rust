@@ -9,6 +9,8 @@ pub use breakdown::{Breakdown, Direction, MultiBreakdown};
 pub use dashboard::{Dashboard, Widget};
 pub use grouped_metrics::{GroupedMetric, GroupedMetrics};
 mod period;
+mod window;
+pub use window::{AnalyticsWindow, WindowFormat};
 mod request;
 mod execute;
 mod recipe;
@@ -193,6 +195,36 @@ pub struct NumericSummary<'a> {
     pub kind: SummaryKind<'a>,
 }
 
+fn percentile_entries(raw: &Value, requested: &[f64]) -> Vec<(String, Value)> {
+    let Some(raw)=raw.as_object() else { return vec![] };
+    let mut values=std::collections::BTreeMap::new();
+    let mut names=vec![];
+    for (name,value) in raw {
+        if let Ok(number)=name.parse::<f64>() && number.is_finite() {
+            let name=number.to_string();
+            names.push(name.clone());
+            values.insert(name,value);
+        }
+    }
+    requested.iter().map(f64::to_string).chain(names)
+        .filter_map(|name| values.remove(&name).map(|value|(name,value.clone()))).collect()
+}
+
+// serde_json::Value canonicalizes object keys. Serialize ordered entries directly at the wire boundary.
+fn json_members<'a>(members: impl IntoIterator<Item=(&'a str,String)>) -> String {
+    let encoded=members.into_iter().map(|(key,value)|format!("{}:{value}",json!(key))).collect::<Vec<_>>();
+    format!("{{{}}}",encoded.join(","))
+}
+
+fn percentile_json(widget: &Value, requested: &[f64]) -> String {
+    let entries=percentile_entries(&widget["percentiles"],requested);
+    let ordered=if entries.is_empty() {"[]".to_owned()} else {
+        json_members(entries.iter().map(|(key,value)|(key.as_str(),value.to_string())))
+    };
+    json_members(widget.as_object().unwrap().iter().map(|(key,value)|
+        (key.as_str(),if key=="percentiles" {ordered.clone()} else {value.to_string()})))
+}
+
 impl NumericSummary<'_> {
     pub fn aggregation(&self) -> Value {
         self.aggregation_scoped(&Scopes::default())
@@ -221,15 +253,8 @@ impl NumericSummary<'_> {
                 }
                 out
             }
-            SummaryKind::Percentiles(_) => {
-                let mut values = serde_json::Map::new();
-                if let Some(raw) = bucket["metric"]["values"].as_object() {
-                    for (key,value) in raw {
-                        if let Ok(p) = key.parse::<f64>() {
-                            if p.is_finite() { values.insert(p.to_string(),value.clone()); }
-                        }
-                    }
-                }
+            SummaryKind::Percentiles(requested) => {
+                let values:serde_json::Map<String,Value>=percentile_entries(&bucket["metric"]["values"],requested).into_iter().collect();
                 let values = if values.is_empty() { json!([]) } else { Value::Object(values) };
                 json!({"type":"percentiles","field":self.field,"percentiles":values})
             }

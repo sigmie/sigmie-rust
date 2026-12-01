@@ -144,7 +144,8 @@ impl MultiBreakdown<'_> {
         if !union && fields.len() < 2 { return Err("A composite breakdown requires at least two fields.".into()); }
         let scope = scopes.scope(group);
         if fields.iter().any(|field| scopes.scope(field) != scope) {
-            return Err(format!("Breakdown fields [{}] are not in the same documents.", self.group_by.join(", ")));
+            let (label, aggregation) = if union { ("Union", "terms") } else { ("Multi", "multi_terms") };
+            return Err(format!("{label} breakdown fields [{}] are not in the same documents. One {aggregation} aggregation reads the fields of one document or of one nested item.", self.group_by.join(", ")));
         }
         let names: Vec<_> = fields.iter().map(String::as_str).collect();
         let buckets = if union { Aggregation::union_terms(&names) } else { Aggregation::multi_terms(&names) };

@@ -20,7 +20,7 @@ QueryRecipeTest::it_promotes_limit_defaults_without_colliding_with_declared_slot
 QueryRecipeTest::it_promotes_result_limits_to_a_reusable_slot	analytics::recipe::php_query_recipe_contract	verified	-
 QueryRecipeTest::it_rejects_a_filter_slot_that_does_not_match_the_index_field_type	analytics::recipe::php_query_recipe_contract	verified	-
 QueryRecipeTest::it_rejects_an_unsupported_period_before_execution	analytics::recipe::php_query_recipe_contract	verified	-
-QueryRecipeTest::it_rejects_invalid_grouped_metrics_and_sort_contracts_during_mapping_validation	analytics::recipe::php_query_recipe_contract	partial	Two PHP reflection-only invalid objects are rejected by the public Rust constructor before mapping validation.
+QueryRecipeTest::it_rejects_invalid_grouped_metrics_and_sort_contracts_during_mapping_validation	analytics::recipe::php_query_recipe_contract	adapter	All four invalid inputs are rejected. PHP bypasses its private constructor by reflection for the first two. Rust rejects them at construction, before a recipe can reach mapping validation. Both public sort validation errors match.
 QueryRecipeTest::it_rejects_invalid_raw_definition_shapes	analytics::recipe::php_query_recipe_contract	verified	-
 QueryRecipeTest::it_rejects_invalid_typed_binding_values	analytics::recipe::php_query_recipe_contract	verified	-
 QueryRecipeTest::it_rejects_malformed_recipe_definitions	analytics::recipe::php_query_recipe_contract	verified	-

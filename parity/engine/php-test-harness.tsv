@@ -1,0 +1,6 @@
+php_case	status	rust_case	evidence
+ApiAssertionsExampleTest::environment_loading_works_outside_a_composer_binary	php-specific	none	This tests Dotenv initialization when the Composer bin directory global does not exist. Rust tests read explicitly supplied endpoint variables.
+ApiAssertionsExampleTest::plugin_skipping_accepts_spaces_between_plugin_names	php-specific	none	The PHP TestCase splits ELASTICSEARCH_PLUGINS and applies PHPUnit skip hooks. Rust live tests use explicit endpoint gates.
+ApiAssertionsExampleTest::test_plugin_skipping_distinguishes_numeric_names	php-specific	none	The PHPUnit skip helper tests exact textual plugin membership. Rust has no plugin-skip registration helper.
+ApiAssertionsExampleTest::test_parallel_runner_stops_scheduling_after_an_error	php-specific	none	This exercises the PHP ParaTest worker command and stop-on-error configuration. Rust uses the Cargo test runner.
+ApiAssertionsExampleTest::test_teardown_releases_the_test_clock	php-specific	none	Carbon exposes a process-global test clock reset from PHP TestCase::tearDown. Rust timestamp tests inject the clock reading into the generation function.

@@ -12,6 +12,7 @@ struct Work<'a> {
     vector: &'a VectorField,
     name: String,
     strategy: Strategy,
+    boost: Option<f64>,
     input: EmbedInput,
     output: Vec<f64>,
 }
@@ -118,6 +119,9 @@ pub(crate) async fn embed_prepared(
                 } else {
                     vector.strategy()
                 };
+                let boost = vector.boosted_by.as_deref().map(|path| {
+                    embedding_boost(document, properties, &field.path, path)
+                }).transpose()?;
                 for text in strategy.prepare(&values) {
                     work.push(Work {
                         document: index,
@@ -125,6 +129,7 @@ pub(crate) async fn embed_prepared(
                         vector,
                         name: name.clone(),
                         strategy,
+                        boost,
                         input: EmbedInput::new(text, Some(vector.dimensions)),
                         output: Vec::new(),
                     });
@@ -160,21 +165,7 @@ pub(crate) async fn embed_prepared(
         let vectors: Vec<_> = group.iter().map(|entry| entry.output.clone()).collect();
         let document = &mut documents[first.document];
         let mut stored = first.strategy.format(&vectors, first.vector.normalize)?;
-        if let Some(boost_path) = first.vector.boosted_by.as_deref() {
-            if let Some(properties) = properties {
-                let numeric = properties.fields().iter().any(|(path, field)| path == boost_path && matches!(field.ty(),
-                    "byte" | "short" | "integer" | "long" | "float" | "half_float" | "double" | "scaled_float" | "unsigned_long"));
-                if !numeric {
-                    return Err(SemanticError::Configuration(format!("Boost field '{boost_path}' must have a numeric mapping.")));
-                }
-            }
-            let values = document_values(document, boost_path, properties);
-            let value = if let [value] = values.as_slice() { *value } else { &Value::Null };
-            let value = value.as_array().filter(|list| list.len() == 1).map_or(value, |list| &list[0]);
-            let factor = value.as_f64().or_else(|| value.as_str().and_then(|number| number.parse::<f64>().ok()))
-                .filter(|number| number.is_finite() && *number > 0.0).ok_or_else(|| {
-                    SemanticError::Configuration(format!("Boost field '{boost_path}' must contain one positive number."))
-                })?;
+        if let Some(factor) = first.boost {
             if !first.vector.normalize || factor >= f32::MIN_POSITIVE as f64 {
                 if first.strategy == Strategy::ScriptScore {
                     for item in stored.as_array_mut().expect("script score stores a vector list") {
@@ -188,6 +179,32 @@ pub(crate) async fn embed_prepared(
         put_path(document, &format!("_embeddings.{}.{}", first.field.path, first.name), stored);
     }
     Ok(())
+}
+
+fn embedding_boost(document: &Value, properties: Option<&Properties>, field: &str, path: &str) -> Result<f64> {
+    if let Some(properties) = properties {
+        let (mapped, _) = properties.resolve(path).ok_or_else(|| SemanticError::Configuration(
+            format!("Boost field '{path}' referenced by semantic field '{field}' does not exist in properties")
+        ))?;
+        if !matches!(mapped.ty(), "byte" | "short" | "integer" | "long" | "float" | "half_float" | "double" | "scaled_float" | "unsigned_long") {
+            return Err(SemanticError::Configuration(format!(
+                "Boost field '{path}' must be a Number type (float/double/integer). Got: {}", mapped.ty()
+            )));
+        }
+    }
+    let values = document_values(document, path, properties);
+    if values.is_empty() {
+        return Err(SemanticError::Configuration(format!(
+            "Boost field '{path}' is not present in document for semantic field '{field}'"
+        )));
+    }
+    let value = match values.as_slice() {
+        [one] => one.as_array().filter(|list| list.len() == 1).map_or(*one, |list| &list[0]),
+        _ => return Err(SemanticError::Configuration(format!("Boost field '{path}' must contain one number"))),
+    };
+    value.as_f64().or_else(|| value.as_str()?.parse().ok())
+        .filter(|number| number.is_finite() && *number > 0.0)
+        .ok_or_else(|| SemanticError::Configuration(format!("Boost field '{path}' must be a positive number. Got: {value}")))
 }
 
 pub(crate) fn populate_combo(document: &mut Value, path: &str, sources: &[String], partial: bool, properties: Option<&Properties>) {

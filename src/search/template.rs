@@ -38,6 +38,29 @@ impl<'a> SearchTemplate<'a> {
         Ok(json!({"script":{"lang":"mustache","source":self.source()?}}))
     }
 
+    /// Render a caller-authored template body containing Sigmie parameter markers.
+    pub fn source_from_raw(body: &Value) -> Result<String, String> {
+        if !body.is_object() {
+            return Err("Expected a template body object.".into());
+        }
+        Ok(render(body, "", &|path, value| {
+            if matches!(path.split('/').nth(1), Some("highlight" | "_source")) {
+                return Some(literal(value));
+            }
+            let (name, marker) = value.as_str()?.strip_prefix('@')?.split_once('(')?;
+            let default = marker.strip_suffix(&format!(")@end{name}"))?;
+            let default = default.replace("{{", r"\u007b\u007b");
+            match name {
+                "query_string" => Some(conditional(name, &default, &literal(&query::match_all()))),
+                "fixed_filter" => Some(default),
+                "size" | "from" | "filters" | "sort" | "facets" | "minscore" => {
+                    Some(parameter(name, &default))
+                }
+                _ => None,
+            }
+        }))
+    }
+
     /// Prepare parameters for both rendering and execution. Supply text or a numeric vector
     /// under `_embeddings_<field path>`, escaping percent signs as `%25` and dots as `%2E`.
     pub fn params(mut parameters: Value) -> Result<Value, String> {

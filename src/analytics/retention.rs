@@ -17,10 +17,10 @@ pub struct Retention<'a> {
 }
 
 impl Retention<'_> {
-    pub fn aggregation(&self, scopes: &Scopes) -> Result<Value, &'static str> {
+    pub fn aggregation(&self, scopes: &Scopes) -> Result<Value, String> {
         let cohort = scopes.scope(self.cohort_field);
         if cohort.is_some() && cohort != scopes.scope(self.date_field) && cohort == scopes.scope(self.id_field) {
-            return Err("Cannot return to the cohort's nested items after leaving them for the timeline");
+            return Err(format!("Retention id field [{}] is in the nested items of its cohort [{}]. The timeline between them leaves those items, and Elasticsearch cannot return to them.",self.id_field,self.cohort_field));
         }
         let unique = Metric::Unique(self.id_field).aggregation();
         let users = scopes.enter(self.date_field, self.id_field, json!({"users": unique}));
