@@ -42,16 +42,22 @@ fn sort_token(props: &Properties, input: &str, token: &str) -> Result<Value, Val
         );
     }
     if let Some((field, position)) = token.split_once('[')
+        && !field.is_empty()
+        && field.chars().all(|c| c.is_alphanumeric() || "_@.-".contains(c) || !c.is_ascii() && !c.is_whitespace())
         && let Some((coords, options)) = position.split_once("]:")
         && let Some((lat, lon)) = coords.split_once(',')
         && let Some((unit, order)) = options.split_once(':')
+        && [unit, order].iter().all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        && [lat, lon].iter().all(|s| s.parse::<f64>().is_ok() && s.bytes().any(|b| b.is_ascii_digit()))
     {
-        let Some((f, nested)) = props.resolve(field).filter(|(f, _)| f.ty() == "geo_point") else {
+        let field = props.qualified(field);
+        let field = field.as_ref();
+        let Some((_, nested)) = props.resolve(field).filter(|(f, _)| f.ty() == "geo_point") else {
             return Err(
                 json!({"message":format!("Field {field} is not a geo point."),"field":field}),
             );
         };
-        let _ = f;
+        let nested = nested.or(props.nested_scope());
         let meters = match unit {
             "km" => 1000.,
             "m" => 1.,
@@ -115,13 +121,15 @@ fn sort_token(props: &Properties, input: &str, token: &str) -> Result<Value, Val
     if field == "_doc" {
         return Ok(json!({field:direction}));
     }
+    let field = props.qualified(field);
+    let field = field.as_ref();
     let (f, scope) = props
         .resolve(field)
         .ok_or_else(|| json!({"message":format!("Field {field} does not exist."),"field":field}))?;
     let name = f.sort_name(field).ok_or_else(
         || json!({"message":format!("Field {field} is not sortable."),"field":field}),
     )?;
-    Ok(if let Some(scope) = scope {
+    Ok(if let Some(scope) = scope.or(props.nested_scope()) {
         json!({name:{"nested":{"path":scope},"order":direction}})
     } else {
         json!({name:direction})

@@ -85,9 +85,14 @@ function oracleSchema($properties): array
 
 function oracleParse(string $action, string $input, $properties, bool $strict, callable $work, ?string $selection = null): mixed
 {
-    global $case, $parsed, $filterCalls, $sortCalls, $selectionCalls;
+    global $case, $parsed, $filterCalls, $sortCalls, $selectionCalls, $limit;
     [$blueprint, $disjunctive] = oracleSchema($properties);
     $row = compact('case', 'action', 'input', 'blueprint', 'disjunctive', 'strict', 'selection');
+    if (($GLOBALS['argv'][5] ?? '') === 'search-correctness') {
+        $row['blueprint'] = (object) $blueprint;
+        $row['path'] = $properties->fullPath();
+        $row['nested_path'] = $properties->nestedPath();
+    }
     if ($action === 'facet') {
         $row['selection_input'] = $selection === '' ? '' : ($selectionCalls[$selection] ?? null);
     }
@@ -107,7 +112,7 @@ function oracleParse(string $action, string $input, $properties, bool $strict, c
         $row['rejected'] = $error->getMessage();
         throw $error;
     } finally {
-        if (isset($case) && strlen($input) < 4096 && ($selection === null || strlen($selection) < 4096)) {
+        if (isset($case) && strlen($input) < 4096 && preg_match('//u', $input) && ($selection === null || strlen($selection) < 4096) && (($GLOBALS['argv'][5] ?? '') !== 'search-correctness' || $limit === '' || preg_match($limit, $case))) {
             $parsed[hash('sha256', json_encode($row, JSON_THROW_ON_ERROR))] = $row;
         }
     }
@@ -281,6 +286,12 @@ PHP,
 $records = [];
 $parsed = [];
 $limit = $argv[4] ?? '';
+// Replay the same upstream methods when refreshing the search correctness fixture.
+if (($argv[5] ?? '') === 'search-correctness' && $limit === '') {
+    $fixture = json_decode(file_get_contents(__DIR__.'/correctness-parsers.json'), true, flags: JSON_THROW_ON_ERROR);
+    $cases = array_unique(array_column($fixture['calls'], 'case'));
+    $limit = '~\A(?:'.implode('|', array_map(fn (string $id): string => preg_quote($id, '~'), $cases)).')\z~';
+}
 $result = new TestResult;
 $result->addListener(new class implements TestListener {
     use TestListenerDefaultImplementation;
@@ -298,7 +309,8 @@ $result->addListener(new class implements TestListener {
 });
 
 $suite = new TestSuite;
-foreach (['FilterParserTest','FacetParserTest','SortParserTest','ParserCoverageTest','FacetsTest'] as $name) {
+$classes = ($argv[5] ?? '') === 'search-correctness' ? ['SearchCorrectnessTest'] : ['FilterParserTest','FacetParserTest','SortParserTest','ParserCoverageTest','FacetsTest'];
+foreach ($classes as $name) {
     require_once $root.'/tests/'.$name.'.php';
     $suite->addTestSuite('Sigmie\\Tests\\'.$name);
 }
@@ -318,8 +330,9 @@ $store = static function (array $value, array &$table): string {
 $schema = static function (array $record) use (&$schemas, $store): array {
     $record['schema'] = $store([
         'blueprint' => $record['blueprint'], 'disjunctive' => $record['disjunctive'],
+        ...array_intersect_key($record, ['path' => true, 'nested_path' => true]),
     ], $schemas);
-    unset($record['blueprint'], $record['disjunctive']);
+    unset($record['blueprint'], $record['disjunctive'], $record['path'], $record['nested_path']);
     return $record;
 };
 $rows = [];

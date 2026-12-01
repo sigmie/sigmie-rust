@@ -43,7 +43,7 @@ const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
 #[tokio::test]
 async fn provider_vectors_follow_input_indexes_across_dimensions() {
-    for service in [EmbeddingService::OpenAi, EmbeddingService::Voyage, EmbeddingService::Infinity] {
+    for service in [EmbeddingService::OpenAi, EmbeddingService::Voyage, EmbeddingService::Infinity, EmbeddingService::InfinityClip] {
         let wire = MockTransport::new(indexed_reversed);
         let adapter = HttpEmbeddings::with_transport(service, "generic", wire.clone());
         let inputs = [
@@ -379,4 +379,273 @@ async fn recommendation_hits_fetches_seeds_runs_multisearch_and_hides_embeddings
     assert_eq!(hits[0]["_id"], "same topic");
     assert_eq!(hits[0]["_source"], json!({"title": "Good book"}));
     assert_eq!(hits[0]["_score"], json!(1.0 / 61.0));
+}
+
+#[tokio::test]
+// PHP AiApisTest::test_clip_providers_send_canonical_base64_image_data
+// PHP AiApisTest::infinity_sends_local_image_bytes_for_all_embedding_methods
+// PHP AiApisTest::infinity_sends_dimensions_for_text_and_image
+// PHP AiApisTest::a_null_dimension_is_not_sent_as_zero
+// PHP AiApisTest::test_provider_jina_uploads_local_image_bytes
+async fn image_adapters_preserve_payload_width_and_local_bytes() {
+    use std::time::{SystemTime,UNIX_EPOCH};
+    let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let path=std::env::temp_dir().join(format!("sigmie-provider-image-{}-{stamp}.gif",std::process::id()));
+    std::fs::write(&path,fetch_image(GIF).await.unwrap()).unwrap();
+    let path_string=path.to_str().unwrap();
+    let uri=format!("data:image/gif;base64,{GIF}");
+    let wrapped=format!("{}\n{}",&GIF[..24],&GIF[24..]);
+    for service in [EmbeddingService::InfinityClip,EmbeddingService::JinaClip] {
+        let wire=MockTransport::new(indexed_reversed);
+        let adapter=HttpEmbeddings::with_transport(service,"clip",wire.clone());
+        adapter.embed(&EmbedInput::new(path_string,Some(256)),EmbeddingMode::Document).await.unwrap();
+        adapter.embed(&EmbedInput::new(wrapped.clone(),Some(256)),EmbeddingMode::Document).await.unwrap();
+        adapter.embed_batch(&[
+            EmbedInput::new(path_string,Some(128)),
+            EmbedInput::new(wrapped.clone(),None),
+        ],EmbeddingMode::Query).await.unwrap();
+        let requests=wire.requests();
+        assert_eq!(requests.len(),4);
+        if service==EmbeddingService::InfinityClip {
+            assert_eq!(requests[0].1["input"],uri);
+            assert_eq!(requests[1].1["input"],uri);
+            assert_eq!(requests[2].1["input"],json!([uri]));
+            assert_eq!(requests[3].1["input"],json!([uri]));
+            assert_eq!(requests[0].1["dimensions"],256);
+            assert_eq!(requests[2].1["dimensions"],128);
+            assert!(requests[3].1.get("dimensions").is_none());
+        } else {
+            assert_eq!(requests[0].1["data"],json!([{"blob":GIF}]));
+            assert_eq!(requests[1].1["data"],json!([{"uri":uri}]));
+            assert_eq!(requests[2].1["data"],json!([{"blob":GIF}]));
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+
+    let wire=MockTransport::new(indexed_reversed);
+    let adapter=HttpEmbeddings::with_transport(EmbeddingService::Infinity,"model",wire.clone());
+    adapter.embed(&EmbedInput::new("text",Some(256)),EmbeddingMode::Document).await.unwrap();
+    adapter.embed_batch(&[EmbedInput::new("text",None)],EmbeddingMode::Query).await.unwrap();
+    assert_eq!(wire.requests()[0].1["dimensions"],256);
+    assert!(wire.requests()[1].1.get("dimensions").is_none());
+}
+
+#[tokio::test]
+// PHP AiApisTest::self_hosted_adapters_preserve_the_base_url_path
+// PHP AiApisTest::test_provider_malformed_json_raises_decode_error
+// PHP AiApisTest::test_provider_rate_limit_errors_preserve_the_provider_response
+async fn native_http_adapters_preserve_mount_path_and_failure_details() {
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let base=format!("http://{}/gateway/models/",listener.local_addr().unwrap());
+    let thread=std::thread::spawn(move || {
+        let mut requests=vec![];
+        for (status,headers,body) in [
+            ("200 OK","",r#"{"data":[{"index":0,"embedding":[1,0]}]}"#),
+            ("200 OK","",r#"{"results":"#),
+            ("429 Too Many Requests","Retry-After: 2\r\n","service is busy"),
+        ] {
+            let (mut socket,_)=listener.accept().unwrap();
+            let (line,body_written)=read_request(&socket);
+            requests.push((line,serde_json::from_slice::<Value>(&body_written).unwrap()));
+            write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+        requests
+    });
+    let embeddings=HttpEmbeddings::new(EmbeddingService::Infinity,Some(&base),Some("local"),None).unwrap();
+    assert_eq!(embeddings.embed(&EmbedInput::new("first",None),EmbeddingMode::Query).await.unwrap(),vec![1.,0.]);
+    let reranker=HttpReranker::new(RerankService::Infinity,Some(&base),Some("local"),None).unwrap();
+    let docs=["book".to_owned()];
+    let malformed=reranker.rerank(&docs,"book",Some(1)).await.unwrap_err();
+    assert!(matches!(malformed,SemanticError::Transport(error) if error.is_decode()));
+    let limited=reranker.rerank(&docs,"book",Some(1)).await.unwrap_err();
+    let SemanticError::ProviderHttp(limited)=limited else { panic!("{limited:?}") };
+    assert_eq!(limited.status.as_u16(),429);
+    assert_eq!(limited.headers["retry-after"],"2");
+    assert_eq!(limited.body,b"service is busy");
+    let requests=thread.join().unwrap();
+    assert_eq!(requests[0].0,"POST /gateway/models/embeddings HTTP/1.1\r\n");
+    assert_eq!(requests[1].0,"POST /gateway/models/rerank HTTP/1.1\r\n");
+    assert_eq!(requests[1].1["documents"],json!(["book"]));
+}
+
+#[tokio::test]
+// PHP AiApisTest::test_provider_missing_rerank_results_are_rejected
+// PHP AiApisTest::test_provider_rerank_rejects_indices_outside_the_input
+// PHP AiApisTest::test_api_response_rejects_a_non_numeric_rerank_score
+// PHP AiApisTest::test_api_response_requires_a_json_object
+async fn malformed_provider_shapes_fail_at_the_adapter_boundary() {
+    let good=MockTransport::new(|_,_|json!({"results":[]}));
+    let reranker=HttpReranker::with_transport(RerankService::Infinity,"model",good);
+    assert!(reranker.rerank(&["book".into()],"book",None).await.unwrap().is_empty());
+    let cases: [fn(&str,&Value)->Value;4]=[
+        |_,_|json!({"detail":"Reranker unavailable"}),
+        |_,_|json!({"results":[{"index":2,"relevance_score":0.9}]}),
+        |_,_|json!({"results":[{"index":0,"relevance_score":"invalid"}]}),
+        |_,_|json!([]),
+    ];
+    for respond in cases {
+        let reranker=HttpReranker::with_transport(RerankService::Infinity,"model",MockTransport::new(respond));
+        assert!(matches!(reranker.rerank(&["book".into()],"book",None).await,
+            Err(SemanticError::InvalidResponse(_))));
+    }
+}
+
+#[tokio::test]
+// PHP AiApisTest::test_batch_dimensions_match_the_fake_request
+// PHP AiApisTest::test_provider_batch_requests_respect_adapter_limits"Cohere"
+// PHP AiApisTest::test_provider_cohere_omits_dimensions_outside_model_options
+// PHP AiApisTest::cohere_embed_reads_the_embeddings_float_vector
+// PHP AiApisTest::cohere_v4_requests_output_dimension_on_single_and_promise
+// PHP AiApisTest::test_classification_accepts_fixed_width_embeddings
+async fn provider_widths_and_cohere_limits_survive_native_batching() {
+    let wire=MockTransport::new(|_,body|{
+        let count=body["texts"].as_array().unwrap().len();
+        let width=body["output_dimension"].as_u64().unwrap_or(2) as usize;
+        json!({"embeddings":{"float":vec![vec![1.;width];count]}})
+    });
+    let cohere=HttpEmbeddings::with_transport(EmbeddingService::Cohere(CohereInput::SearchDocument),"embed-v4.0",wire.clone());
+    let result=cohere.embed_batch(&vec![EmbedInput::new("guide",Some(256));97],EmbeddingMode::Document).await.unwrap();
+    assert_eq!(result.len(),97);
+    assert_eq!(result[96].len(),256);
+    let response=cohere.embed(&EmbedInput::new("guide",Some(5)),EmbeddingMode::Document).await.unwrap();
+    assert_eq!(response,[1.,1.,0.,0.,0.]);
+    let response=cohere.embed(&EmbedInput::new("guide",Some(256)),EmbeddingMode::Query).await.unwrap();
+    assert_eq!(response.len(),256);
+    let reqs=wire.requests();
+    assert_eq!(reqs.iter().map(|(_,body)|body["texts"].as_array().unwrap().len()).collect::<Vec<_>>(),[96,1,1,1]);
+    assert_eq!(reqs[0].1["output_dimension"],256);
+    assert!(reqs[2].1.get("output_dimension").is_none());
+    assert_eq!(reqs[3].1["output_dimension"],256);
+    assert_eq!(reqs[3].1["input_type"],"search_query");
+
+    let wire=MockTransport::new(|_,_|json!({"data":[{"index":0,"embedding":vec![1.;1536]}]}));
+    let ada=HttpEmbeddings::with_transport(EmbeddingService::OpenAi,"text-embedding-ada-002",wire.clone());
+    let mut classification=Classification::default();
+    let result=classification.examples([Example::new("pet","cat")]).input("kitten").classify(&ada).await.unwrap();
+    assert_eq!(result.score("pet"),Some(1.));
+    assert!(wire.requests().iter().all(|(_,body)|body.get("dimensions").is_none()));
+}
+
+#[tokio::test]
+// PHP AiApisTest::test_provider_decodes_packed_float_embeddings"OpenAI"
+// PHP AiApisTest::test_provider_decodes_packed_float_embeddings"Voyage"
+// PHP AiApisTest::test_provider_decodes_packed_float_embeddings"Infinity"
+// PHP AiApisTest::test_provider_decodes_packed_float_embeddings"Infinity CLIP"
+async fn packed_float_embeddings_are_decoded_in_native_adapter_outputs() {
+    for service in [EmbeddingService::OpenAi,EmbeddingService::Voyage,EmbeddingService::Infinity,EmbeddingService::InfinityClip] {
+        let wire=MockTransport::new(|_,_|json!({"data":[{"index":0,"embedding":"AACAPwAAAMA="}]}));
+        let adapter=HttpEmbeddings::with_transport(service,"model",wire);
+        let vectors=adapter.embed_batch(&[EmbedInput::new("book",Some(2))],EmbeddingMode::Document).await.unwrap();
+        assert_eq!(vectors,[vec![1.,-2.]]);
+    }
+}
+
+#[tokio::test]
+// PHP AiApisTest::test_provider_errors_keep_the_original_response"OpenAI embeddings"
+// PHP AiApisTest::test_provider_errors_keep_the_original_response"Voyage embeddings"
+// PHP AiApisTest::test_provider_errors_keep_the_original_response"Cohere embeddings"
+// PHP AiApisTest::test_provider_errors_keep_the_original_response"Infinity embeddings"
+// PHP AiApisTest::test_provider_errors_keep_the_original_response"Infinity CLIP"
+// PHP AiApisTest::test_provider_errors_keep_the_original_response"Jina CLIP"
+// PHP AiApisTest::test_provider_errors_keep_the_original_response"Voyage rerank"
+// PHP AiApisTest::test_provider_errors_keep_the_original_response"Cohere rerank"
+// PHP AiApisTest::test_provider_errors_keep_the_original_response"Infinity rerank"
+async fn every_native_provider_preserves_the_original_failure_response() {
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint=format!("http://{}",listener.local_addr().unwrap());
+    let thread=std::thread::spawn(move || {
+        for _ in 0..9 {
+            let (mut socket,_)=listener.accept().unwrap();
+            let _=read_request(&socket);
+            write!(socket,"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 19\r\nConnection: close\r\n\r\nService unavailable").unwrap();
+        }
+    });
+    let assert_response=|error| {
+        let SemanticError::ProviderHttp(error)=error else{panic!("{error:?}")};
+        assert_eq!(error.status.as_u16(),503);
+        assert_eq!(error.body,b"Service unavailable");
+    };
+    for service in [EmbeddingService::OpenAi,EmbeddingService::Voyage,
+        EmbeddingService::Cohere(CohereInput::SearchDocument),EmbeddingService::Infinity,
+        EmbeddingService::InfinityClip,EmbeddingService::JinaClip] {
+        let adapter=HttpEmbeddings::new(service,Some(&endpoint),None,None).unwrap();
+        assert_response(adapter.embed(&EmbedInput::new("book",None),EmbeddingMode::Document).await.unwrap_err());
+    }
+    for service in [RerankService::Voyage,RerankService::Cohere,RerankService::Infinity] {
+        let adapter=HttpReranker::new(service,Some(&endpoint),None,None).unwrap();
+        assert_response(adapter.rerank(&["book".into()],"book",None).await.unwrap_err());
+    }
+    thread.join().unwrap();
+}
+
+#[tokio::test]
+// PHP AiApisTest::test_rerank_adapters_send_structured_document_text"Cohere"
+// PHP AiApisTest::test_rerank_adapters_send_structured_document_text"Voyage"
+// PHP AiApisTest::test_rerank_adapters_send_structured_document_text"Infinity"
+// PHP AiApisTest::test_provider_rerank_serializes_sparse_documents_as_a_list"Cohere"
+// PHP AiApisTest::test_provider_rerank_serializes_sparse_documents_as_a_list"Voyage"
+// PHP AiApisTest::test_provider_rerank_serializes_sparse_documents_as_a_list"Infinity"
+// PHP RerankerTest::test_rerank_adapters_send_sparse_document_arrays_as_lists
+async fn rerank_adapters_send_ordered_structured_document_strings() {
+    let documents=vec![
+        None,Some(json!({"_id":"a","_source":{"title":"First book","authors":["Alice","Bob"]}})),None,
+        Some(json!({"_id":"b","_source":{"title":"Second book","authors":["Arthur"]}})),
+    ].into_iter().flatten().collect::<Vec<_>>();
+    let plan=Rerank{query:Some("book".into()),top_k:2,..Default::default()};
+    for service in [RerankService::Cohere,RerankService::Voyage,RerankService::Infinity] {
+        let wire=MockTransport::new(|path,_|{
+            json!({ (if path=="/v1/rerank" {"data"} else {"results"}):[{"index":1,"relevance_score":0.9}] })
+        });
+        let adapter=HttpReranker::with_transport(service,"model",wire.clone());
+        let rank=plan.run(&documents,&adapter).await.unwrap();
+        assert_eq!(rank[0]["_id"],"b");
+        let reqs=wire.requests();
+        let docs=reqs[0].1["documents"].as_array().unwrap();
+        assert_eq!(docs.len(),2);
+        let first=docs[0].as_str().unwrap();
+        assert!(first.contains("First book") && first.contains("Alice") && first.contains("Bob"));
+        let second=docs[1].as_str().unwrap();
+        assert!(second.contains("Second book") && second.contains("Arthur"));
+    }
+}
+
+#[tokio::test]
+// PHP ApiAssertionsExampleTest::test_fake_rejects_invalid_openai_widths#0
+// PHP ApiAssertionsExampleTest::test_fake_rejects_invalid_openai_widths#1
+// PHP ApiAssertionsExampleTest::test_fake_rejects_invalid_openai_widths#2
+// PHP ApiAssertionsExampleTest::test_hosted_embedding_fakes_return_the_native_width
+// PHP ApiAssertionsExampleTest::test_fake_openai_batches_use_the_model_dimensions
+async fn provider_fixtures_observe_actual_model_dimension_guards() {
+    let bad=MockTransport::new(indexed_reversed);
+    for (model,dims,batch) in [("text-embedding-3-small",1537,false),("text-embedding-ada-002",32,true),("text-embedding-3-large",0,false)] {
+        let adapter=HttpEmbeddings::with_transport(EmbeddingService::OpenAi,model,bad.clone());
+        let input=EmbedInput::new("book",Some(dims));
+        let result=if batch {adapter.embed_batch(&[input],EmbeddingMode::Document).await}
+            else {adapter.embed(&input,EmbeddingMode::Document).await.map(|vector|vec![vector])};
+        assert!(matches!(result,Err(SemanticError::Configuration(_))));
+    }
+    assert!(bad.requests().is_empty());
+
+    let wire=MockTransport::new(|_,body|{
+        let inputs=body["input"].as_array().unwrap().len();
+        let width=body["dimensions"].as_u64().unwrap() as usize;
+        json!({"data":vec![json!({"embedding":vec![1.0;width]}); inputs]})
+    });
+    let large=HttpEmbeddings::with_transport(EmbeddingService::OpenAi,"text-embedding-3-large",wire);
+    let vectors=large.embed_batch(&[EmbedInput::new("pear",None),EmbedInput::new("apple",Some(8))],
+        EmbeddingMode::Document).await.unwrap();
+    assert_eq!(vectors.iter().map(Vec::len).collect::<Vec<_>>(),[3072,8]);
+
+    let cohere=MockTransport::new(|_,_|json!({"embeddings":{"float":[vec![0.01;1024]]}}));
+    let voyage=MockTransport::new(|_,_|json!({"data":[{"embedding":vec![0.01;512]}]}));
+    for (adapter,width) in [
+        (HttpEmbeddings::with_transport(EmbeddingService::Cohere(CohereInput::SearchQuery),
+            "embed-english-v3.0",cohere),1024),
+        (HttpEmbeddings::with_transport(EmbeddingService::Voyage,"voyage-3-lite",voyage),512),
+    ] {
+        let vectors=adapter.embed_batch(&[EmbedInput::new("東京",None)],EmbeddingMode::Document).await.unwrap();
+        assert_eq!(vectors[0].len(),width);
+        let vector=adapter.embed(&EmbedInput::new("東京",Some(0)),EmbeddingMode::Query).await.unwrap();
+        assert_eq!(vector.len(),width);
+    }
 }

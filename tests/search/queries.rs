@@ -318,3 +318,40 @@ async fn low_level_query_contracts_on_elasticsearch() -> Result<(), Box<dyn std:
     assert_eq!(groups,[vec!["maximum","missing"],vec!["one","two"]]);
     Ok(())
 }
+
+#[test]
+fn utility_query_payloads_keep_aggregation_labels_and_suggestion_options() {
+    use sigmie::search::{
+        aggregation::Aggregation,
+        query::{Suggester, must, raw, suggest},
+    };
+
+    let metric = Aggregation::field("avg", "price").meta("label", json!("Average price"));
+    let pipeline = Aggregation::pipeline("avg_bucket", json!("prices>price"))
+        .meta("label", json!("Average bucket"));
+    assert_eq!(metric.to_raw(), json!({"avg":{"field":"price"},"meta":{"label":"Average price"}}));
+    assert_eq!(pipeline.to_raw(), json!({"avg_bucket":{"buckets_path":"prices>price"},"meta":{"label":"Average bucket"}}));
+    let term = raw(r#"{"term":{"status":"active"}}"#).unwrap();
+    assert_eq!(must(vec![term])["bool"]["must"], json!([{"term":{"status":"active"}}]));
+
+    let completion = Suggester::Completion {
+        analyzer: Some("autocomplete_analyzer".into()),
+        fuzzy: Some((4, 2)),
+    }.build("title_suggest", 5, Some("sig"));
+    let term = Suggester::Term {mode: "missing".into(), sort:"score".into()}
+        .build("title", 5, None);
+    let phrase = Suggester::Phrase {gram_size: None, highlight: None}
+        .build("title", 5, None);
+    let suggestion = suggest(Some("sigmie"), [
+        ("title_completion".into(), completion),
+        ("title_term".into(), term),
+        ("title_phrase".into(), phrase),
+    ]);
+    assert_eq!(suggestion["text"], "sigmie");
+    assert_eq!(suggestion["title_term"]["term"]["field"], "title");
+    assert_eq!(suggestion["title_phrase"]["phrase"]["field"], "title");
+    assert_eq!(suggestion["title_completion"]["prefix"], "sig");
+    assert_eq!(suggestion["title_completion"]["completion"]["analyzer"], "autocomplete_analyzer");
+    assert_eq!(suggestion["title_completion"]["completion"]["fuzzy"],
+        json!({"fuzziness":"AUTO","prefix_length":2,"min_length":4,"unicode_aware":true}));
+}

@@ -64,7 +64,11 @@ impl ManagedIndex {
 impl Client {
     /// Resolve a physical name, date-math expression, or alias to one index.
     pub async fn resolve_index(&self, name: &str) -> Result<Option<IndexMetadata>, Error> {
-        let Some(raw) = self.get_index(name).await? else {
+        self.resolve_index_with_params(name, &[]).await
+    }
+
+    pub async fn resolve_index_with_params(&self, name: &str, params: &[(&str, &str)]) -> Result<Option<IndexMetadata>, Error> {
+        let Some(raw) = self.get_index_with_params(name, params).await? else {
             return Ok(None);
         };
         let mut entries = decode_indices(raw)?.into_iter();
@@ -187,14 +191,21 @@ impl Client {
         }
     }
 
-    pub(super) async fn block_writes(&self, name: &str) -> Result<(), Error> {
+    /// Apply a write block and wait for every shard to acknowledge it.
+    pub async fn block_writes(&self, name: &str) -> Result<(), Error> {
+        literal_name(name)?;
         let response = self.send(Method::PUT, &target(name, "_block/write")?, &[], Body::Empty).await?;
-        if response.json["shards_acknowledged"] == true
-            || (response.json["acknowledged"] == true && response.json["indices"] == json!([]))
+        if response.json["acknowledged"] == true
+            && (response.json["shards_acknowledged"] == true || response.json["indices"] == json!([]))
         {
             return Ok(());
         }
         Err(lifecycle_error(format!("write block for '{name}' was not acknowledged by all shards")))
+    }
+
+    pub async fn unblock_writes(&self, name: &str) -> Result<(), Error> {
+        literal_name(name)?;
+        self.put_index_settings(name, &json!({"index":{"blocks.write":false}})).await
     }
 
     pub(super) async fn remove_marked_index(&self, name: &str, marker: &str) -> Result<(), Error> {

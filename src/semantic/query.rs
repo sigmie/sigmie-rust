@@ -79,6 +79,47 @@ pub struct SemanticClauses {
     pub query: Vec<Value>,
 }
 
+/// Only the semantic clauses appended by this builder get a new window for snapshot iteration.
+pub(crate) struct VectorWindow {
+    pub has_knn: bool,
+    query_clause_count: usize,
+    collapse_top: usize,
+}
+
+fn knn_window(requested: usize, collapse_top: usize) -> (usize, usize) {
+    let k = requested.max(collapse_top.saturating_add(1)).clamp(1, 10_000);
+    (k, (k * 10).clamp(1000, 10_000))
+}
+
+impl VectorWindow {
+    pub(crate) fn for_scan(&self, body: &mut Value, engine: SemanticEngine, chunk: usize) {
+        let (k, candidates) = knn_window(chunk, self.collapse_top);
+        let resize = |options: &mut Value| {
+            options["k"] = json!(k);
+            if engine == SemanticEngine::Elasticsearch { options["num_candidates"] = json!(candidates); }
+        };
+        if let Some(clauses) = body.get_mut("knn").and_then(Value::as_array_mut) {
+            for options in clauses { resize(options); }
+        }
+        let mut query = &mut body["query"];
+        while query.get("function_score").is_some() { query = &mut query["function_score"]["query"]; }
+        if let Some(clauses) = query.pointer_mut("/bool/must/1/bool/should").and_then(Value::as_array_mut) {
+            for clause in clauses.iter_mut().rev().take(self.query_clause_count) {
+                if let Some(knn) = clause.get_mut("knn") {
+                    match engine {
+                        SemanticEngine::Elasticsearch => resize(knn),
+                        SemanticEngine::OpenSearch => {
+                            if let Some(options) = knn.as_object_mut().and_then(|fields| fields.values_mut().next()) {
+                                resize(options);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl SemanticSearch {
     /// Extend a schema-aware keyword request with its semantic inputs.
     pub async fn make_request(
@@ -99,18 +140,40 @@ impl SemanticSearch {
         &self, mut body: Value, keywords: &crate::search::Search<'_>, fields: &[SemanticField],
         inputs: &[SemanticQuery], providers: &HashMap<String, &dyn EmbeddingProvider>,
         pools: &mut HashMap<String, VectorPool>, facet_only: bool,
-    ) -> Result<(Value, bool)> {
+    ) -> Result<(Value, VectorWindow)> {
         let mut search = self.clone();
         if search.fields.is_none() {
             search.fields.clone_from(&keywords.fields);
         }
+        let qualify = |name: &str| keywords.properties.qualified(name).into_owned();
+        if let Some(scope) = &mut search.fields {
+            for name in scope { *name = qualify(name); }
+        }
         let fields: Vec<_> = fields.iter().cloned().map(|mut field| {
-            if let Some(weight) = keywords.weights.get(&field.path) {
+            let path = qualify(&field.path);
+            if let Some(weight) = keywords.weights.get(&path).or_else(|| keywords.weights.get(&field.path)) {
                 field.weight *= weight;
             }
+            field.path = path;
             field
         }).collect();
+        let scoped_inputs;
+        let inputs = if keywords.properties.name().is_some() {
+            scoped_inputs = inputs.iter().cloned().map(|mut input| {
+                if let Some(scope) = &mut input.fields {
+                    for name in scope { *name = qualify(name); }
+                }
+                input
+            }).collect::<Vec<_>>();
+            scoped_inputs.as_slice()
+        } else { inputs };
 
+        if search.enabled && search.engine == SemanticEngine::Elasticsearch
+            && let Some(fields) = body.pointer_mut("/highlight/fields").and_then(Value::as_object_mut) {
+            for options in fields.values_mut() {
+                if options["type"] == "plain" { options["type"] = json!("unified"); }
+            }
+        }
         let main = &body["query"];
         let query = if let Some(score) = main.get("function_score") {
             if search.document_boost.is_none() {
@@ -144,8 +207,9 @@ impl SemanticSearch {
             keyword_clauses.clear();
         }
         let has_knn = !clauses.knn.is_empty() || clauses.query.iter().any(|q| q.get("knn").is_some());
+        let window = VectorWindow { has_knn, query_clause_count: clauses.query.len(), collapse_top: search.collapse_top };
         search.write_body(&mut body, keyword_clauses, clauses, vector_requested);
-        Ok((body, has_knn))
+        Ok((body, window))
     }
 
     pub async fn prepare(
@@ -267,8 +331,8 @@ impl SemanticSearch {
             return Ok(exact_query(self.engine, path, operand, vector.effective_similarity(&field.kind),
                 vector.normalize && vector.boosted_by.is_none(), boost));
         }
-        let k = self.candidate_window.max(self.collapse_top.saturating_add(1)).clamp(1, 10_000);
-        Ok(dsl::knn(self.engine, path, operand, k, (k * 10).clamp(1000, 10_000), filter, boost))
+        let (k, candidates) = knn_window(self.candidate_window, self.collapse_top);
+        Ok(dsl::knn(self.engine, path, operand, k, candidates, filter, boost))
     }
 
     /// Build the main query with keyword clauses supplied by the text search.

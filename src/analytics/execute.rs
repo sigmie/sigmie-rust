@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 use std::time::SystemTime;
 
-use chrono::{DateTime, Duration, FixedOffset, Months, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
 use serde_json::{Value, json};
 
 use super::request::csv_values;
@@ -118,26 +118,6 @@ fn bounds(
         .unwrap_or(to - Duration::days(30));
     Ok((from, to))
 }
-fn millis_window(bounds: &mut Value, field: &str) {
-    // Millisecond timelines contain discrete instants. Round both exclusive-window bounds upward.
-    if let Some(range) = bounds.pointer_mut("/range").and_then(|r| r.get_mut(field))
-        && let (Some(a), Some(b)) = (range["gte"].as_str(), range["lt"].as_str())
-        && let (Ok(a), Ok(b)) = (
-            DateTime::parse_from_rfc3339(a),
-            DateTime::parse_from_rfc3339(b),
-        )
-        && [a, b]
-            .iter()
-            .any(|d| d.timestamp_subsec_nanos() % 1_000_000 != 0)
-    {
-        let ceil = |d: DateTime<FixedOffset>| {
-            d.timestamp_millis() + i64::from(d.timestamp_subsec_nanos() % 1_000_000 != 0)
-        };
-        range["gte"] = json!(ceil(a));
-        range["lt"] = json!(ceil(b));
-        range["format"] = json!("epoch_millis");
-    }
-}
 impl AnalyticsRequest {
     /// Execute a widget, optionally returning document hits from the same search.
     pub async fn execute(&self, index: &SigmieIndex) -> Result<Value, Error> {
@@ -231,13 +211,16 @@ impl AnalyticsRequest {
         }
         let from_iso = date_string(from);
         let to_iso = date_string(to);
-        let previous = match text("range") {
-            "this_month" | "last_month" => from.checked_sub_months(Months::new(1)),
-            "this_quarter" | "last_quarter" => from.checked_sub_months(Months::new(3)),
-            "this_year" | "last_year" => from.checked_sub_months(Months::new(12)),
-            _ => from.checked_sub_signed(to - from),
-        }
-        .ok_or_else(|| invalid("Analytics comparison window is out of range."))?;
+        let previous = if let Some(range) = args.get("range").and_then(Value::as_str) {
+            // Fixed-offset requests resolve local calendar dates without DST transitions.
+            let local = chrono_tz::UTC.from_utc_datetime(&to.naive_local());
+            let start = chrono_tz::UTC.from_utc_datetime(&from.naive_local());
+            period(range).previous_start(start,local).and_then(|previous| {
+                from.offset().from_local_datetime(&previous.naive_local()).single()
+            })
+        } else {
+            from.checked_sub_signed(to - from)
+        }.ok_or_else(|| invalid("Analytics comparison window is out of range."))?;
         let previous = date_string(previous);
         let field = text("field");
         let resolved = term_field(props, field);
@@ -474,23 +457,11 @@ impl AnalyticsRequest {
             dashboard.filter_string(text("filters")).map_err(invalid)?;
         }
         let mut body = dashboard.request().map_err(invalid)?;
-        if timeline.ty() == "date" {
-            let outer = &mut body["aggs"]["result"];
-            millis_window(&mut outer["filter"], date);
-            if text("widget") == "kpi_delta" {
-                for key in ["current", "previous"] {
-                    millis_window(&mut outer["aggs"][key]["filter"], date);
-                }
-            }
-        }
         let hits = number("include_hits", 0) == 1;
         if hits {
-            if dashboard.filters.is_empty() {
-                body["query"] = json!({"bool":{"filter":[{"match_all":{}}]}});
-            }
             let mut range = json!({"range":{date:{"gte":from_iso,"lt":to_iso,"format":"strict_date_optional_time_nanos"}}});
             if timeline.ty() == "date" {
-                millis_window(&mut range, date);
+                super::millis_window(&mut range, date);
             }
             let mut filters = vec![range];
             if !text("hit_filters").is_empty() {

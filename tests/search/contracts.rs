@@ -917,10 +917,13 @@ fn editable_requests_grouped_results_and_context() {
     }
     let raw = json!({"responses":[{"hits":{"total":5,"hits":[{"_id":"first","_source":{"title":"Atlas","year":2020}}]}},{"hits":{"total":{"value":5,"relation":"eq"},"hits":[{"_id":"second"}]}},{"hits":{"hits":[{"_id":"third"}]}}]});
     let result = batch.format_response(Engine::Elasticsearch, &raw).unwrap();
-    assert_eq!(result.results[0].1["total"],5);
-    assert_eq!(result.results[1].1["total"],5);
-    assert_eq!(result.results[2].1["total"],Value::Null);
-    assert_eq!(response_value(&result.results[0].1,"hits.0._id"),Some(&json!("first")));
+    assert_eq!(result.results[0].1["total"], 5);
+    assert_eq!(result.results[1].1["total"], 5);
+    assert_eq!(result.results[2].1["total"], Value::Null);
+    assert_eq!(
+        response_value(&result.results[0].1, "hits.0._id"),
+        Some(&json!("first"))
+    );
     let groups = result.grouped_hits();
     assert_eq!(groups["titles"][0]["_id"], "first");
     assert_eq!(groups["titles"][1]["_id"], "third");
@@ -983,4 +986,120 @@ fn editable_requests_grouped_results_and_context() {
         response_value(&groups, "titles.1._id"),
         Some(&json!("third"))
     );
+}
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH"]
+async fn template_defaults_render_with_literal_fields_and_delimiters() {
+    use sigmie::search::SearchTemplate;
+    let client = Client::new(
+        &std::env::var("SIGMIE_TEST_ELASTICSEARCH").unwrap(),
+        Engine::Elasticsearch,
+    )
+    .unwrap();
+    let props = Properties::new([
+        Field::new("0", "keyword"),
+        Field::new("00", "text"),
+        Field::new("rating", "number"),
+        Field::new("title", "text"),
+        Field::new("category", "keyword"),
+        Field::new("suggest", "completion"),
+        Field::new("sku", "keyword")
+            .with_queries(|_, _, text| vec![json!({"term":{"canonical_sku":{"value":text}}})]),
+    ]);
+    let render = |search| async {
+        let template = SearchTemplate::new(search);
+        let source = template.source().unwrap();
+        let body = json!({"source":source,"params":SearchTemplate::params(json!({"query_string":"lamp"})).unwrap()});
+        let response = client.render_template(&body).await.unwrap();
+        response["template_output"].clone()
+    };
+    let mut search = Search::new(&props);
+    search.highlighting(&["title"], "{{", "}}");
+    search.filters = "category:'@sort(1)@endsort'".into();
+    search.min_score = 1.0000000596046448;
+    let rendered = render(search.clone()).await;
+    assert_eq!(rendered["aggs"], json!({}));
+    assert_eq!(
+        rendered["suggest"]["autocompletion"]["completion"]["field"],
+        "suggest"
+    );
+    assert_eq!(rendered["suggest"]["autocompletion"]["prefix"], "lamp");
+    assert_eq!(
+        rendered["highlight"]["fields"]["title"]["pre_tags"],
+        json!(["{{"])
+    );
+    assert_eq!(rendered["min_score"], 1.0000000596046448);
+    assert!(rendered["query"].to_string().contains("@sort(1)@endsort"));
+    assert!(rendered["query"].to_string().contains("canonical_sku"));
+    search.sort = "0:desc rating:asc".into();
+    search.facets = "0".into();
+    search.autocompletion = false;
+    search.retrieve = Some(vec![]);
+    search.highlighting(&["title"], "<mark>", "</mark>");
+    search.filters = "category:'a$1b'".into();
+    let rendered = render(search).await;
+    assert_eq!(rendered["sort"], json!([{"0":"desc"},{"rating":"asc"}]));
+    assert!(rendered["aggs"].get("0").is_some());
+    assert_eq!(rendered["_source"], false);
+    assert!(rendered.get("suggest").is_none());
+    assert_eq!(
+        rendered["highlight"]["fields"]["title"]["pre_tags"],
+        json!(["<mark>"])
+    );
+    assert!(rendered["query"].to_string().contains("a$1b"));
+    let props = Properties::new([
+        Field::new("0", "text"),
+        Field::new("00", "text"),
+        Field::raw(
+            "items",
+            json!({"type":"nested","properties":{"sku":{"type":"keyword"}}}),
+        ),
+    ]);
+    let mut search = Search::new(&props);
+    search.typo_fields = vec!["0".into()];
+    search.fields = Some(vec!["00".into()]);
+    assert!(
+        !render(search.clone()).await["query"]
+            .to_string()
+            .contains("fuzziness")
+    );
+    search.fields = Some(vec!["0".into()]);
+    assert!(
+        render(search).await["query"]
+            .to_string()
+            .contains("AUTO:3,6")
+    );
+    let props = Properties::new([Field::raw(
+        "0",
+        json!({"type":"nested","properties":{"sku":{"type":"keyword"}}}),
+    )]);
+    let mut search = Search::new(&props);
+    search.facets = "0.sku".into();
+    let rendered = render(search).await;
+    assert!(rendered["query"].to_string().contains(r#""path":"0""#));
+    assert_eq!(rendered["aggs"]["0.sku"]["nested"]["path"], "0");
+}
+
+#[test]
+fn formatting_keeps_zero_histogram_bounds_and_reports_an_empty_error_list() {
+    let schema = Properties::new([Field::new("price", "price")]);
+    let mut search = Search::new(&schema);
+    search.facets = "price:1".into();
+    for (buckets, upper, expected) in [
+        (json!([{"key":0,"doc_count":4}]), 10, json!({"0":4})),
+        (json!([{"key":0,"doc_count":4},{"key":1,"doc_count":2}]), 1, json!({"0":4,"1":2})),
+        (json!([{"key":0,"doc_count":4},{"key":50,"doc_count":9}]), 50, json!({"0":4,"50":9})),
+    ] {
+        let raw = json!({
+            "took":1, "hits":{"total":{"value":1,"relation":"eq"},"hits":[]},
+            "aggregations":{"price":{
+                "price_histogram":{"buckets":buckets},
+                "price_min":{"value":0}, "price_max":{"value":upper}
+            }}
+        });
+        let result = search.format_response(&raw, None, 200).unwrap();
+        assert_eq!(result["errors"], json!([]));
+        assert_eq!(result["facets"]["price"]["histogram"], expected);
+    }
 }

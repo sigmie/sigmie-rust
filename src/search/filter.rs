@@ -346,7 +346,7 @@ impl<'a> Parser<'a> {
             });
             return Ok(self.retain(&path, query));
         }
-        let Some(mut target) = field.exact_name(&path) else {
+        let Some(mut target) = field.filter_name(&path) else {
             return Ok(self.bad(
                 start,
                 Some(json!({"message":format!("Field {key} is not filterable."),"field":key})),

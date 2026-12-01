@@ -1,7 +1,7 @@
 mod patch;
 mod write;
 
-use std::{collections::HashMap, ops::ControlFlow, sync::Arc};
+use std::{collections::HashMap, num::NonZeroUsize, ops::ControlFlow, sync::Arc};
 use crate::{search::Properties, semantic::{EmbeddingProvider, SemanticField}};
 
 use serde_json::{Value, json};
@@ -52,6 +52,7 @@ pub struct Collection {
     require_alias: bool,
     source: SourceFilter,
     sample_filters: Vec<Value>,
+    page_size: NonZeroUsize,
     properties: Properties,
     semantic_fields: Vec<SemanticField>,
     providers: HashMap<String, Arc<dyn EmbeddingProvider>>,
@@ -74,6 +75,7 @@ impl Client {
             require_alias: false,
             source: SourceFilter::default(),
             sample_filters: Vec::new(),
+            page_size: NonZeroUsize::new(500).unwrap(),
             properties: Properties::default(),
             semantic_fields: Vec::new(),
             providers: HashMap::new(),
@@ -118,6 +120,11 @@ impl Collection {
 
     pub fn require_alias(mut self) -> Self {
         self.require_alias = true;
+        self
+    }
+
+    pub fn with_page_size(mut self, size: NonZeroUsize) -> Self {
+        self.page_size = size;
         self
     }
 
@@ -256,12 +263,21 @@ impl Collection {
         page_size: usize,
         on_document: impl FnMut(Document) -> ControlFlow<()>,
     ) -> Result<(), Error> {
-        self.each_in_order(page_size, false, on_document).await
+        let mut visit = on_document;
+        let mut scan = self.lazy(page_size).await?;
+        while let Some(hit) = scan.next_hit().await? {
+            if visit(hit.document).is_break() { break; }
+        }
+        scan.close().await
+    }
+
+    pub async fn lazy(&self, page_size: usize) -> Result<super::Scan, Error> {
+        self.scan_in_order(page_size, false).await
     }
 
     pub async fn all(&self) -> Result<Vec<Document>, Error> {
         let mut documents = Vec::new();
-        self.each(500, |document| {
+        self.each(self.page_size.get(), |document| {
             documents.push(document);
             ControlFlow::Continue(())
         })
@@ -278,27 +294,19 @@ impl Collection {
 
         let descending = limit < 0;
         let mut documents = Vec::new();
-        self.each_in_order(count.min(500), descending, |document| {
-            documents.push(document);
-            if documents.len() == count {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
-        .await?;
+        let mut scan = self.scan_in_order(count.min(self.page_size.get()), descending).await?;
+        while documents.len() < count {
+            let Some(hit) = scan.next_hit().await? else { break; };
+            documents.push(hit.document);
+        }
+        scan.close().await?;
         if descending {
             documents.reverse();
         }
         Ok(documents)
     }
 
-    async fn each_in_order(
-        &self,
-        size: usize,
-        descending: bool,
-        mut on_document: impl FnMut(Document) -> ControlFlow<()>,
-    ) -> Result<(), Error> {
+    async fn scan_in_order(&self, size: usize, descending: bool) -> Result<super::Scan, Error> {
         require_target(&self.index)?;
         let order = if descending { "desc" } else { "asc" };
         let sort = match self.client.engine() {
@@ -309,8 +317,6 @@ impl Collection {
         if let Some(filter) = self.source.raw() {
             body["_source"] = filter;
         }
-        self.client
-            .scan(&self.index, &body, "1m", |hit| on_document(hit.document))
-            .await
+        self.client.start_scan(&self.index, &body, "1m").await
     }
 }

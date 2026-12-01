@@ -23,6 +23,8 @@ pub struct Field {
     pub children: Properties,
     pub disjunctive: bool,
     queries: Option<CustomQueries>,
+    pub(crate) facet_aggregation: Option<fn(&str, &str) -> Value>,
+    filter_subfield: Option<String>,
     analyzer: Option<Box<Analysis>>,
     normalizer: Option<Box<Analysis>>,
     subfields: Properties,
@@ -77,6 +79,8 @@ impl Field {
             children,
             disjunctive: false,
             queries: None,
+            facet_aggregation: None,
+            filter_subfield: None,
             analyzer: None,
             normalizer: None,
             subfields,
@@ -184,6 +188,19 @@ impl Field {
         field
     }
 
+    pub(crate) fn semantic_kind(&self) -> crate::semantic::FieldKind {
+        use crate::semantic::FieldKind;
+        if let Some(sources) = self.combo_sources() {
+            FieldKind::Combo(sources.to_vec())
+        } else {
+            match self.kind() {
+                "image" => FieldKind::Image,
+                "completion" => FieldKind::Completion,
+                _ => FieldKind::Text,
+            }
+        }
+    }
+
     pub fn combo_sources(&self) -> Option<&[String]> {
         self.combo_sources.as_deref()
     }
@@ -256,6 +273,20 @@ impl Field {
         self.keyword_requested = false;
         self
     }
+    pub fn with_facet_aggregation(mut self, factory: fn(&str, &str) -> Value) -> Self {
+        self.facet_aggregation = Some(factory);
+        self
+    }
+
+    pub fn with_filter_subfield(mut self, name: impl Into<String>) -> Self {
+        self.filter_subfield = Some(name.into());
+        self
+    }
+
+    pub(crate) fn filter_name(&self, path: &str) -> Option<String> {
+        self.filter_subfield.as_ref().map(|name| format!("{path}.{name}")).or_else(|| self.exact_name(path))
+    }
+
     pub fn with_queries(
         mut self,
         factory: impl Fn(&Field, &str, &str) -> Vec<Value> + Send + Sync + 'static,
@@ -518,16 +549,35 @@ impl Field {
     }
 }
 #[derive(Clone, Default, Debug)]
-pub struct Properties(pub Vec<Field>, Option<String>);
+pub struct Properties(pub Vec<Field>, Option<String>, bool);
 impl Properties {
     /// Resolve local field names against an object in the index mapping.
+    pub fn name(&self) -> Option<&str> {
+        self.1.as_deref()
+    }
+
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.2 = false;
         self.1 = Some(name.into()).filter(|name| !name.is_empty());
         self
     }
 
+    pub fn with_nested_scope(self, path: impl Into<String>) -> Self {
+        let mut props = self.with_name(path);
+        props.2 = true;
+        props
+    }
+
+    pub(crate) fn nested_scope(&self) -> Option<&str> {
+        self.name().filter(|_| self.2)
+    }
+
     pub(crate) fn qualified<'a>(&self, path: &'a str) -> std::borrow::Cow<'a, str> {
-        if let Some(prefix) = &self.1 && !path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('.')) {
+        if let Some(prefix) = &self.1
+            && !path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('.'))
+        {
             return format!("{prefix}.{path}").into();
         }
         path.into()
@@ -587,7 +637,12 @@ impl Properties {
         }
         let mut names = vec![];
         walk(self, "", include_containers, &mut names);
-        if self.1.is_some() { names = names.iter().map(|name|self.qualified(name).into_owned()).collect(); }
+        if self.1.is_some() {
+            names = names
+                .iter()
+                .map(|name| self.qualified(name).into_owned())
+                .collect();
+        }
         names
     }
     pub fn from_raw(raw: &Value) -> Self {
@@ -636,8 +691,15 @@ impl Properties {
             }
             None
         }
-        let offset = self.1.as_ref().and_then(|prefix|path.strip_prefix(prefix)
-            .filter(|rest|rest.starts_with('.')).map(|_|prefix.len()+1)).unwrap_or(0);
+        let offset = self
+            .1
+            .as_ref()
+            .and_then(|prefix| {
+                path.strip_prefix(prefix)
+                    .filter(|rest| rest.starts_with('.'))
+                    .map(|_| prefix.len() + 1)
+            })
+            .unwrap_or(0);
         walk(self, path, offset, None)
     }
     pub fn fields(&self) -> Vec<(String, &Field)> {
@@ -654,7 +716,9 @@ impl Properties {
         let mut out = vec![];
         walk(self, "", &mut out);
         if self.1.is_some() {
-            for (name, _) in &mut out { *name = self.qualified(name).into_owned(); }
+            for (name, _) in &mut out {
+                *name = self.qualified(name).into_owned();
+            }
         }
         out
     }

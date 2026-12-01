@@ -56,6 +56,13 @@ pub struct IndexTools<'a> {
     facet_formatter: Option<Box<FacetFormatter<'a>>>,
 }
 
+impl SigmieIndex {
+    /// Configure and register the JSON tools for this index.
+    pub fn tools(&self) -> IndexTools<'_> {
+        IndexTools::new(self)
+    }
+}
+
 impl<'a> IndexTools<'a> {
     pub fn new(index: &'a SigmieIndex) -> Self {
         Self {
@@ -177,6 +184,24 @@ impl<'a> IndexTools<'a> {
                 let reason = match &error {
                     Error::Engine(error) if error.payload["timed_out"] == true => {
                         "Elasticsearch timed out before completing the search.".into()
+                    }
+                    Error::Engine(error)
+                        if self.scope.is_none()
+                            && self
+                                .private_fields
+                                .iter()
+                                .all(|field| field == "_embeddings") =>
+                    {
+                        error
+                            .reason
+                            .as_deref()
+                            .or_else(|| error.payload["error"].as_str())
+                            .map(|reason| {
+                                reason.split("at [Source:").next().unwrap_or(reason).trim()
+                            })
+                            .filter(|reason| !reason.is_empty())
+                            .unwrap_or("Elasticsearch could not complete the search.")
+                            .into()
                     }
                     Error::Engine(_) | Error::Transport(_) | Error::NoLiveNodes => {
                         "Elasticsearch could not complete the search.".into()

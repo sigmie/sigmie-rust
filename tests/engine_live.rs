@@ -1,7 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
-use sigmie::engine::{AliasAction, Client, Document, Engine, MultiSearchRequest, Refresh};
+use sigmie::engine::{AliasAction, Client, Document, Engine, Error, MultiSearchRequest, Refresh};
 use sigmie::{SigmieIndex, search::{Field, Properties}};
 
 #[test]
@@ -770,9 +770,9 @@ async fn check_administration(
     assert_eq!(live[0].source["title"], "Metropolis");
     assert!(client.multi_get(index, &ids, Some(false)).await?.is_empty());
     assert!(!collection.remove("missing").await?);
-    client.put_index_settings(index, &json!({"blocks.write":true})).await?;
+    client.block_writes(index).await?;
     let result = collection.remove("1").await;
-    client.put_index_settings(index, &json!({"blocks.write":false})).await?;
+    client.unblock_writes(index).await?;
     assert_eq!(result.unwrap_err().status(), Some(403));
     assert!(collection.has("1").await?);
 
@@ -787,5 +787,134 @@ async fn check_administration(
     assert!(client.cluster_health(index).await?["status"].is_string());
     let state = client.cluster_state("metadata", index, true).await?;
     assert!(state["metadata"]["indices"][index].is_object());
+    // IndexUpdateTest::test_rebuild_refuses_a_name_taken_by_an_index_a_write_created
+    // IndexUpdateTest::test_hidden_rebuild_can_be_resumed
+    let occupied = format!("{template}-occupied");
+    let hidden = definition.with_setting("index.hidden", json!(true))?;
+    let rebuilt = client.start_rebuild(&occupied, &hidden).await?;
+    let checked = async {
+        let resumed = client.rebuilding(&occupied).await?
+            .ok_or(Error::InvalidResponse("expected a pending hidden rebuild"))?;
+        if resumed.name() != rebuilt.name() {
+            return Err(Error::InvalidResponse("resumed the wrong rebuild"));
+        }
+        client.create_index(&occupied, &json!({"number_of_replicas":0}), &json!({})).await?;
+        if rebuilt.finish(0).await.is_ok() || client.alias_exists(&occupied).await? {
+            return Err(Error::InvalidResponse("the rebuild replaced an occupied name"));
+        }
+        Ok(())
+    }.await;
+    rebuilt.abort().await?;
+    client.delete_indices(&[&occupied]).await?;
+    checked?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH"]
+async fn php_index_definitions_round_trip_on_elasticsearch() {
+    use sigmie::engine::IndexDefinition;
+
+    let endpoint = std::env::var("SIGMIE_TEST_ELASTICSEARCH").expect("set the disposable engine endpoint");
+    let client = Client::new(&endpoint, Engine::Elasticsearch).unwrap();
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let prefix = format!("sigmie-rust-definition-{}-{time}", std::process::id());
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for (position, line) in include_str!("../parity/engine/index-definitions.jsonl").lines().enumerate() {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        let name = format!("{prefix}-{position}");
+        let definition = match IndexDefinition::new(&row["settings"], &row["mappings"]) {
+            Ok(definition) => definition,
+            Err(error) => {
+                failures.push(format!("{} definition: {error}", row["case"]));
+                continue;
+            }
+        };
+        let settings = serde_json::Value::Object(definition.settings().clone());
+        if let Err(error) = client.create_index(&name, &settings, definition.mappings()).await {
+            failures.push(format!("{} create: {error}: {:?}", row["case"], error.reason()));
+            if client.index_exists(&name).await.unwrap_or(false) {
+                let _ = client.delete_index(&name).await;
+            }
+            continue;
+        }
+        count += 1;
+        match client.resolve_index(&name).await {
+            Ok(Some(actual)) if definition.matches(&actual.raw) => {}
+            Ok(Some(actual)) => {
+                failures.push(format!("{} definition changed: {} | {} -> {} | {}", row["case"],
+                    definition.mappings(), settings, actual.raw["mappings"], actual.raw["settings"]));
+            }
+            outcome => failures.push(format!("{} lookup: {outcome:?}", row["case"])),
+        };
+        if let Err(error) = client.delete_index(&name).await {
+            failures.push(format!("{} deletion: {error}", row["case"]));
+        }
+    }
+    assert!(count >= 40, "expected actual PHP index definitions");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[tokio::test]
+#[ignore = "requires live search engines"]
+async fn sigmie_application_registry_and_utility_endpoints_on_engine() -> Result<(), Box<dyn std::error::Error>> {
+    use sigmie::engine::Document;
+    use sigmie::search::{Field, Properties};
+    use sigmie::semantic::NoopReranker;
+    use sigmie::{Provider, Sigmie};
+    use std::sync::Arc;
+
+    for (variable, engine) in [
+        ("SIGMIE_TEST_ELASTICSEARCH", Engine::Elasticsearch),
+        ("SIGMIE_TEST_OPENSEARCH", Engine::OpenSearch),
+    ] {
+        let Ok(endpoint) = std::env::var(variable) else { continue; };
+        let client = Client::new(&endpoint, engine)?;
+        assert!(client.is_connected().await);
+        let mut sigmie = Sigmie::new(client.clone());
+        let provider: Arc<dyn sigmie::semantic::RerankProvider> = Arc::new(NoopReranker);
+        sigmie.application("coverage-app").register_api("coverage-api", Provider::Rerank(provider.clone()));
+        assert_eq!(sigmie.application_name(), "coverage-app");
+        assert!(sigmie.has_api("coverage-api"));
+        let Provider::Rerank(registered) = sigmie.api("coverage-api")? else {
+            panic!("expected registered reranker");
+        };
+        assert!(Arc::ptr_eq(&provider, registered));
+        assert!(matches!(sigmie.api("voyage"), Err(error) if error.to_string() == "API 'voyage' is not registered."));
+
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let name = format!("sigmie-utility-{}-{nonce}", std::process::id());
+        let mut index = sigmie.index(&name, Properties::new([Field::new("title", "text")]))?;
+        index.replicas = 0;
+        index.create().await?;
+        let work = async {
+            index.merge(&[Document::new(json!({"title":"Utility coverage"})).with_id("matching")],
+                Refresh::Immediate).await?;
+            let hits = index.find(|search| { search.query("Utility"); }).await?;
+            let mut query = sigmie::search::query::Request::new();
+            query.set("size", json!(1));
+            let mut ids = Vec::new();
+            query.each(&client, &name, 1, |hit| ids.push(hit.document.id.unwrap())).await?;
+            let explain = client.explain(&name, "matching", &json!({"match_all":{}})).await?;
+            let stats = client.stats(&name).await?;
+            let update = json!({"doc":{"title":"Updated"}});
+            let updated = client.update_document(&name, "matching", &update, Refresh::Immediate).await?;
+            let document = client.get_document(&name, "matching").await?;
+            let error = client.update_document(&name, "missing", &update, Refresh::Immediate)
+                .await.expect_err("an update requires an existing document");
+            Ok::<_, Box<dyn std::error::Error>>((hits, ids, explain, stats, updated, document, error))
+        }.await;
+        index.delete().await?;
+        let (hits, ids, explain, stats, updated, document, error) = work?;
+        assert_eq!(hits["hits"][0]["_id"], "matching");
+        assert_eq!(ids, ["matching"]);
+        assert_eq!(explain["matched"], true);
+        assert!(stats["indices"].as_object().unwrap().keys().all(|index| index.starts_with(&name)));
+        assert_eq!(stats["_all"]["primaries"]["docs"]["count"], 1);
+        assert_eq!(updated["result"], "updated");
+        assert_eq!(document.unwrap().source["title"], "Updated");
+        assert_eq!(error.status(), Some(404));
+    }
     Ok(())
 }

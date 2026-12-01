@@ -124,6 +124,7 @@ fn histogram_window_bounds() {
         ("2024-01-01T00:00:00.250Z","2024-01-01T00:00:00.900Z",1704067200250i64,1704067200899i64),
         ("2024-01-01T00:00:00Z","2024-01-03T00:00:00.750Z",1704067200000,1704240000749),
         ("2024-01-01T00:00:00Z","2024-01-03T00:00:00Z",1704067200000,1704239999999),
+        ("2024-01-01T00:00:00.000100Z","2024-01-01T00:00:00.001500Z",1704067200000,1704067200001),
         ("2024-01-01T00:00:00.000100Z","2024-01-01T00:00:00.000900Z",1704067200000,1704067200000),
         ("1969-12-31T23:59:59Z","1969-12-31T23:59:59.100Z",-1000,-901),
         ("1969-12-31T23:59:59.100Z","1969-12-31T23:59:59.900Z",-900,-101),
@@ -142,6 +143,17 @@ fn named_periods_follow_local_calendar_transitions() {
     use chrono_tz::Tz;
     use sigmie::analytics::Period::*;
     for (period,zone,at,expected_from,expected_to) in [
+        (Today, "Africa/Cairo", "2024-04-26 12:00", "2024-04-26T01:00:00+03:00", "2024-04-27T00:00:00+03:00"),
+        (Yesterday, "Africa/Cairo", "2024-04-27 12:00", "2024-04-26T01:00:00+03:00", "2024-04-27T00:00:00+03:00"),
+        (ThisMonth, "America/Asuncion", "2017-10-15 12:00", "2017-10-01T01:00:00-03:00", "2017-11-01T00:00:00-03:00"),
+        (LastMonth, "America/Asuncion", "2017-11-15 12:00", "2017-10-01T01:00:00-03:00", "2017-11-01T00:00:00-03:00"),
+        (ThisQuarter, "America/Asuncion", "2017-10-15 12:00", "2017-10-01T01:00:00-03:00", "2018-01-01T00:00:00-03:00"),
+        (Today, "UTC", "2024-05-15 10:00", "2024-05-15T00:00:00+00:00", "2024-05-16T00:00:00+00:00"),
+        (ThisWeek, "UTC", "2024-05-15 10:00", "2024-05-13T00:00:00+00:00", "2024-05-20T00:00:00+00:00"),
+        (ThisMonth, "UTC", "2024-05-15 10:00", "2024-05-01T00:00:00+00:00", "2024-06-01T00:00:00+00:00"),
+        (Last7Days, "UTC", "2024-05-15 10:00", "2024-05-09T00:00:00+00:00", "2024-05-16T00:00:00+00:00"),
+        (ThisQuarter, "UTC", "2024-05-15 10:00", "2024-04-01T00:00:00+00:00", "2024-07-01T00:00:00+00:00"),
+        (ThisYear, "UTC", "2024-05-15 10:00", "2024-01-01T00:00:00+00:00", "2025-01-01T00:00:00+00:00"),
         (Today, "America/Toronto", "1919-03-31 12:00", "1919-03-31T00:30:00-04:00", "1919-04-01T00:00:00-04:00"),
         (Today, "America/Toronto", "1919-03-29 23:45", "1919-03-29T00:00:00-05:00", "1919-03-30T00:00:00-05:00"),
         (Last7Days, "Pacific/Apia", "2011-12-29 12:00", "2011-12-23T00:00:00-10:00", "2011-12-31T00:00:00+14:00"),
@@ -1034,3 +1046,84 @@ mod recipe;
 
 #[path = "analytics/tool.rs"]
 mod tool;
+
+#[test]
+fn previous_calendar_windows_and_rolling_durations() {
+    use chrono::{Duration, NaiveDateTime, TimeZone};
+    use chrono_tz::Tz;
+    use sigmie::analytics::Period::*;
+    let noon = |date: &str, zone: Tz| {
+        let local = NaiveDateTime::parse_from_str(date,"%Y-%m-%d %H:%M").unwrap();
+        zone.from_local_datetime(&local).single().unwrap()
+    };
+    for (name,date,expected) in [
+        ("America/Havana","2024-11-03","2024-11-03T00:00:00-04:00"),
+        ("Asia/Amman","2021-10-29","2021-10-29T00:00:00+03:00"),
+        ("Antarctica/Casey","2023-03-09","2023-03-09T00:00:00+11:00"),
+    ] {
+        let at=noon(&format!("{date} 12:00"),name.parse().unwrap());
+        let start=Today.resolve(at).unwrap().0;
+        assert_eq!(start.to_rfc3339(),expected);
+        assert_eq!(Today.resolve(at-Duration::days(1)).unwrap().1,start);
+        assert_eq!(Yesterday.resolve(at+Duration::days(1)).unwrap().0,start);
+    }
+    for (place, at, expected) in [
+        ("America/Havana","2015-12-12 12:00","2015-11-01T00:00:00-04:00"),
+        ("America/Asuncion","2017-10-15 12:00","2017-09-01T00:00:00-04:00"),
+    ] {
+        let local=noon(at,place.parse().unwrap());
+        let (from,to)=ThisMonth.resolve(local).unwrap();
+        let prior=ThisMonth.previous_start(from,to).unwrap();
+        assert_eq!(prior.to_rfc3339(),expected);
+        assert_eq!(LastMonth.resolve(local),Some((prior,from)));
+    }
+    let at=noon("2024-04-07 12:00",chrono_tz::Europe::London);
+    let (from,to)=Last7Days.resolve(at).unwrap();
+    let previous=Last7Days.previous_start(from,to).unwrap();
+    assert_eq!(to-from,Duration::days(7));
+    assert_eq!(from-previous,to-from);
+}
+
+#[test]
+fn refreshed_dashboards_and_deltas_preserve_independent_scopes() {
+    use sigmie::{analytics::{Dashboard, Widget},search::{Field, Properties}};
+    let mut report=Dashboard::default(); report.properties=Properties::new([Field::new("product","category"),Field::new("status","keyword"),Field::new("created_at","date")]);
+    let from="2024-01-01T00:00:00+00:00";
+    let to="2024-02-01T00:00:00+00:00";
+    let before="2023-12-01T00:00:00+00:00";
+    let kpi=|name,metric|Kpi{name,date_field:"created_at",from,to,metric};
+    report.add(Widget::Kpi(kpi("first",Metric::CountDocumentsWith("product"))));
+    let first=report.request().unwrap();
+    assert_eq!(first["query"]["bool"]["filter"][0],json!({"match_all":{}}));
+    assert_eq!(first["aggs"]["first"]["aggs"]["metric"]["filter"]["exists"]["field"],"product");
+    report.add(Widget::Kpi(kpi("second",Metric::Sum("amount")))).filter_string("product:'A'").unwrap();
+    let second=report.request().unwrap();
+    assert_eq!(second,report.request().unwrap());
+    assert_eq!(second["aggs"].as_object().unwrap().len(),2);
+    assert_eq!(first["aggs"].as_object().unwrap().len(),1);
+    assert!(second["query"].to_string().contains("product.keyword"));
+    assert!(second["query"].to_string().contains("\"A\""));
+    let paid=json!({"term":{"status":{"value":"paid"}}});
+    report.add_filtered(Widget::Delta(kpi("revenue",Metric::Sum("amount")),before,from),paid.clone());
+    report.add(Widget::Kpi(kpi("revenue_current",Metric::CountValues("created_at"))));
+    report.add(Widget::Kpi(kpi("revenue_previous",Metric::Sum("amount"))));
+    report.add_filtered_string(Widget::Delta(kpi("refunds",Metric::CountDocumentsWith("created_at")),before,from),"status:'refunded'").unwrap();
+    let aggs=&report.request().unwrap()["aggs"];
+    assert_eq!(aggs["revenue"]["filter"],paid);
+    for (period,a,b) in [("current",from,to),("previous",before,from)] {
+        let w=&aggs["revenue"]["aggs"][period];let clauses=&w["filter"]["bool"]["filter"];
+        assert_eq!(clauses[0]["range"]["created_at"]["gte"],a);
+        assert_eq!(clauses[0]["range"]["created_at"]["lt"],b);
+        assert_eq!(clauses[1],paid);
+        assert_eq!(w["aggs"]["metric"],json!({"sum":{"field":"amount"}}));
+    }
+    assert_eq!(aggs["revenue_current"]["aggs"]["metric"],json!({"value_count":{"field":"created_at"}}));
+    assert_eq!(aggs["revenue_previous"]["aggs"]["metric"],json!({"sum":{"field":"amount"}}));
+    let refunds=aggs["refunds"]["aggs"]["previous"]["filter"].to_string();
+    assert!(refunds.contains("refunded") && refunds.contains(before) && refunds.contains(from));
+    assert!(!aggs["refunds"]["filter"].to_string().contains(to));
+    let result=report.format_response(&json!({"aggregations":{"revenue":{"current":{"metric":{"value":40}},"previous":{"metric":{"value":80}}},"revenue_current":{"metric":{"value":4}},"revenue_previous":{"metric":{"value":90}}}})).unwrap();
+    assert_eq!((result["revenue"]["value"].as_i64(),result["revenue"]["previous"].as_i64()),(Some(40),Some(80)));
+    assert_eq!(result["revenue_current"]["value"],4);
+    assert_eq!(result["revenue_previous"]["value"],90);
+}

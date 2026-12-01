@@ -21,6 +21,12 @@ $properties->nested('sections', function (NewProperties $fields): void {
     $fields->text('body');
     $fields->keyword('note')->description('Internal annotation');
 });
+$properties->nested('orders', function (NewProperties $fields): void {
+    $fields->nested('items', function (NewProperties $items): void {
+        $items->keyword('sku');
+        $items->object('details', fn (NewProperties $details) => $details->keyword('color'));
+    });
+});
 $index = new class($properties) extends SigmieIndex
 {
     public function __construct(private NewProperties $fields) {}

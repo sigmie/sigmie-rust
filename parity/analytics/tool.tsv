@@ -1,21 +1,21 @@
 php_case	rust_test	status	detail
-AnalyticsTest::test_a_date_grouping_reports_dates_as_keys	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::test_a_date_only_timeline_counts_local_days_west_of_utc	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::test_offset_conversion_preserves_nanosecond_window	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::test_a_date_grouping_reports_dates_as_keys	analytics::tool::analytics_preserves_typed_group_keys_and_finite_extrema	verified	Upstream fixture inputs and expected results
+AnalyticsTest::test_a_date_only_timeline_counts_local_days_west_of_utc	analytics::tool::analytics_windows_count_only_representable_instants	verified	Upstream calendar dates, offset or fractional bounds and expected results
+AnalyticsTest::test_offset_conversion_preserves_nanosecond_window	analytics::tool::analytics_windows_count_only_representable_instants	verified	Upstream calendar dates, offset or fractional bounds and expected results
 AnalyticsTest::test_cumulative_overflow_returns_a_null_point	analytics::tool::metric_response_edges	verified	PHP response values and aggregation body
-AnalyticsTest::test_numeric_union_combines_equivalent_integer_and_decimal_terms	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::test_numeric_union_combines_equivalent_integer_and_decimal_terms	analytics::tool::analytics_preserves_typed_group_keys_and_finite_extrema	verified	Upstream fixture inputs and expected results
 AnalyticsTest::test_table_and_hits_keep_numeric_source_field_names	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::test_histogram_metric_does_not_request_empty_numeric_buckets	analytics::tool::histogram_measurements_keep_occupied_bands	verified	PHP histogram request and populated band outputs
 AnalyticsTest::test_histogram_metric_keeps_occupied_buckets_with_no_metric_value	analytics::tool::histogram_measurements_keep_occupied_bands	verified	PHP histogram request and populated band outputs
-AnalyticsTest::test_boolean_terms_keys_retain_their_type_in_chart_results	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::test_boolean_terms_keys_retain_their_type_in_chart_results	analytics::tool::analytics_preserves_typed_group_keys_and_finite_extrema	verified	Upstream fixture inputs and expected results
 AnalyticsTest::test_histogram_keeps_populated_bands_with_a_missing_metric	analytics::tool::php_tool_results	verified	PHP tool output and Elasticsearch replay
-AnalyticsTest::test_millisecond_timeline_bounds_keep_the_same_documents_in_hits_and_widgets	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::test_stats_keep_finite_extrema_when_sum_and_average_overflow	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::test_millisecond_timeline_bounds_keep_the_same_documents_in_hits_and_widgets	analytics::tool::analytics_windows_count_only_representable_instants	verified	Upstream calendar dates, offset or fractional bounds and expected results
+AnalyticsTest::test_stats_keep_finite_extrema_when_sum_and_average_overflow	analytics::tool::analytics_preserves_typed_group_keys_and_finite_extrema	verified	Upstream fixture inputs and expected results
 AnalyticsTest::test_analytics_accepts_an_expanded_year_at_the_window_boundary	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::test_an_overflowed_metric_has_no_finite_value	analytics::tool::metric_response_edges	verified	PHP response values and aggregation body
 AnalyticsTest::test_hit_windows_are_recompiled_after_window_changes	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::test_stats_preserves_finite_values_when_the_sum_overflows	analytics::tool::metric_response_edges	verified	PHP response values and aggregation body
-AnalyticsTest::test_count_checks_the_requested_text_field	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::test_count_checks_the_requested_text_field	analytics::refreshed_dashboards_and_deltas_preserve_independent_scopes	verified	Upstream fixture inputs and expected results
 AnalyticsTest::test_timezone_after_range_aligns_the_named_window	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::test_date_percentiles_return_numeric_values	analytics::tool::php_tool_results	verified	PHP tool output and Elasticsearch replay
 AnalyticsTest::test_delta_with_an_unrepresentable_percentage	analytics::tool::metric_response_edges	verified	PHP response values and aggregation body
@@ -23,15 +23,15 @@ AnalyticsTest::test_trend_uses_the_same_date_only_window_as_the_kpi	-	open	Upstr
 AnalyticsTest::test_trends_only_bucket_date_values_in_their_window	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::breakdown_merges_bucket_aliases_in_elasticsearch_before_top_n_ranking	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::a_percentile_named_zero_stays_in_the_json	analytics::tool::metric_response_edges	verified	PHP response values and aggregation body
-AnalyticsTest::test_a_distribution_wider_than_the_bucket_limit_keeps_every_bucket	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::test_a_distribution_wider_than_the_bucket_limit_keeps_every_bucket	analytics::fills_sparse_distribution_and_rejects_excessive_span	verified	Upstream fixture inputs and expected results
 AnalyticsTest::test_bucket_aliases_include_an_empty_keyword	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::grouped_trend_splits_a_trend_by_a_dimension	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::grouped_trend_splits_a_trend_by_a_dimension	analytics::tool::dashboard_widgets_share_sales_but_apply_their_own_filters_and_windows	verified	Upstream fixture inputs and expected results
 AnalyticsTest::filters_narrow_the_window	analytics::tool::php_tool_results	verified	PHP tool output and Elasticsearch replay
-AnalyticsTest::filter_query_adds_a_hard_clause	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::analytics_can_return_widgets_and_hits_from_one_search	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::a_per_widget_filter_scopes_only_that_widget	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::a_per_widget_filter_accepts_a_filter_string	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::a_trend_can_be_scoped_with_a_per_widget_filter	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::filter_query_adds_a_hard_clause	analytics::tool::dashboard_widgets_share_sales_but_apply_their_own_filters_and_windows	verified	Upstream fixture inputs and expected results
+AnalyticsTest::analytics_can_return_widgets_and_hits_from_one_search	analytics::tool::dashboard_widgets_share_sales_but_apply_their_own_filters_and_windows	verified	Upstream fixture inputs and expected results
+AnalyticsTest::a_per_widget_filter_scopes_only_that_widget	analytics::tool::dashboard_widgets_share_sales_but_apply_their_own_filters_and_windows	verified	Upstream fixture inputs and expected results
+AnalyticsTest::a_per_widget_filter_accepts_a_filter_string	analytics::tool::dashboard_widgets_share_sales_but_apply_their_own_filters_and_windows	verified	Upstream fixture inputs and expected results
+AnalyticsTest::a_trend_can_be_scoped_with_a_per_widget_filter	analytics::tool::dashboard_widgets_share_sales_but_apply_their_own_filters_and_windows	verified	Upstream fixture inputs and expected results
 AnalyticsTest::the_unique_metric_asks_for_an_accurate_distinct_count	analytics::tool::metric_response_edges	verified	PHP response values and aggregation body
 AnalyticsTest::a_field_that_one_chain_of_nested_aggregations_cannot_read_is_rejected	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::a_kpi_measures_nested_items_and_a_filter_narrows_them	-	open	Upstream case lacks a dedicated Rust assertion
@@ -44,27 +44,27 @@ AnalyticsTest::period_resolves_calendar_boundaries	-	open	Upstream case lacks a 
 AnalyticsTest::trend_zero_fills_the_full_requested_window	analytics::tool::php_tool_results	verified	PHP tool output and Elasticsearch replay
 AnalyticsTest::cumulative_zero_fills_the_full_requested_window	analytics::tool::php_tool_results	verified	PHP tool output and Elasticsearch replay
 AnalyticsTest::grouped_trend_zero_fills_each_group_across_the_full_window	analytics::tool::php_tool_results	verified	PHP tool output and Elasticsearch replay
-AnalyticsTest::a_widget_can_override_its_window	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::a_widget_can_override_its_window	analytics::tool::dashboard_widgets_share_sales_but_apply_their_own_filters_and_windows	verified	Upstream fixture inputs and expected results
 AnalyticsTest::histogram_metric_count_reads_metric_value	analytics::tool::php_tool_results	verified	PHP tool output and Elasticsearch replay
 AnalyticsTest::cumulative_median_uses_the_metric_order_key	analytics::tool::php_tool_results	verified	PHP tool output and Elasticsearch replay
-AnalyticsTest::to_search_includes_later_widgets_and_filters	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::to_search_includes_later_widgets_and_filters	analytics::refreshed_dashboards_and_deltas_preserve_independent_scopes	verified	Upstream fixture inputs and expected results
 AnalyticsTest::object_text_aggregates_on_the_full_keyword_path	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::filter_query_and_properties_rebuild_the_compiled_search	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::a_named_period_ends_at_the_next_civil_midnight	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::a_named_period_ends_at_the_next_civil_midnight	analytics::named_periods_follow_local_calendar_transitions	verified	Upstream fixture inputs and expected results
 AnalyticsTest::a_previous_window_keeps_the_same_duration	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::the_default_window_keeps_the_end_time	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::a_later_from_and_to_drop_the_named_period	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::a_kpi_delta_keeps_its_windows_beside_those_names	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::a_named_month_delta_uses_the_previous_calendar_month	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::a_rolling_delta_keeps_the_elapsed_length	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::a_kpi_delta_filter_reaches_the_previous_window	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::a_kpi_delta_keeps_its_windows_beside_those_names	analytics::refreshed_dashboards_and_deltas_preserve_independent_scopes	verified	Upstream fixture inputs and expected results
+AnalyticsTest::a_named_month_delta_uses_the_previous_calendar_month	analytics::previous_calendar_windows_and_rolling_durations	verified	Upstream fixture inputs and expected results
+AnalyticsTest::a_rolling_delta_keeps_the_elapsed_length	analytics::previous_calendar_windows_and_rolling_durations	verified	Upstream fixture inputs and expected results
+AnalyticsTest::a_kpi_delta_filter_reaches_the_previous_window	analytics::refreshed_dashboards_and_deltas_preserve_independent_scopes	verified	Upstream fixture inputs and expected results
 AnalyticsTest::fractional_window_reaches_hit_and_widget_queries	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::nested_analytics_filters_and_sorts_return_the_matching_rows	analytics::tool::php_tool_results	verified	PHP tool output and Elasticsearch replay
-AnalyticsTest::a_fractional_exclusive_end_includes_its_millisecond_bucket	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::a_fractional_exclusive_end_includes_its_millisecond_bucket	analytics::histogram_window_bounds	verified	Upstream calendar dates, offset or fractional bounds and expected results
 AnalyticsTest::a_delta_keeps_the_duration_of_a_microsecond_window	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::count_counts_documents_in_kpis_rankings_and_pipelines	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::a_breakdown_count_population_matches_the_named_field	-	open	Upstream case lacks a dedicated Rust assertion
-AnalyticsTest::calendar_periods_start_at_the_first_occurrence_of_midnight	-	open	Upstream case lacks a dedicated Rust assertion
+AnalyticsTest::calendar_periods_start_at_the_first_occurrence_of_midnight	analytics::previous_calendar_windows_and_rolling_durations	verified	Upstream fixture inputs and expected results
 AnalyticsTest::percentile_output_preserves_the_requested_order	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::test_close_percentile_keys_stay_distinct	-	open	Upstream case lacks a dedicated Rust assertion
 AnalyticsTest::test_decimal_bucket_aliases_target_the_exact_term	-	open	Upstream case lacks a dedicated Rust assertion

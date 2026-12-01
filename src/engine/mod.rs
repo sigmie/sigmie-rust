@@ -16,6 +16,7 @@ mod update;
 
 pub use collection::{Collection, CollectionHook, HookContext, Refresh};
 pub use definition::IndexDefinition;
+pub(crate) use definition::{normalized_settings, same_setting};
 pub use document::{BulkItem, BulkOperation, BulkResponse, Document, Revision, SourceFilter};
 pub use index::{AliasAction, ListedIndex};
 pub use lifecycle::{IndexMetadata, ManagedIndex};

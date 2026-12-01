@@ -17,6 +17,7 @@ pub struct MultiSearch<'a> {
 
 pub struct MultiSearchResults {
     pub results: Vec<(String, Value)>,
+    analytics_hits: std::collections::BTreeMap<usize, Vec<Value>>,
 }
 fn result_hits(result: &Value) -> &[Value] {
     result["hits"]
@@ -26,15 +27,20 @@ fn result_hits(result: &Value) -> &[Value] {
         .unwrap_or_default()
 }
 impl MultiSearchResults {
+    fn hits_at<'a>(&'a self, position: usize, result: &'a Value) -> &'a [Value] {
+        self.analytics_hits.get(&position).map_or_else(|| result_hits(result), Vec::as_slice)
+    }
+
     pub fn hits(&self) -> Vec<&Value> {
         self.results
             .iter()
-            .flat_map(|(_, r)| result_hits(r))
+            .enumerate()
+            .flat_map(|(position, (_, result))| self.hits_at(position, result))
             .collect()
     }
     pub fn grouped_hits(&self) -> Value {
         let mut groups = json!({});
-        for (name, result) in &self.results {
+        for (position, (name, result)) in self.results.iter().enumerate() {
             groups
                 .as_object_mut()
                 .unwrap()
@@ -42,7 +48,7 @@ impl MultiSearchResults {
                 .or_insert_with(|| json!([]))
                 .as_array_mut()
                 .unwrap()
-                .extend(result_hits(result).iter().cloned());
+                .extend(self.hits_at(position, result).iter().cloned());
         }
         groups
     }
@@ -56,6 +62,10 @@ impl<'a> MultiSearch<'a> {
             .push((name.into(), index.into(), Entry::Search(Box::new(search))));
         self
     }
+    pub fn query(&mut self, index: &str, name: &str, query: &super::query::Request) -> &mut Self {
+        self.raw(index, name, query.to_raw())
+    }
+
     pub fn raw(&mut self, index: &str, name: &str, query: Value) -> &mut Self {
         self.entries
             .push((name.into(), index.into(), Entry::Raw(query)));
@@ -93,6 +103,7 @@ impl<'a> MultiSearch<'a> {
         super::response::check(raw)?;
         let responses = raw["responses"].as_array().ok_or("Expected multi-search responses.")?;
         let mut results = Vec::with_capacity(responses.len());
+        let mut analytics_hits = std::collections::BTreeMap::new();
         let mut responses = responses.iter();
         let mismatch = "Multi-search response count differs from request.";
         for (name, _, entry) in &self.entries {
@@ -112,12 +123,15 @@ impl<'a> MultiSearch<'a> {
                     let status = u16::try_from(response["status"].as_u64().unwrap_or(200)).map_err(|_| "Invalid HTTP status.")?;
                     search.format(response, facets, status)?
                 }
-                Entry::Analytics(dashboard) => dashboard.format_response(response)?,
+                Entry::Analytics(dashboard) => {
+                    analytics_hits.insert(results.len(), result_hits(response).to_vec());
+                    dashboard.format_response(response)?
+                }
             };
             results.push((name.clone(), value));
         }
         if responses.next().is_some() { return Err(mismatch.into()); }
-        Ok(MultiSearchResults { results })
+        Ok(MultiSearchResults { results, analytics_hits })
     }
 
     pub async fn execute(&self, client: &Client) -> Result<MultiSearchResults, Error> {
@@ -145,6 +159,7 @@ impl<'a> MultiSearch<'a> {
         }
         let responses = client.multi_search(&requests).await?;
         let mut results = Vec::with_capacity(responses.len());
+        let mut analytics_hits = std::collections::BTreeMap::new();
         let mut responses = responses.into_iter();
         for (name, entry, plan) in plans {
             let response = responses.next().ok_or(Error::InvalidResponse("missing multi-search result"))?;
@@ -159,13 +174,14 @@ impl<'a> MultiSearch<'a> {
                 } else { None };
                 search.format(raw, facets.as_ref().map(|r| r.raw()), response.status()).map_err(Error::Validation)?
             } else if let Entry::Analytics(dashboard) = entry {
+                analytics_hits.insert(results.len(), result_hits(raw).to_vec());
                 dashboard.format_response(raw).map_err(Error::Validation)?
             } else {
                 raw.clone()
             };
             results.push((name.clone(), formatted));
         }
-        Ok(MultiSearchResults { results })
+        Ok(MultiSearchResults { results, analytics_hits })
     }
 }
 
@@ -198,7 +214,7 @@ impl MultiSearchHits<'_, '_> {
             self.finished = true;
             let scan = match entry {
                 Entry::Search(search) => search.lazy(self.client, index, 500).await?,
-                Entry::Semantic(search) => search.lazy(self.client, index).await?,
+                Entry::Semantic(search) => search.lazy(self.client, index, 500).await?,
                 Entry::Raw(raw) => {
                     let mut body = raw.clone();
                     body.as_object_mut().ok_or(Error::InvalidInput("expected a search body object"))?.remove("size");

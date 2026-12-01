@@ -982,3 +982,38 @@ async fn stored_native_character_filter_survives_index_lookup() {
         Some(&json!({"type":"first_line_with_letters"}))
     );
 }
+
+#[test]
+fn utility_analysis_registry_retains_native_filters_and_tokenizer_options() {
+    let filters = json!({
+        "greek_stopwords":{"type":"stop","stopwords":"_greek_"},
+        "german_stopwords":{"type":"stop","stopwords":"_german_"},
+        "english_stopwords":{"type":"stop","stopwords":"_english_"},
+        "shorten":{"type":"truncate","length":7},
+        "unique_terms":{"type":"unique","only_on_same_position":true},
+        "ascii":{"type":"asciifolding"},
+        "keywords":{"type":"keyword_marker","keywords":["sigmie"]},
+        "limited":{"type":"limit","max_token_count":3},
+        "english_light":{"type":"stemmer","language":"light_english"},
+        "german_normalize":{"type":"german_normalization"},
+        "greek_lowercase":{"type":"lowercase","language":"greek"}
+    });
+    let mut analysis = Analysis::from_raw(json!({"filter":filters})).unwrap();
+    analysis.pipeline("non_letters_analyzer").tokenizer("non_letters", json!({"type":"letter"}));
+    analysis.pipeline("paths_analyzer").tokenizer("paths", json!({"type":"path_hierarchy","delimiter":"."}));
+    analysis.register(Component::TokenFilter, "lowercase_filter", json!({"type":"lowercase"}));
+    let dash = json!({"type":"pattern_replace","pattern":"_","replacement":" "});
+    analysis.register(Component::CharFilter, "dash_filter", dash.clone());
+    assert_eq!(analysis.component(Component::CharFilter, "dash_filter"), Some(&dash));
+    assert_eq!(analysis.component(Component::Analyzer, "missing"), None);
+    let native = analysis.to_raw();
+    for (name, value) in filters.as_object().unwrap() {
+        assert_eq!(&native["filter"][name], value, "{name}");
+    }
+    assert_eq!(native["filter"]["lowercase_filter"], json!({"type":"lowercase"}));
+    assert_eq!(native["tokenizer"]["non_letters"], json!({"type":"letter"}));
+    assert_eq!(native["tokenizer"]["paths"], json!({"type":"path_hierarchy","delimiter":"."}));
+    assert_eq!(native["analyzer"]["paths_analyzer"]["tokenizer"], "paths");
+    let restored = Analysis::from_raw(native.clone()).unwrap();
+    assert_eq!(restored.to_raw(), native);
+}

@@ -47,3 +47,7 @@ assert_eq!(grouped.get("").unwrap()[0]["title"], "Beta Guide");
 Construct a collection with `from_entries` when sparse or named key order matters. JSON objects follow serde_json key ordering. Use `push`, `insert`, `remove`, and `iter` for direct access. Rust represents callbacks with typed pairs, depth with integer levels, and row properties with JSON fields. Native PHP date objects remain outside the JSON source model.
 
 The [in-memory case map](memory.tsv) links the PHP tests to `cargo test --offline --test collection_memory`.
+
+Collection reads page through an engine snapshot. `with_page_size` controls the number of hits requested for `all` and `take`. Partial bulk failures carry ordered item results, including the IDs and physical indices of successful writes.
+
+`Field::date_for_write` converts a typed timestamp using its mapped format. For 250 milliseconds before the Unix epoch, PHP and Rust emit `"-0.250000"` for `epoch_second` and `-250` for `epoch_millis`. Elasticsearch 9.1.3 accepts both. OpenSearch 3.2.0 rejects the negative fractional second with HTTP 400 and accepts the millisecond value.

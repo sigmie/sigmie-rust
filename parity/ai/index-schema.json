@@ -70,6 +70,42 @@
                     "description": "Internal annotation"
                 }
             ]
+        },
+        {
+            "name": "orders",
+            "type": "nested",
+            "filterable": true,
+            "sortable": false,
+            "facetable": false,
+            "filter": "orders:{items:{sku:'value' AND details.color:'value'}}",
+            "subfields": [
+                {
+                    "name": "items",
+                    "type": "nested",
+                    "filterable": true,
+                    "sortable": false,
+                    "facetable": false,
+                    "filter": "items:{sku:'value' AND details.color:'value'}",
+                    "subfields": [
+                        {
+                            "name": "sku",
+                            "type": "keyword",
+                            "filterable": true,
+                            "sortable": true,
+                            "facetable": true,
+                            "filter": "sku:'value' sku:['a','b'] sku:val*"
+                        },
+                        {
+                            "name": "details.color",
+                            "type": "keyword",
+                            "filterable": true,
+                            "sortable": true,
+                            "facetable": true,
+                            "filter": "details.color:'value' details.color:['a','b'] details.color:val*"
+                        }
+                    ]
+                }
+            ]
         }
     ],
     "filter_syntax": {

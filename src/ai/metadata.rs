@@ -62,6 +62,10 @@ impl IndexTools<'_> {
         })
     }
 
+    pub fn definitions(&self) -> impl Iterator<Item = Value> + '_ {
+        IndexTool::ALL.into_iter().map(|tool| self.definition(tool))
+    }
+
     pub fn description(&self, tool: IndexTool) -> String {
         let index = self.index.name();
         let discover = self.name(IndexTool::FilterValues);

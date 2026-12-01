@@ -229,14 +229,13 @@ pub struct Scan {
     size: u64,
     cursor: Cursor,
     hits: std::vec::IntoIter<Hit>,
-    more: bool,
     repeated_cursor: bool,
 }
 
 impl Scan {
     fn new(pit: PointInTime, owns_snapshot: bool, body: Value, size: u64, cursor: Cursor) -> Self {
         Self { pit: Some(pit), owns_snapshot, body, size, cursor, hits: Vec::new().into_iter(),
-            more: true, repeated_cursor: false }
+            repeated_cursor: false }
     }
 
     /// Stop the scan, discarding buffered hits. A supplied snapshot remains open.
@@ -254,24 +253,20 @@ impl Scan {
             let _ = self.close().await;
             return Err(Error::InvalidResponse("point-in-time cursor did not advance"));
         }
-        if !self.more {
-            self.close().await?;
-            return Ok(None);
-        }
         let hits = match pit.search(&self.body).await.and_then(|response| response.hits()) {
             Ok(hits) => hits,
             Err(error) => { let _ = self.close().await; return Err(error); }
         };
         let next = if hits.len() as u64 >= self.size { self.cursor.advance(&hits) } else { None };
-        self.more = next.is_some();
         if let Some((key, value)) = next {
             self.repeated_cursor = self.body[key] == value;
             self.body[key] = value;
+        } else {
+            // The final page is already in memory. Release its snapshot before yielding.
+            self.close().await?;
         }
         self.hits = hits.into_iter();
-        let hit = self.hits.next();
-        if hit.is_none() { self.close().await?; }
-        Ok(hit)
+        Ok(self.hits.next())
     }
 }
 

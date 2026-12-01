@@ -47,6 +47,18 @@ pub struct RequestDetails {
     pub body: Option<Value>,
 }
 
+impl RequestDetails {
+    pub fn get(&self, path: &str) -> Option<&Value> {
+        response_value(self.body.as_ref()?, path)
+    }
+}
+
+impl EngineError {
+    pub fn get(&self, path: &str) -> Option<&Value> {
+        response_value(&self.payload, path)
+    }
+}
+
 impl Error {
     pub fn status(&self) -> Option<u16> {
         match self {
@@ -238,9 +250,9 @@ pub struct Hit {
 }
 
 impl Hit {
-    fn decode(raw: &Value) -> Result<Self, Error> {
+    pub fn from_raw(raw: &Value) -> Result<Self, Error> {
         Ok(Self {
-            document: Document::decode(raw)?,
+            document: Document::from_raw(raw)?,
             score: raw["_score"]
                 .as_f64()
                 .or_else(|| match raw["_score"].as_str()? {
@@ -255,6 +267,36 @@ impl Hit {
             raw: raw.clone(),
         })
     }
+
+    /// Serialize a hit while retaining engine metadata outside its typed fields.
+    pub fn to_raw(&self) -> Value {
+        let mut raw = self.raw.as_object().cloned().unwrap_or_default();
+        raw.insert("_source".into(), self.document.source.clone());
+        for (key, value) in [("_id", &self.document.id), ("_index", &self.document.index)] {
+            if let Some(value) = value {
+                raw.insert(key.into(), Value::String(value.clone()));
+            }
+        }
+        if let Some(score) = self.score {
+            let value = match score {
+                f64::INFINITY => Value::String("Infinity".into()),
+                f64::NEG_INFINITY => Value::String("-Infinity".into()),
+                score => Value::from(score),
+            };
+            raw.insert("_score".into(), value);
+        }
+        if !self.sort.is_empty() {
+            raw.insert("sort".into(), Value::Array(self.sort.clone()));
+        }
+        for (key, value) in [
+            ("fields", &self.fields), ("highlight", &self.highlight), ("inner_hits", &self.inner_hits),
+        ] {
+            if !value.is_null() {
+                raw.insert(key.into(), value.clone());
+            }
+        }
+        Value::Object(raw)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -264,10 +306,14 @@ pub struct SearchResponse {
 }
 
 impl SearchResponse {
-    pub(super) fn decode(status: u16, raw: Value) -> Result<Self, Error> {
+    /// Validate an engine response before exposing its metadata or hits.
+    pub fn decode(status: u16, raw: Value) -> Result<Self, Error> {
         check_engine_error(status, &raw)?;
-        if partial_search(&raw) {
-            return Err(engine_error(status, raw));
+        let failure_status = raw["status"].as_u64()
+            .and_then(|code| u16::try_from(code).ok())
+            .filter(|code| *code >= 400);
+        if failure_status.is_some() || !raw["error"].is_null() || partial_search(&raw) {
+            return Err(engine_error(failure_status.unwrap_or(status), raw));
         }
         if !raw.is_object() {
             return Err(Error::InvalidResponse("expected a search response object"));
@@ -313,7 +359,7 @@ impl SearchResponse {
             .as_array()
             .into_iter()
             .flatten()
-            .map(Hit::decode)
+            .map(Hit::from_raw)
             .collect()
     }
 

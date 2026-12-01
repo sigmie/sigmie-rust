@@ -42,12 +42,19 @@ impl<'a> Widget<'a> {
 pub struct Dashboard<'a> {
     widgets: BTreeMap<&'a str, (Widget<'a>, Option<Value>)>,
     widget_item_filters: BTreeMap<&'a str,Value>,
+    search_options: serde_json::Map<String, Value>,
     pub filters: Vec<Value>,
     pub scopes: Scopes,
     pub properties: Properties,
 }
 
 impl<'a> Dashboard<'a> {
+    /// Configure the engine request shared by dashboard widgets and document hits.
+    pub fn search(&mut self, configure: impl FnOnce(&mut serde_json::Map<String, Value>)) -> &mut Self {
+        configure(&mut self.search_options);
+        self
+    }
+
     pub fn add(&mut self, widget: Widget<'a>) -> &mut Self {
         self.widget_item_filters.remove(widget.name());
         self.widgets.insert(widget.name(), (widget, None));
@@ -108,15 +115,34 @@ impl<'a> Dashboard<'a> {
             };
             if let Value::Object(named) = raw {
                 for (name, mut bucket) in named {
-                    if let Some(filter) = filter {
-                        let window = bucket["filter"].take();
-                        bucket["filter"] = json!({"bool":{"filter":[window,filter]}});
+                    let prepare_window = |window: &mut Value| {
+                        if let Some(field) = window["range"].as_object().and_then(|r| r.keys().next()).cloned()
+                            && self.properties.resolve(&field).is_some_and(|(property, _)| property.ty() == "date")
+                        {
+                            super::millis_window(window, &field);
+                        }
+                        if let Some(filter) = filter {
+                            *window = json!({"bool":{"filter":[window.take(),filter]}});
+                        }
+                    };
+                    if matches!(widget, Widget::Delta(..)) {
+                        for period in ["current", "previous"] {
+                            prepare_window(&mut bucket["aggs"][period]["filter"]);
+                        }
+                        if let Some(filter) = filter {
+                            bucket["filter"] = filter.clone();
+                        }
+                    } else {
+                        prepare_window(&mut bucket["filter"]);
                     }
                     aggregations.insert(name,bucket);
                 }
             }
         }
-        Ok(json!({"size":0,"query":{"bool":{"filter":self.filters}},"aggs":aggregations}))
+        let filters = if self.filters.is_empty() { json!([{"match_all":{}}]) } else { json!(self.filters) };
+        let mut request = json!({"size":0,"query":{"bool":{"filter":filters}},"aggs":aggregations});
+        request.as_object_mut().unwrap().extend(self.search_options.clone());
+        Ok(request)
     }
 
     pub fn format_response(&self, response: &Value) -> Result<Value, String> {
@@ -139,6 +165,13 @@ impl<'a> Dashboard<'a> {
             };
         }
         Ok(result)
+    }
+
+    pub fn format_response_with_hits(&self, response: &Value) -> Result<Value, String> {
+        Ok(json!({
+            "widgets": self.format_response(response)?,
+            "hits": response.get("hits").cloned().unwrap_or_else(|| json!({"hits":[]})),
+        }))
     }
 
     pub async fn execute(&self, client: &Client, index: &str) -> Result<Value, Error> {

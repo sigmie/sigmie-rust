@@ -368,6 +368,33 @@ async fn lazy_multi_search_visits_each_entry_in_order() -> Result<(), Box<dyn st
         let props = Properties::new([Field::new("name","keyword")]);
         let mut keywords = Search::new(&props);
         keywords.sort = "name:desc".into();
+        let mut by_name = sigmie::search::query::Request::new();
+        by_name.set("sort",json!({"name":"desc"}));
+        let mut direct = MultiSearch::new();
+        direct.query(&second,"first",&by_name).query(&first,"second",&by_name);
+        let mut cursor = direct.lazy(&client);
+        let mut paged = Vec::new();
+        while let Some(hit) = cursor.next_hit().await? { paged.push(hit.document.id.unwrap()); }
+        assert_eq!(paged, ["Gamma","Charlie","Bob","Alice"]);
+
+        let params = sigmie::search::FormatterParameters {
+            queries: vec!["Alice".into()], filters: "name:'Alice'".into(), sort:"name:desc".into(),
+            facets:"name".into(), size:1, meta: json!({"scenario":"formatter-parameters"}), ..Default::default()
+        };
+        let mut mixed = MultiSearch::new();
+        let mut gamma = Search::new(&props);
+        gamma.query("Gamma");
+        mixed.add(&first,"filtered",params.search(&props)).add(&second,"keyword",gamma)
+            .query(&first,"all",&by_name).raw(&first,"none",json!({"query":{"match_none":{}}}));
+        let results = mixed.execute(&client).await?.results;
+        assert_eq!(params.to_raw()["meta"],json!({"scenario":"formatter-parameters"}));
+        assert_eq!(results[0].1["hits"][0]["_id"],"Alice");
+        assert_eq!(results[0].1["total"],1);
+        assert!(results[0].1["facets"]["name"].as_object().is_some_and(|counts|counts.values().any(|count|count==1)));
+        assert_eq!(results[1].1["hits"][0]["_id"],"Gamma");
+        assert_eq!(results[2].1["hits"]["total"]["value"],3);
+        assert_eq!(results[3].1["hits"]["total"]["value"],0);
+
         let mut batch = MultiSearch::new();
         batch.add(&second,"second",Search::new(&props)).add(&first,"first",keywords)
             .raw(&first,"sorted",json!({"sort":[{"name":"asc"}],"size":1}));

@@ -49,7 +49,14 @@ impl Document {
         response_value(&self.source, path)
     }
 
-    pub(super) fn decode(raw: &Value) -> Result<Self, Error> {
+    /// Serialize the document with the identity assigned by the engine.
+    pub fn to_raw(&self) -> Value {
+        let mut raw = json!({"_id":self.id, "_source":self.source});
+        if let Some(index) = &self.index { raw["_index"] = json!(index); }
+        raw
+    }
+
+    pub fn from_raw(raw: &Value) -> Result<Self, Error> {
         if !raw.is_object() {
             return Err(Error::InvalidResponse("expected a document object"));
         }
@@ -347,7 +354,7 @@ impl Client {
                 .as_bool()
                 .unwrap_or(!doc["_source"].is_null() || !doc["fields"].is_null())
             {
-                found.push(Document::decode(doc)?);
+                found.push(Document::from_raw(doc)?);
             }
         }
         Ok(found)

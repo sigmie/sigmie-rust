@@ -659,3 +659,175 @@ async fn vector_contract(engine: SemanticEngine, endpoint_var: &str) {
     assert_eq!(recommended[0]["_id"], "worse");
     assert!(recommended[0]["_source"].get("_embeddings").is_none());
 }
+
+#[path = "semantic/providers_cases.rs"]
+mod provider_cases;
+
+#[tokio::test]
+async fn prepared_vectors_respect_scoped_fields_weights_pagination_and_highlighting() {
+    use sigmie::search::{Field, Properties, Search};
+    let fields = ["title","1","01","body"].map(|path| SemanticField::new(path,[VectorField::accuracy(1,2).unwrap()]));
+    let props = Properties::new(fields.iter().map(|field| Field::new(&field.path,"text")));
+    let empty = HashMap::new();
+    let mut pools = HashMap::new();
+    let build = SemanticSearch::default();
+    let query = SemanticQuery::new(SemanticInput::Vector(vec![1.,0.]));
+    let mut search = Search::new(&props);
+    search.no_keyword_search = true;
+    search.weights.insert("title".into(),4.);
+    search.highlighting(&["title"],"<em>","</em>");
+    search.size=1;
+    search.after(vec![json!(1)]);
+    let body = build.make_request(&search,&fields,std::slice::from_ref(&query),&empty,&mut pools,false).await.unwrap();
+    let clauses = body["knn"].as_array().unwrap();
+    assert_eq!(clauses.len(),4);
+    let options = |name:&str| clauses.iter().find(|clause|clause["field"].as_str().unwrap().starts_with(&format!("_embeddings.{name}."))).unwrap();
+    assert_eq!(options("title")["boost"],4.);
+    assert_eq!(options("body")["boost"],1.);
+    assert!(options("title")["k"].as_u64().unwrap()>1);
+    assert_eq!(body["highlight"]["fields"]["title"]["type"],"unified");
+    assert_eq!(body["search_after"],json!([1]));
+    assert_eq!(body.pointer("/query/bool/must/1/bool/should/0"),Some(&dsl::match_none()));
+
+    let mut exact_name = query.clone();
+    exact_name.fields=Some(vec!["01".into()]);
+    search.fields=Some(vec!["title".into()]);
+    let body = build.make_request(&search,&fields,&[exact_name],&empty,&mut pools,false).await.unwrap();
+    assert_eq!(body["knn"].as_array().unwrap().len(),1);
+    assert!(body["knn"][0]["field"].as_str().unwrap().starts_with("_embeddings.01."));
+    let named = props.with_name("product");
+    let mut relative = query.clone();
+    relative.fields=Some(vec!["title".into()]);
+    let body = build.make_request(&Search::new(&named),&fields,&[relative],&empty,&mut pools,false).await.unwrap();
+    assert_eq!(body["knn"].as_array().unwrap().len(),1);
+    assert!(body["knn"][0]["field"].as_str().unwrap().starts_with("_embeddings.product.title."));
+
+    let mut empty_query = SemanticQuery::new(SemanticInput::Image("https://example.com/image.jpg".into()));
+    empty_query.fields = Some(vec!["unmapped".into()]);
+    let body = build.make_request(&Search::new(&named),&fields,&[empty_query],&empty,&mut pools,false).await.unwrap();
+    assert!(body.get("knn").is_none());
+    assert_eq!(body.pointer("/query/bool/must/1/bool/should/0"),Some(&dsl::match_none()));
+}
+
+#[tokio::test]
+async fn providers_send_requested_dimensions_and_normalize_only_the_selected_field() {
+    use sigmie::search::{Field, Properties, Search};
+    let vector = |dimension,api:&str| {
+        let mut field = VectorField::accuracy(1,dimension).unwrap();
+        field.api=Some(api.into());
+        field
+    };
+    let mut scaled = vector(2,"0");
+    scaled.normalize=false;
+    scaled.similarity=Some(Similarity::Euclidean);
+    let mut unit = vector(2,"0");
+    unit.similarity=Some(Similarity::DotProduct);
+    let mut photo=SemanticField::new("photo",[vector(2,"clip")]);
+    photo.kind=FieldKind::Image;
+    let fields=[SemanticField::new("raw",[scaled]),SemanticField::new("unit",[unit,vector(3,"other")]),photo];
+    let props=Properties::new(fields.iter().map(|f|Field::new(&f.path,"text")));
+    let search=Search::new(&props);
+    let text=embeddings(8,&[("guide",&[3.,4.])]);
+    let other=embeddings(8,&[("guide",&[1.,2.,3.])]);
+    let image=embeddings(8,&[("https://example.com/book.jpg",&[0.,2.])]);
+    let providers:HashMap<String,&dyn EmbeddingProvider>=HashMap::from([
+        ("0".into(),&text as &dyn EmbeddingProvider),("other".into(),&other as &dyn EmbeddingProvider),("clip".into(),&image as &dyn EmbeddingProvider)
+    ]);
+    let mut query=SemanticQuery::new(SemanticInput::Text("guide".into()));
+    query.fields=Some(vec!["raw".into(),"unit".into()]);
+    query.dimensions=Some(2);
+    let builder=SemanticSearch::default();
+    let mut pools=HashMap::new();
+    let body=builder.make_request(&search,&fields,&[query.clone()],&providers,&mut pools,false).await.unwrap();
+    let clauses=body["knn"].as_array().unwrap();
+    assert_eq!(clauses.len(),2);
+    assert_eq!(clauses[0]["query_vector"],json!([3.,4.]));
+    assert_eq!(clauses[1]["query_vector"],json!([0.6,0.8]));
+    assert_eq!(text.calls.lock().unwrap().as_slice(),[(EmbeddingMode::Query,vec![EmbedInput::new("guide",Some(2))])]);
+    assert!(other.calls.lock().unwrap().is_empty());
+    assert!(image.calls.lock().unwrap().is_empty());
+
+    query.input=SemanticInput::Image("https://example.com/book.jpg".into());
+    query.fields=Some(vec!["photo".into()]);
+    let body=builder.make_request(&search,&fields,&[query],&providers,&mut pools,false).await.unwrap();
+    assert_eq!(body["knn"].as_array().unwrap().len(),1);
+    assert!(body["knn"][0]["field"].as_str().unwrap().starts_with("_embeddings.photo."));
+    assert_eq!(image.calls.lock().unwrap().len(),1);
+    assert_eq!(text.calls.lock().unwrap().len(),1);
+    let mut supplied=SemanticQuery::new(SemanticInput::Vector(vec![3.,4.]));
+    supplied.fields=Some(vec!["unit".into()]);
+    let body=builder.make_request(&search,&fields,&[supplied],&providers,&mut pools,false).await.unwrap();
+    assert_eq!(body["knn"].as_array().unwrap().len(),1);
+    assert_eq!(body["knn"][0]["query_vector"],json!([0.6,0.8]));
+}
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH and SIGMIE_TEST_OPENSEARCH"]
+async fn exact_similarity_scores_and_document_boosts_match_both_engines() -> std::result::Result<(),Box<dyn std::error::Error>> {
+    use sigmie::engine::{BulkOperation,Client,Refresh};
+    use sigmie::search::{analysis::Analysis, Field, Properties, Search};
+    for (engine,variable) in [(SemanticEngine::Elasticsearch,"SIGMIE_TEST_ELASTICSEARCH"), (SemanticEngine::OpenSearch,"SIGMIE_TEST_OPENSEARCH")] {
+        let client=Client::new(&std::env::var(variable)?,engine)?;
+        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let index=format!("sigmie-exact-scores-{nonce}");
+        let mut fields=Vec::new();
+        for (field,similarity) in [("dot",Similarity::DotProduct),("max",Similarity::MaxInnerProduct),
+                                   ("euclidean",Similarity::Euclidean),("cosine",Similarity::Cosine)] {
+            let mut vector=VectorField::accuracy(7,2)?;
+            vector.similarity=Some(similarity);
+            fields.push(SemanticField::new(field,[vector]));
+        }
+        fields.push(SemanticField::new("nearest",[VectorField::accuracy(1,2)?]));
+        let mut props=Properties::new(fields.iter().map(|field|Field::new(&field.path,"text")));
+        props.insert(Field::new("priority","float"));
+        let mut definition=Analysis::default().index_body(&props,1,0);
+        definition["mappings"]["properties"]["_embeddings"]=embedding_mapping(&fields,engine)?;
+        if engine==SemanticEngine::OpenSearch { definition["settings"]["index.knn"]=json!(true); }
+        client.put_index(&index,&definition).await?;
+        let work=async {
+            let mut writes=Vec::new();
+            for (id,source,priority) in [("one",[-0.6,0.8],1),("same",[1.,0.],1),("opposite",[-1.,0.],1),("boosted",[0.,1.],5)] {
+                let mut stored=json!({});
+                for field in &fields {
+                    let name=field.named_vectors().next().unwrap().1;
+                    stored[&field.path][name]=if field.path=="nearest" {json!(source)} else {json!([{"vector":source}])};
+                }
+                writes.push(BulkOperation::upsert(id,json!({"nearest":id,"priority":priority,"_embeddings":stored})));
+            }
+            client.bulk(&index,&writes,Refresh::Immediate,false).await?;
+            let execute=|path:&str, filter:&str, multiplier:f64, boost:bool| {
+                let mut search=Search::new(&props);
+                search.no_keyword_search=true;
+                search.filters=filter.to_owned();
+                search.size=1;
+                let query=SemanticQuery {fields:Some(vec![path.to_owned()]), ..SemanticQuery::new(SemanticInput::Vector(vec![1.,0.]))};
+                let semantic=SemanticSearch {engine,multiplier,document_boost:boost.then(|| DocumentBoost{field:"priority".into()}),..Default::default()};
+                let fields=&fields;
+                let client=&client;
+                let index=&index;
+                async move {
+                    semantic.prepare_search(&search,fields,&[query],&HashMap::new(),&mut HashMap::new()).await?
+                        .execute(client,index).await.map_err(SemanticError::from)
+                }
+            };
+            let mut scores=Vec::new();
+            for path in ["dot","max","euclidean","cosine"] {
+                let response=execute(path,"_id:one",1.,false).await?;
+                scores.push(response["hits"][0]["_score"].as_f64().ok_or("missing exact score")?);
+            }
+            let scaled=execute("cosine","_id:same",3.,false).await?;
+            let opposite=execute("cosine","_id:opposite",1.,false).await?;
+            let ranked=execute("nearest","",1.,true).await?;
+            Ok::<_,Box<dyn std::error::Error>>((scores,scaled,opposite,ranked))
+        }.await;
+        client.delete_index(&index).await?;
+        let (scores,scaled,opposite,ranked)=work?;
+        for (actual,expected) in scores.iter().zip([0.4,1./1.6,1./(1.+3.2_f64.sqrt()),0.4]) {
+            assert!((actual-expected).abs()<0.00001,"{engine:?} {actual} {expected}");
+        }
+        assert_eq!(scaled["hits"][0]["_score"],6.);
+        assert_eq!(opposite["hits"][0]["_score"],0.);
+        assert_eq!(ranked["hits"][0]["_id"],"boosted");
+    }
+    Ok(())
+}

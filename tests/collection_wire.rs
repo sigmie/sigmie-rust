@@ -298,3 +298,214 @@ async fn collection_hook_replacements_and_post_write_errors_keep_confirmed_ids()
         }
     }
 }
+
+#[test]
+fn raw_documents_preserve_absent_identity_source_shapes_and_hit_scores() {
+    use sigmie::engine::Hit;
+    let source = json!({"price":0,"active":false,"note":null,"metadata":{"list":[],"empty":{},"numeric":{"0":"zero"}}});
+    for id in [None,Some("0")] {
+        let mut document = Document::new(source.clone());
+        document.id = id.map(str::to_owned);
+        let raw = document.to_raw();
+        assert!(raw.get("_index").is_none());
+        let copy = Document::from_raw(&raw).unwrap();
+        assert_eq!(copy,document);
+        assert_eq!(copy.get("price"),Some(&json!(0)));
+        assert_eq!(copy.get("metadata.numeric.0"),Some(&json!("zero")));
+        assert!(copy.get("absent").is_none());
+        assert_eq!(copy.get("metadata.list"),Some(&json!([])));
+        assert_eq!(copy.get("metadata.empty"),Some(&json!({})));
+    }
+    for source in [json!({}),json!({"0":"zero"})] {
+        let mut document = Document::new(source.clone()).with_id("0");
+        document.index=Some("0".into());
+        let raw = document.to_raw();
+        assert_eq!(raw["_source"],source);
+        assert!(serde_json::to_value(raw.clone()).unwrap()["_source"].is_object());
+        assert_eq!(Document::from_raw(&raw).unwrap(),document);
+    }
+    for index in [Value::Null,json!("movies")] {
+        let hit = Hit::from_raw(&json!({"_source":{"title":"A"},"_id":"doc-1","_index":index,"_score":1.0})).unwrap();
+        assert_eq!(hit.document.id.as_deref(),Some("doc-1"));
+        assert_eq!(hit.document.index.as_deref(),index.as_str());
+        assert_eq!(hit.score,Some(1.0));
+    }
+}
+
+#[tokio::test]
+async fn collection_reads_propagate_item_errors_and_preserve_wire_shapes() {
+    let source = json!({"metadata":{"empty":{},"numeric":{"0":"zero"},"list":[]}});
+    let good = json!({"_id":"1","found":true,"_source":source});
+    let denied = json!({"_id":"denied","status":403,"error":{"type":"security_exception","reason":"forbidden"}});
+    let (col,server) = fixture(vec![json!({"docs":[good]}),json!({"docs":[denied]}),json!({"docs":[good,denied]})]);
+    let col = col.only(["metadata"]).except(["secret"]);
+    let doc = col.get("1").await.unwrap().unwrap();
+    assert_eq!(doc.source,source);
+    assert_eq!(doc.get("metadata.numeric.0"),Some(&json!("zero")));
+    for error in [col.get("denied").await.unwrap_err(), col.get_many(&["1","denied"]).await.unwrap_err()] {
+        assert_eq!(error.status(),Some(403));
+        assert_eq!(error.kind(),Some("security_exception"));
+    }
+    let requests = server.join().unwrap();
+    let body = requests[2].lines();
+    assert_eq!(body[0]["docs"][0]["_source"],json!({"includes":["metadata"],"excludes":["secret"]}));
+    assert_eq!(body[0]["docs"][1]["_id"],"denied");
+
+    let offline = Client::new("http://127.0.0.1:1",Engine::Elasticsearch).unwrap().collection("movies");
+    assert!(offline.random(0).await.unwrap().is_empty());
+    assert!(offline.take(0).await.unwrap().is_empty());
+    assert!(offline.get_many(&[]).await.unwrap().is_empty());
+    assert!(offline.remove_many(&[]).await.unwrap());
+    for failed in [0,1] {
+        let (col,server) = fixture(vec![json!({"count":3,"_shards":{"total":2,"successful":1,"failed":failed}})]);
+        assert!(col.count().await.is_err());
+        assert_eq!(server.join().unwrap().len(),1);
+    }
+    let (col,server)=fixture(vec![
+        json!({"items":[{"delete":{"status":404,"result":"not_found"}},{"delete":{"status":500}}],"errors":true}),
+        json!({"items":[{"delete":{"status":200,"result":"deleted"}}]})
+    ]);
+    assert!(!col.remove_many(&["missing","broken"]).await.unwrap());
+    assert!(col.remove_many(&["matrix_1"]).await.unwrap());
+    assert_eq!(server.join().unwrap().len(),2);
+}
+
+#[tokio::test]
+async fn collection_writes_report_per_item_identity_in_operation_order() {
+    use sigmie::engine::Error;
+    let conflict = json!({"status":409,"_id":"clash","error":{"type":"version_conflict_engine_exception","reason":"exists"}});
+    let (col,server) = fixture(vec![
+        ok("index","0"),ok("create","generated"),
+        json!({"items":[{"create":conflict}]}),json!({"items":[{"create":conflict}]}),
+        json!({"items":[
+            {"create":{"status":400,"error":{"type":"mapper_parsing_exception"}}},
+            {"create":{"status":201,"_id":"gen","_index":"movies"}},
+            {"update":{"status":200,"_id":"previous","_index":"movies"}}]}),
+    ]);
+    let col = col.with_semantic_fields([]);
+    let zero = col.replace(Document::new(json!({"0":"zero"})).with_id("0")).await.unwrap();
+    assert_eq!(zero.id.as_deref(),Some("0"));
+    assert_eq!(zero.index.as_deref(),Some("movies"));
+    let generated = col.replace(Document::new(json!({}))).await.unwrap();
+    assert_eq!(generated.id.as_deref(),Some("generated"));
+    assert_eq!(generated.index.as_deref(),Some("movies"));
+    assert_eq!(col.add(Document::new(json!({})).with_id("clash")).await.unwrap_err().status(),Some(409));
+    assert_eq!(col.replace(Document::new(json!({}))).await.unwrap_err().status(),Some(409));
+    let docs = [Document::new(json!({})), Document::new(json!({})), Document::new(json!({})).with_id("previous")];
+    let Error::Bulk(result) = col.merge(&docs).await.unwrap_err() else { panic!("expected failed items"); };
+    let identities = result.items.iter().map(|item|(item.failed(),item.id.as_deref(),item.index.as_deref())).collect::<Vec<_>>();
+    assert_eq!(identities,[(true,None,None),(false,Some("gen"),Some("movies")),(false,Some("previous"),Some("movies"))]);
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].lines(),[json!({"index":{"_id":"0"}}),json!({"0":"zero"})]);
+    assert_eq!(requests[1].lines(),[json!({"create":{}}),json!({})]);
+}
+
+#[test]
+fn mapped_document_dates_preserve_fractional_seconds_across_the_epoch() {
+    let instant = "1969-12-31T23:59:59.750Z".parse().unwrap();
+    for ty in ["date","date_range"] {
+        let millis = Field::raw("archived",json!({"type":ty,"format":"epoch_millis"}));
+        let seconds = Field::raw("released",json!({"type":ty,"format":"epoch_second"}));
+        assert_eq!(millis.date_for_write(&instant).unwrap(), -250);
+        assert_eq!(seconds.date_for_write(&instant).unwrap(), "-0.250000");
+        let later = "1970-01-01T00:00:00.125Z".parse().unwrap();
+        assert_eq!(seconds.date_for_write(&later).unwrap(), "0.125000");
+    }
+    let local = "2024-06-15T12:45:00Z".parse().unwrap();
+    assert_eq!(Field::new("release","date").date_for_write(&local).unwrap(),"2024-06-15");
+    assert_eq!(Field::new("release","date_time").date_for_write(&local).unwrap(),"2024-06-15T12:45:00.000000+00:00");
+    let range = Field::raw("available",json!({"type":"date_range"}));
+    assert_eq!(range.date_for_write(&local).unwrap(),"2024-06-15");
+}
+
+#[tokio::test]
+async fn reverse_take_pages_one_snapshot_and_closes_its_latest_id() {
+    let (col, server) = fixture(vec![
+        json!({"id":"snapshot"}),
+        json!({"pit_id":"second","hits":{"hits":[{"_id":"four","_index":"movies","sort":[4]}]}}),
+        json!({"pit_id":"latest","hits":{"hits":[{"_id":"three","_index":"movies","sort":[3]}]}}),
+        json!({"succeeded":true,"num_freed":1})
+    ]);
+    let col = col.with_page_size(std::num::NonZeroUsize::new(1).unwrap());
+    let last = col.take(-2).await.unwrap();
+    assert_eq!(last.iter().map(|doc|doc.id.as_deref().unwrap()).collect::<Vec<_>>(), ["three","four"]);
+    let calls = server.join().unwrap();
+    assert!(calls[0].line.starts_with("POST /movies/_pit"));
+    assert_eq!(calls[1].lines()[0]["sort"], json!([{"_shard_doc":"desc"}]));
+    assert_eq!(calls[1].lines()[0]["pit"]["id"],"snapshot");
+    assert_eq!(calls[2].lines()[0]["search_after"], json!([4]));
+    assert_eq!(calls[2].lines()[0]["pit"]["id"],"second");
+    assert_eq!(calls[3].lines()[0]["id"],"latest");
+}
+
+#[tokio::test]
+async fn write_shapes_preserve_numeric_keys_nested_objects_and_ordered_lists() {
+    use sigmie::semantic::FieldKind;
+    let (col, server) = fixture(vec![ok("create","generated")]);
+    let props = Properties::new([
+        Field::new("metadata","flat_object"), Field::new("tags","keyword"),
+        Field::container("cast","nested",Properties::new([Field::new("actor","keyword"),Field::new("0","text")])),
+        Field::container("details","object",Properties::new([Field::new("ratings","integer")])),
+    ]);
+    let mut field = SemanticField::new("summary",[]);
+    field.kind = FieldKind::Combo(vec!["cast.actor".into()]);
+    let col = col.with_properties(props).with_semantic_fields([field]);
+    let mut source = json!({"metadata":{"0":"zero","color":"red"},"tags":["drama","noir"],
+        "details":{"ratings":[5,2]},"cast":[{"actor":"Ada"},{"actor":"Grace"},{"0":"zero"}]});
+    let stored = col.add(Document::new(source.clone())).await.unwrap();
+    source["summary"] = json!("Ada Grace");
+    assert_eq!(stored.source, source);
+    assert_eq!(server.join().unwrap()[0].lines()[1], source);
+}
+
+#[tokio::test]
+async fn collection_validates_calendar_date_and_datetime_shapes_before_dispatch() {
+    let (col, server) = fixture(vec![ok("create","first"),ok("create","second")]);
+    let col = col.with_properties(Properties::new([Field::new("birth_date","date"),Field::new("created_at","date_time")]))
+        .with_semantic_fields([]);
+    for invalid in [json!({"birth_date":"2023-04-07T12:38:29.000000Z"}), json!({"created_at":"2023-04-07"})] {
+        assert!(matches!(col.add(Document::new(invalid)).await,Err(sigmie::engine::Error::Validation(_))));
+    }
+    let source = json!({"birth_date":"2023-04-07","created_at":"2023-04-07T12:38:29.000000+00:00"});
+    assert_eq!(col.clone().add(Document::new(source.clone())).await.unwrap().source,source);
+    let col = col.with_properties(Properties::from_raw(&json!({
+        "released":{"type":"date","format":"MM/dd/yyyy","meta":{"type":"date"}},
+        "archived":{"type":"date","format":"epoch_millis","meta":{"type":"date_time"}}
+    })));
+    let custom = json!({"released":"06/15/2024","archived":1718459130123_i64});
+    col.add(Document::new(custom.clone())).await.unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].lines()[1],source);
+    assert_eq!(requests[1].lines()[1],custom);
+}
+
+#[tokio::test]
+async fn collection_reports_item_error_even_if_engine_returns_a_generated_id_and_201() {
+    let (col, server) = fixture(vec![json!({"items":[{"create":{"status":201,"_id":"1","_index":"movies",
+        "error":{"type":"write_failed","reason":"Write failed"}}}]})]);
+    let input = Document::new(json!({"title":"Matrix"}));
+    let err = col.add(input.clone()).await.unwrap_err();
+    assert_eq!(err.kind(),Some("write_failed"));
+    assert_eq!(err.reason(),Some("Write failed"));
+    assert!(input.id.is_none() && input.index.is_none());
+    assert_eq!(server.join().unwrap().len(),1);
+}
+
+#[tokio::test]
+async fn collection_batch_embeds_with_a_weight_read_from_a_nested_record() {
+    use sigmie::semantic::VectorField;
+    let (col,server) = fixture(vec![ok("create","generated")]);
+    let props = Properties::new([Field::new("title","text"),
+        Field::container("items","nested",Properties::new([Field::new("weight","integer")]))]);
+    let mut vector = VectorField::accuracy(1,2).unwrap();
+    vector.boosted_by=Some("items.weight".into());
+    vector.normalize=false;
+    let field=SemanticField::new("title",[vector]);
+    let key=field.named_vectors().next().unwrap().1;
+    let provider=std::sync::Arc::new(FixedProvider(Default::default()));
+    let col=col.with_properties(props).with_semantic_fields([field]).with_embedding_provider("default",provider);
+    let docs=std::collections::BTreeMap::from([("matrix",Document::new(json!({"title":"Matrix","items":[{"weight":2}]})))]);
+    col.merge(&docs.into_values().collect::<Vec<_>>()).await.unwrap();
+    let source=&server.join().unwrap()[0].lines()[1];
+    assert_eq!(source["_embeddings"]["title"][key],json!([6.,8.]));
+}

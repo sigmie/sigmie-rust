@@ -63,6 +63,9 @@ fn properties(row: &Value) -> Properties {
     }
 
     let mut properties = Properties::from_raw(&row["blueprint"]);
+    if let Some(path) = row["path"].as_str().filter(|p| !p.is_empty() && *p != "mappings") {
+        properties = if row["nested_path"].as_str() == Some(path) {properties.with_nested_scope(path)} else {properties.with_name(path)};
+    }
     mark(&mut properties, "", row["disjunctive"].as_array().unwrap());
     properties
 }
@@ -262,10 +265,31 @@ async fn php_parser_searches_replay_the_same_hits_and_facets() {
 
 #[test]
 fn php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax() {
-    let capture = capture();
+    check_parser_calls(&capture());
+}
+
+#[test]
+fn correctness_parser_contracts() {
+    let capture = serde_json::from_str(include_str!("../../parity/search/correctness-parsers.json")).unwrap();
+    check_parser_calls(&capture);
+}
+
+fn check_parser_calls(capture: &Value) {
     let mut failures = Vec::new();
     for row in capture["calls"].as_array().unwrap() {
-        let properties = properties(&capture["schemas"][row["schema"].as_str().unwrap()]);
+        let mut properties = properties(&capture["schemas"][row["schema"].as_str().unwrap()]);
+        // These upstream fields override PHP methods that Elasticsearch mappings cannot serialize.
+        match row["case"].as_str() {
+            Some("SearchCorrectnessTest::test_id_exact_filters_use_the_types_filter_field") => {
+                let field = properties.0[0].clone().with_filter_subfield("sortable");
+                properties.insert(field);
+            }
+            Some("SearchCorrectnessTest::test_custom_facet_receives_the_complete_parameter") => {
+                let field = properties.0[0].clone().with_facet_aggregation(|path, name| json!({name:{"terms":{"field":path}}}));
+                properties.insert(field);
+            }
+            _ => (),
+        }
         let input = row["input"].as_str().unwrap();
         let action = row["action"].as_str().unwrap();
         let parsed = match action {
@@ -279,10 +303,12 @@ fn php_parser_calls_cover_typed_operands_diagnostics_and_bucket_syntax() {
                 errors: p.selection_errors,
             }),
             "facet" => {
-                let selection = row["selection_input"]
-                    .as_str()
-                    .expect("capture the original facet selection");
-                parse_facets(&properties, input, selection).map(|p| Parsed {
+                let facet = if let Some(selection) = row["selection_input"].as_str() {
+                    parse_facets(&properties, input, selection)
+                } else {
+                    sigmie::search::parse_facets_with_filter(&properties, input, row["selection"].as_str().unwrap())
+                };
+                facet.map(|p| Parsed {
                     value: p.aggregations,
                     errors: p.errors,
                 })

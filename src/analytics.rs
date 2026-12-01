@@ -146,6 +146,26 @@ fn aggregation_name(name: &str) -> String {
     name.replace('%', "%25").replace('[', "%5B").replace(']', "%5D").replace('>', "%3E")
 }
 
+fn millis_window(bounds: &mut Value, field: &str) {
+    // Millisecond timelines contain discrete instants. Round both exclusive-window bounds upward.
+    if let Some(range) = bounds.pointer_mut("/range").and_then(|r| r.get_mut(field))
+        && let (Some(a), Some(b)) = (range["gte"].as_str(), range["lt"].as_str())
+        && let (Ok(a), Ok(b)) = (
+            chrono::DateTime::parse_from_rfc3339(a),
+            chrono::DateTime::parse_from_rfc3339(b),
+        )
+        && [a, b]
+            .iter()
+            .any(|d| d.timestamp_subsec_nanos() % 1_000_000 != 0)
+    {
+        let ceil = |d: chrono::DateTime<chrono::FixedOffset>| {
+            d.timestamp_millis() + i64::from(d.timestamp_subsec_nanos() % 1_000_000 != 0)
+        };
+        range["gte"] = json!(ceil(a));
+        range["lt"] = json!(ceil(b));
+        range["format"] = json!("epoch_millis");
+    }
+}
 fn window(name: &str, date_field: &str, from: &str, to: &str, aggs: Value) -> Value {
     let (a, b) = (date_format(from), date_format(to));
     let format = if a == b { a.to_owned() } else { format!("{a}||{b}") };

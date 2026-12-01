@@ -34,9 +34,26 @@ async fn schema_matches_the_php_oracle_and_each_tool_has_strict_json_arguments()
                 Field::new("note", "keyword"),
             ]),
         ),
+        Field::container(
+            "orders",
+            "nested",
+            Properties::new([Field::container(
+                "items",
+                "nested",
+                Properties::new([
+                    Field::new("sku", "keyword"),
+                    Field::container(
+                        "details",
+                        "object",
+                        Properties::new([Field::new("color", "keyword")]),
+                    ),
+                ]),
+            )]),
+        ),
     ]);
     let index = offline("products", properties);
-    let tools = IndexTools::new(&index)
+    let tools = index
+        .tools()
         .with_private_fields(["secret", "sections.note"])
         .with_field_description("title", "Public product title")
         .with_field_description("sections.note", "Internal annotation");
@@ -54,6 +71,8 @@ async fn schema_matches_the_php_oracle_and_each_tool_has_strict_json_arguments()
         "discover_filter_values_products",
         "describe_index_products",
         "name:desc",
+        "orders:{items:{sku:'value' AND details.color:'value'}}",
+        "- details.color [keyword]",
     ] {
         assert!(description.contains(line), "missing {line}");
     }
@@ -70,6 +89,13 @@ async fn schema_matches_the_php_oracle_and_each_tool_has_strict_json_arguments()
                 .all(|key| { schema["required"].as_array().unwrap().contains(&json!(key)) })
         );
     }
+    assert_eq!(
+        tools
+            .definitions()
+            .map(|definition| definition["name"].clone())
+            .collect::<Vec<_>>(),
+        IndexTool::ALL.map(|tool| json!(tools.name(tool))),
+    );
     let schema = tools.schema(IndexTool::Search);
     assert_eq!(schema["properties"]["query"]["type"], "string");
     assert_eq!(schema["properties"]["page"]["minimum"], 1);
@@ -355,7 +381,7 @@ async fn tool_response_errors_do_not_echo_the_server_scope() {
     let (index, server) = scripted(
         vec![
             json!({"timed_out":true}),
-            json!({"error":{"type":"parse_exception","reason":"at [Source: tenant:'server-secret']"},"status":400}),
+            json!({"error":{"root_cause":[{"reason":"tenant:'server-secret' at [Source: request body]"}]},"status":400}),
         ],
         properties,
     );
@@ -373,6 +399,34 @@ async fn tool_response_errors_do_not_echo_the_server_scope() {
     );
     assert!(!error.to_string().contains("server-secret"));
     assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn unscoped_tool_errors_report_cluster_reasons_as_valid_json() {
+    // AiApisTest::an_elasticsearch_reason_is_the_tool_error
+    // AiApisTest::test_string_cluster_error_returns_its_reason
+    // AiApisTest::a_tool_error_with_invalid_utf8_is_json
+    let invalid_bytes = [b'b', b'a', b'd', b' ', 0xb1];
+    let (index, server) = scripted(
+        vec![
+            json!({"error":{"root_cause":[{"type":"parsing_exception","reason":"0 at [Source: encoded body]"}],"reason":"alternative"},"status":400}),
+            json!({"error":"Index is closed","status":400}),
+            json!({"error":String::from_utf8_lossy(&invalid_bytes),"status":400}),
+        ],
+        Properties::default(),
+    );
+    let tools = index.tools();
+    for reason in ["0", "Index is closed", "bad �"] {
+        let response = tools.handle(IndexTool::Search, &json!({"query":""})).await;
+        assert_eq!(
+            response["error"],
+            format!(
+                "{reason} Check the field names and the filter/sort syntax in this tool's description, then try again."
+            )
+        );
+        assert!(serde_json::from_str::<Value>(&response.to_string()).is_ok());
+    }
+    assert_eq!(server.join().unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -586,6 +640,9 @@ async fn elasticsearch_tools_search_get_sample_and_discover_only_scoped_data() {
         zero,
         scoped_values,
         keyword,
+        parent_facets,
+        capped,
+        schema,
     ] = result.unwrap();
     assert_eq!(search["total"], 2);
     assert_eq!(
@@ -598,6 +655,33 @@ async fn elasticsearch_tools_search_get_sample_and_discover_only_scoped_data() {
         json!({
             "total":1,"items":[{"_offset":1, "kind":"note", "body":"Bikes"}]
         })
+    );
+    assert_eq!(parent_facets["total"], 1);
+    assert_eq!(
+        parent_facets["facets"]["sections.kind"],
+        json!({"intro":1,"note":1})
+    );
+    assert_eq!(capped["hits"][0]["_matches"]["sections"]["total"], 2);
+    assert_eq!(
+        capped["hits"][0]["_matches"]["sections"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(schema["index"], name);
+    let sections = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["name"] == "sections")
+        .unwrap();
+    assert!(
+        sections["subfields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|field| field["name"] == "kind")
     );
     assert_eq!(
         get.as_array()
@@ -643,7 +727,7 @@ async fn live_requests(
     client: Client,
     name: &str,
     properties: Properties,
-) -> Result<[Value; 13], Error> {
+) -> Result<[Value; 16], Error> {
     let documents = [
         ("7", "allowed", "North", 12, 12.0, "Green basket"),
         ("8", "allowed", "South", 20, 0.0, "Red bike"),
@@ -734,6 +818,18 @@ async fn live_requests(
         "query":"Green basket", "sort":null, "filters":null, "facets":null, "facet_filters":null,
         "per_page":null, "page":null, "fields":null, "matches":null
     })).await?;
+    let parent_facets = tools
+        .result(
+            IndexTool::Search,
+            &json!({
+                "query":"","facets":"sections.kind","facet_filters":"brand:'North'"
+            }),
+        )
+        .await?;
+    let capped = tools.result(IndexTool::Search,&json!({
+        "query":"","filters":"sections:{kind:*}","sort":"price:asc","matches":"sections.kind:9, sections.body:1"
+    })).await?;
+    let schema = tools.result(IndexTool::Describe, &json!({})).await?;
     Ok([
         search,
         matches,
@@ -748,5 +844,8 @@ async fn live_requests(
         zero,
         scoped_values,
         keyword,
+        parent_facets,
+        capped,
+        schema,
     ])
 }

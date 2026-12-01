@@ -8,6 +8,24 @@ pub enum Period {
 }
 
 impl Period {
+    /// Return the preceding calendar period, or an equal elapsed duration for rolling windows.
+    pub fn previous_start(self, from: DateTime<Tz>, to: DateTime<Tz>) -> Option<DateTime<Tz>> {
+        use Period::*;
+        let prior = match self {
+            ThisWeek | LastWeek => Some(ThisWeek),
+            ThisMonth | LastMonth => Some(ThisMonth),
+            ThisQuarter | LastQuarter => Some(ThisQuarter),
+            ThisYear | LastYear => Some(ThisYear),
+            _ => None,
+        };
+        if let Some(period) = prior {
+            let previous_day = from.checked_sub_signed(chrono::Duration::nanoseconds(1))?;
+            Some(period.resolve(previous_day)?.0)
+        } else {
+            from.checked_sub_signed(to - from)
+        }
+    }
+
     /// Resolve both local calendar boundaries separately, including at a timezone transition.
     pub fn resolve(self, now: DateTime<Tz>) -> Option<(DateTime<Tz>, DateTime<Tz>)> {
         use Period::*;

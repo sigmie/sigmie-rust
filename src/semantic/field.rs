@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use serde_json::{Value, json};
-use crate::vector::{average, normalize};
 use super::{Result, SemanticEngine, SemanticError};
+use crate::vector::{average, normalize};
+use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Similarity {
@@ -57,9 +57,20 @@ impl Strategy {
     }
 
     pub fn format(self, vectors: &[Vec<f64>], normalized: bool) -> Result<Value> {
-        let format = |vector: &[f64]| if normalized { normalize(vector) } else { vector.to_vec() };
+        let format = |vector: &[f64]| {
+            if normalized {
+                normalize(vector)
+            } else {
+                vector.to_vec()
+            }
+        };
         match self {
-            Self::ScriptScore => Ok(Value::Array(vectors.iter().map(|v| json!({"vector": format(v)})).collect())),
+            Self::ScriptScore => Ok(Value::Array(
+                vectors
+                    .iter()
+                    .map(|v| json!({"vector": format(v)}))
+                    .collect(),
+            )),
             Self::Average if vectors.len() > 1 => {
                 let samples: Vec<_> = vectors.iter().map(Vec::as_slice).collect();
                 Ok(json!(format(&average(&samples)?)))
@@ -111,15 +122,38 @@ impl Default for VectorField {
 
 impl VectorField {
     pub fn accuracy(level: u8, dimensions: usize) -> Result<Self> {
-        if !(1..=7).contains(&level) || dimensions == 0 {
-            return Err(SemanticError::Configuration("Accuracy must be 1 through 7 with positive dimensions.".into()));
+        if dimensions == 0 {
+            return Err(SemanticError::Configuration(
+                "Dimensions must be positive.".into(),
+            ));
         }
-        Ok(Self { accuracy: Some(level), dimensions, ..Self::default() })
+        if !(1..=7).contains(&level) {
+            return Err(SemanticError::Configuration(
+                "Accuracy level must be between 1 and 7.".into(),
+            ));
+        }
+        Ok(Self {
+            accuracy: Some(level),
+            dimensions,
+            ..Self::default()
+        })
     }
 
     pub fn index_type(&mut self, kind: &str) -> Result<&mut Self> {
-        if !matches!(kind, "hnsw" | "int8_hnsw" | "int4_hnsw" | "bbq_hnsw" | "flat" | "int8_flat" | "int4_flat" | "bbq_flat") {
-            return Err(SemanticError::Configuration(format!("Unknown vector index type {kind}.")));
+        if !matches!(
+            kind,
+            "hnsw"
+                | "int8_hnsw"
+                | "int4_hnsw"
+                | "bbq_hnsw"
+                | "flat"
+                | "int8_flat"
+                | "int4_flat"
+                | "bbq_flat"
+        ) {
+            return Err(SemanticError::Configuration(format!(
+                "Unknown vector index type {kind}."
+            )));
         }
         self.index_type = kind.to_owned();
         Ok(self)
@@ -155,7 +189,11 @@ impl VectorField {
             (_, index) if index.ends_with("flat") => format!("{index}_dims{dims}"),
             (_, index) => format!("{index}_m{m}_efc{efc}_dims{dims}"),
         };
-        format!("{prefix}_{}_{}", self.effective_similarity(kind).elasticsearch_name(), strategy.suffix())
+        format!(
+            "{prefix}_{}_{}",
+            self.effective_similarity(kind).elasticsearch_name(),
+            strategy.suffix()
+        )
     }
 
     fn graph_parameters(&self) -> (usize, usize) {
@@ -176,17 +214,27 @@ impl VectorField {
         };
 
         (
-            self.m.unwrap_or(((m as f64 * scale).round() as usize).min(64)),
-            self.ef_construction.unwrap_or(((ef as f64 * scale).round() as usize).min(500)),
+            self.m
+                .unwrap_or(((m as f64 * scale).round() as usize).min(64)),
+            self.ef_construction
+                .unwrap_or(((ef as f64 * scale).round() as usize).min(500)),
         )
     }
 
     pub(super) fn validate_engine(&self, engine: SemanticEngine) -> Result<()> {
         if self.dimensions == 0 {
-            return Err(SemanticError::Configuration("Vector dimensions must be positive.".into()));
+            return Err(SemanticError::Configuration(
+                "Vector dimensions must be positive.".into(),
+            ));
         }
-        if engine == SemanticEngine::OpenSearch && self.strategy() != Strategy::ScriptScore && self.index_type != "hnsw" {
-            return Err(SemanticError::Configuration(format!("OpenSearch does not support the {} vector index type.", self.index_type)));
+        if engine == SemanticEngine::OpenSearch
+            && self.strategy() != Strategy::ScriptScore
+            && self.index_type != "hnsw"
+        {
+            return Err(SemanticError::Configuration(format!(
+                "OpenSearch does not support the {} vector index type.",
+                self.index_type
+            )));
         }
         Ok(())
     }
@@ -194,8 +242,10 @@ impl VectorField {
     pub fn mapping(&self, kind: &FieldKind, engine: SemanticEngine) -> Result<Value> {
         self.validate_engine(engine)?;
         let mut similarity = self.effective_similarity(kind);
-        if engine == SemanticEngine::Elasticsearch && similarity == Similarity::DotProduct
-            && (!self.normalize || self.boosted_by.is_some()) {
+        if engine == SemanticEngine::Elasticsearch
+            && similarity == Similarity::DotProduct
+            && (!self.normalize || self.boosted_by.is_some())
+        {
             similarity = Similarity::MaxInnerProduct;
         }
         let dims = self.dimensions;
@@ -235,7 +285,12 @@ pub struct SemanticField {
 
 impl SemanticField {
     pub fn new(path: impl Into<String>, vectors: impl IntoIterator<Item = VectorField>) -> Self {
-        Self { path: path.into(), kind: FieldKind::Text, vectors: vectors.into_iter().collect(), weight: 1.0 }
+        Self {
+            path: path.into(),
+            kind: FieldKind::Text,
+            vectors: vectors.into_iter().collect(),
+            weight: 1.0,
+        }
     }
 
     pub fn named_vectors(&self) -> impl Iterator<Item = (&VectorField, String)> {
@@ -244,7 +299,11 @@ impl SemanticField {
             let name = vector.name(&self.kind);
             let occurrence = occurrences.entry(name.clone()).or_insert(0_u32);
             *occurrence += 1;
-            let name = if *occurrence == 1 { name } else { format!("{name}_{occurrence}") };
+            let name = if *occurrence == 1 {
+                name
+            } else {
+                format!("{name}_{occurrence}")
+            };
             (vector, name)
         })
     }
@@ -265,4 +324,100 @@ pub fn embedding_mapping(fields: &[SemanticField], engine: SemanticEngine) -> Re
         }
     }
     Ok(root)
+}
+
+impl FieldKind {
+    fn metadata_name(&self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Image => "image",
+            Self::Completion => "completion",
+            Self::Combo(_) => "combo",
+        }
+    }
+}
+
+impl VectorField {
+    fn definition(&self, kind: &FieldKind) -> Value {
+        json!({
+            "accuracy":self.accuracy, "dimensions":self.dimensions,
+            "similarity":self.similarity.map(Similarity::elasticsearch_name),
+            "index_type":self.index_type, "m":self.m, "ef_construction":self.ef_construction,
+            "api":self.api, "search_api":self.search_api, "boosted_by":self.boosted_by,
+            "normalize":self.normalize, "field_type":kind.metadata_name()
+        })
+    }
+}
+
+/// Apply embedding storage and its native field definitions to one index body.
+pub(crate) fn author_mapping(
+    mapping: &mut Value,
+    properties: &crate::search::Properties,
+    fields: &[SemanticField],
+    engine: SemanticEngine,
+) -> Result<()> {
+    use serde_json::Map;
+    use std::collections::{BTreeMap, HashSet};
+
+    let mut seen = HashSet::new();
+    let mut definitions: BTreeMap<String, Value> = mapping["_meta"]["_sigmie_fields"]["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|definition| {
+            Some((definition["path"].as_str()?.to_owned(), definition.clone()))
+        })
+        .collect();
+
+    for field in fields {
+        let (mapped, _) = properties.resolve(&field.path).ok_or_else(|| {
+            SemanticError::Configuration(format!(
+                "Semantic field '{}' has no mapped source property.",
+                field.path
+            ))
+        })?;
+        if !seen.insert(&field.path) || !field.weight.is_finite() {
+            return Err(SemanticError::Configuration(format!(
+                "Invalid or duplicate semantic field '{}'.",
+                field.path
+            )));
+        }
+        let mut definition = json!({
+            "path":field.path, "kind":field.kind.metadata_name(), "weight":field.weight,
+            "vectors":field.vectors.iter().map(|vector| vector.definition(&field.kind)).collect::<Vec<_>>(),
+        });
+        if let FieldKind::Combo(sources) = &field.kind {
+            definition["combo"] = json!({"name":mapped.name,"sources":sources});
+        }
+        definitions.insert(field.path.clone(), definition);
+    }
+
+    fn extend(target: &mut Value, source: Value) {
+        let Value::Object(mut source) = source else {
+            return;
+        };
+        let Some(Value::Object(children)) = source.remove("properties") else {
+            return;
+        };
+        if !target["properties"].is_object() {
+            target["properties"] = Value::Object(Map::new());
+        }
+        let target = target["properties"].as_object_mut().unwrap();
+        for (name, field) in children {
+            match target.entry(name) {
+                serde_json::map::Entry::Vacant(slot) => {
+                    slot.insert(field);
+                }
+                serde_json::map::Entry::Occupied(slot) => extend(slot.into_mut(), field),
+            }
+        }
+    }
+
+    extend(
+        &mut mapping["properties"]["_embeddings"],
+        embedding_mapping(fields, engine)?,
+    );
+    let fields = definitions.into_values().collect::<Vec<_>>();
+    mapping["_meta"]["_sigmie_fields"] = json!({"version":1,"fields":fields});
+    Ok(())
 }

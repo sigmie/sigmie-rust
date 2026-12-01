@@ -213,6 +213,19 @@ impl<'a> Search<'a> {
         Ok((result, formatted))
     }
 
+    /// Fetch and validate the engine response, then pass it to a custom formatter.
+    pub async fn execute_with<T>(
+        &self,
+        client: &crate::engine::Client,
+        index: &str,
+        formatter: impl FnOnce(&crate::engine::SearchResponse) -> T,
+    ) -> Result<T, crate::engine::Error> {
+        let bound = self.bound_to(client.engine());
+        let plan = bound.compile(false).map_err(crate::engine::Error::Validation)?;
+        let response = client.search(index, &plan.request.value).await?;
+        Ok(formatter(&response))
+    }
+
     /// Scan a stable index snapshot from its first hit, independently of display pagination.
     pub async fn lazy(&self, client: &crate::engine::Client, index: &str, chunk: usize)
         -> Result<SearchHits, crate::engine::Error>

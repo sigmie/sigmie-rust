@@ -11,33 +11,45 @@ impl super::Field {
         let formats = self.mapping["format"]
             .as_str()
             .unwrap_or("strict_date_optional_time");
-        for format in formats.split("||") {
-            let pattern = match format {
-                "epoch_second" => return Ok(json!(value.timestamp())),
-                "epoch_millis" => return Ok(json!(value.timestamp_millis())),
-                "strict_date_optional_time"
-                | "strict_date_optional_time_nanos"
-                | "date_optional_time" => {
-                    if self.kind() == "date_time"
-                        || (self.kind() == "date" && self.mapping["meta"]["type"] != "date")
-                    {
-                        "%Y-%m-%dT%H:%M:%S%.6f%:z"
-                    } else {
-                        "%Y-%m-%d"
-                    }
-                }
-                "date" | "strict_date" | "yyyy-MM-dd" | "uuuu-MM-dd" | "strict_year_month_day" => {
-                    "%Y-%m-%d"
-                }
-                "yyyy" | "uuuu" | "strict_year" => "%Y",
-                "dd/MM/yyyy" | "dd/MM/uuuu" => "%d/%m/%Y",
-                "MM/dd/yyyy" => "%m/%d/%Y",
-                "yyyy/MM/dd" => "%Y/%m/%d",
-                _ => continue,
-            };
+        let is_datetime = self.kind() == "date_time"
+            || (self.kind() == "date" && self.mapping["meta"]["type"] != "date");
+        let first = formats.split("||").next().unwrap_or("");
+        let calendar = match first {
+            "dd/MM/yyyy" | "dd/MM/uuuu" => Some("%d/%m/%Y"),
+            "MM/dd/yyyy" => Some("%m/%d/%Y"),
+            "yyyy/MM/dd" => Some("%Y/%m/%d"),
+            "yyyy-MM-dd" | "uuuu-MM-dd" => Some("%Y-%m-%d"),
+            "yyyy" | "uuuu" | "strict_year" => Some("%Y"),
+            _ => None,
+        };
+        if let Some(pattern) = calendar {
             return Ok(json!(value.format(pattern).to_string()));
         }
-        Err(format!("Field {} has no supported date format.", self.name))
+        let accepts_iso = formats.split("||").any(|format| {
+            matches!(format, "strict_date_optional_time" | "strict_date_optional_time_nanos" | "date_optional_time")
+                || (!is_datetime && matches!(format, "date" | "strict_date" | "yyyy-MM-dd" | "uuuu-MM-dd"))
+        });
+        if !accepts_iso {
+            match formats.split("||").find(|format| matches!(*format, "epoch_second" | "epoch_millis")) {
+                Some("epoch_millis") => return Ok(json!(value.timestamp_millis())),
+                Some("epoch_second") => {
+                    let seconds = value.timestamp();
+                    let micros = value.timestamp_subsec_micros();
+                    if micros == 0 { return Ok(json!(seconds)); }
+                    // Epoch seconds use a decimal string to preserve microseconds before and after 1970.
+                    let total = i128::from(seconds) * 1_000_000 + i128::from(micros);
+                    let sign = if total < 0 { "-" } else { "" };
+                    let magnitude = total.abs();
+                    return Ok(json!(format!("{sign}{}.{:06}", magnitude / 1_000_000, magnitude % 1_000_000)));
+                }
+                _ => {}
+            }
+        }
+        if is_datetime {
+            Ok(json!(super::aggregation::date_string(*value)))
+        } else {
+            Ok(json!(value.format("%Y-%m-%d").to_string()))
+        }
     }
 }
 

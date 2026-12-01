@@ -86,6 +86,84 @@ pub fn parse_facets(props: &Properties, facets: &str, selection: &str) -> Result
         fields,
     })
 }
+/// Build facet buckets from a full filter expression, including explicit AND and OR clauses.
+pub fn parse_facets_with_filter(props: &Properties, facets: &str, filter: &str) -> Result<Facets, String> {
+    let mut result = parse_facets(props, facets, "")?;
+    for field in &result.fields {
+        let parsed = super::parse_filter_for_facet(props, filter, field)?;
+        result.errors.extend(parsed.errors);
+        let bucket = &mut result.aggregations[field];
+        let Some((_, Some(target))) = props.resolve(field) else {
+            bucket["filter"] = parsed.value;
+            continue;
+        };
+        let mut scopes = BTreeMap::<String, Vec<Value>>::new();
+        scopes.entry(target.to_owned()).or_default();
+        let clauses = &parsed.value["bool"]["must"];
+        let conjuncts = if clauses.as_array().is_some_and(|v| v.len() > 1)
+            && parsed.value["bool"].get("must_not").is_none() {
+            clauses.as_array().unwrap().iter().cloned().map(|q| must(vec![q])).collect()
+        } else {
+            vec![parsed.value]
+        };
+        for mut query in conjuncts {
+            let mut scope = Some(target);
+            filter_leaf_scopes(&query, props, &mut scope);
+            let scope = scope.unwrap_or("");
+            trim_nested_wrappers(&mut query, scope);
+            scopes.entry(scope.to_owned()).or_default().push(query);
+        }
+        let mut inner = bucket["aggs"][field]["aggs"].take();
+        let outermost = scopes.keys().next().cloned().unwrap();
+        for (scope, mut clauses) in scopes.into_iter().rev() {
+            let query = match clauses.len() {
+                0 => must(vec![match_all()]),
+                1 => clauses.pop().unwrap(),
+                _ => must(clauses),
+            };
+            let name = if scope.is_empty() || scope == target { field.as_str() } else { "_nested" };
+            inner = json!({name:{"filter":query,"aggs":inner}});
+            if !scope.is_empty() {
+                let name = if scope == outermost { field.as_str() } else { "_nested" };
+                inner = json!({name:{"nested":{"path":scope},"aggs":inner}});
+            }
+        }
+        *bucket = inner[field].take();
+    }
+    Ok(result)
+}
+
+fn filter_leaf_scopes<'a>(query: &Value, properties: &Properties, common: &mut Option<&'a str>) {
+    if let Some(q) = query.pointer("/nested/query") {
+        filter_leaf_scopes(q, properties, common);
+    } else if let Some(clauses) = query["bool"].as_object() {
+        for clause in clauses.values().filter_map(Value::as_array).flatten() {
+            filter_leaf_scopes(clause, properties, common);
+        }
+    } else if query.get("match_all").is_none() && query.get("match_none").is_none() {
+        let field = query.pointer("/exists/field").and_then(Value::as_str).or_else(||
+            query.as_object()?.values().next()?.as_object()?.keys().find(|k| k.as_str() != "boost").map(String::as_str));
+        let leaf = field.and_then(|f| properties.resolve(f)).and_then(|(_, n)| n);
+        while let Some(scope) = *common {
+            if leaf.is_some_and(|path| path == scope || path.strip_prefix(scope).is_some_and(|rest| rest.starts_with('.'))) { break; }
+            *common = properties.resolve(scope).and_then(|(_, parent)| parent);
+        }
+    }
+}
+
+fn trim_nested_wrappers(query: &mut Value, scope: &str) {
+    if let Some(path) = query.pointer("/nested/path").and_then(Value::as_str) {
+        if scope == path || scope.strip_prefix(path).is_some_and(|rest| rest.starts_with('.')) {
+            *query = query["nested"]["query"].take();
+            trim_nested_wrappers(query, scope);
+        }
+    } else if let Some(clauses) = query.get_mut("bool").and_then(Value::as_object_mut) {
+        for clause in clauses.values_mut().filter_map(Value::as_array_mut).flatten() {
+            trim_nested_wrappers(clause, scope);
+        }
+    }
+}
+
 fn scope_query(props: &Properties, items: &[String], scope: &str) -> Result<Value, String> {
     if items.is_empty() {
         return Ok(must(vec![match_all()]));
@@ -205,6 +283,9 @@ fn bucket_count(nested: bool, b: &mut Value) {
     }
 }
 fn buckets(f: &Field, path: &str, p: &str, nested: bool) -> Result<Value, String> {
+    if let Some(factory) = f.facet_aggregation {
+        return Ok(factory(path, p));
+    }
     let unsupported = || format!("The field '{path}' does not support facets.");
     if f.mapping["doc_values"] == false
         || f.keyword_subfield()

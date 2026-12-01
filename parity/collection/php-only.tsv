@@ -1,0 +1,8 @@
+php_case	reason	rust_equivalent
+AliveCollectionCorrectnessTest::a_document_field_supports_property_isset_and_unset	PHP magic property access.	Use Document::get and the JSON object field API to inspect or remove a value.
+AliveCollectionCorrectnessTest::appending_source_entries_keeps_each_value	Appending a numeric offset to a PHP array with named object keys.	Rust document sources are JSON objects. Insert the intended field name into the source map.
+AliveCollectionCorrectnessTest::test_contract_array_access_accepts_named_offsets_and_values	Checks PHP named arguments on ArrayAccess.	Construct Document::with_id and call add or remove.
+AliveCollectionCorrectnessTest::test_contract_collection_accepts_named_documents	Checks a PHP named method argument.	Collection::merge accepts a slice and the empty slice succeeds without an engine request.
+AliveCollectionTest::index_interfaces	Checks the Countable, ArrayAccess and IteratorAggregate PHP interfaces.	Use count, get, add, remove and a snapshot cursor in async Rust.
+AliveCollectionTest::test_backed_enum_values_are_written_like_their_json_value	Checks PHP BackedEnum conversion inside a heterogeneous PHP document.	Convert application enums to their serde JSON representation before building Document; combo fields read that stored JSON value.
+AliveCollectionCorrectnessTest::test_literal_dotted_date_leaves_an_unmapped_prefix_untouched	Compares an unmapped native Carbon object by identity with a mapped Carbon object after conversion.	Encode the mapped field with Field::date_for_write; JSON source values carry no Carbon object identity.

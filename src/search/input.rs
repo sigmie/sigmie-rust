@@ -75,3 +75,45 @@ impl<'a> SearchInput<'a> {
         }
     }
 }
+
+
+/// Request parameters shared between a search and an application response formatter.
+#[derive(Clone, Debug)]
+pub struct FormatterParameters {
+    pub queries: Vec<String>,
+    pub filters: String,
+    pub sort: String,
+    pub facets: String,
+    pub size: usize,
+    pub from: usize,
+    pub meta: serde_json::Value,
+}
+
+impl Default for FormatterParameters {
+    fn default() -> Self {
+        Self {
+            queries: Vec::new(), filters: String::new(), sort: String::new(), facets: String::new(),
+            size: 20, from: 0, meta: serde_json::json!([]),
+        }
+    }
+}
+
+impl FormatterParameters {
+    pub fn search<'a>(&self, properties: &'a super::Properties) -> super::Search<'a> {
+        let mut search = super::Search::new(properties);
+        for query in &self.queries { search.query(query); }
+        search.filters.clone_from(&self.filters);
+        search.sort.clone_from(&self.sort);
+        search.facets.clone_from(&self.facets);
+        search.size = self.size;
+        search.offset(self.from);
+        search
+    }
+
+    pub fn to_raw(&self) -> serde_json::Value {
+        serde_json::json!({
+            "queryStrings":self.queries, "filterString":self.filters, "sortString":self.sort,
+            "facetString":self.facets, "size":self.size, "from":self.from, "meta":self.meta,
+        })
+    }
+}

@@ -12,12 +12,28 @@ SIGMIE_TEST_ELASTICSEARCH=http://127.0.0.1:9200 cargo run --example catalog
 
 The example requires permission to create, write, search, and delete an index on that endpoint.
 
-## Verify the port
+## Use an index
 
-Run `cargo test --all-targets` for the offline tests. Live tests are marked ignored and require a disposable engine. For example:
+`SigmieIndex` binds a name and a field blueprint to a client. Its collection validates writes against that blueprint. Its search builder uses the same fields for filtering, sorting and facets. The catalog example runs this query against the documents it just indexed.
 
-```sh
-SIGMIE_TEST_ELASTICSEARCH=http://127.0.0.1:9200 cargo test --test engine_live elasticsearch_collection_and_search_contract -- --ignored
+```rust
+let hits = catalog.find(|search| {
+    search.query("Trail");
+    search.filters = "brand:Summit".into();
+}).await?;
 ```
 
-The [PHPUnit inventory](parity/phpunit-cases.txt) records the source cases. The [engine](parity/engine/README.md), [semantic search](parity/semantic/README.md), [search](parity/search/cases.tsv), and [analytics](parity/analytics/cases.tsv) records identify the behaviors checked so far.
+For semantic search, register the vector definitions and embedding providers on the index before calling `create`. The same configuration is available to `collect` and `prepare_semantic_search`. The crate also exposes stored search templates, batched search, analytics dashboards, and AI search tools.
+
+## Verify the port
+
+Run the offline suite with `cargo test --locked --all-targets`. To include tests that exercise actual writes, index rebuilds and stored scripts, set both disposable engine endpoints. The analytics tests use `SIGMIE_TEST_URL` for Elasticsearch.
+
+```sh
+SIGMIE_TEST_URL=http://127.0.0.1:9200 \
+SIGMIE_TEST_ELASTICSEARCH=http://127.0.0.1:9200 \
+SIGMIE_TEST_OPENSEARCH=http://127.0.0.1:9201 \
+cargo test --locked --all-targets -- --include-ignored
+```
+
+The [PHPUnit inventory](parity/phpunit-cases.txt) pins the upstream cases. Run `php parity/status.php` for counts by suite, or `php parity/status.php --open` for individual cases. A mapping identifies the Rust check and its exercised behavior. The [search](parity/search/README.md), [engine](parity/engine/README.md), [semantic](parity/semantic/README.md), [collection](parity/collection/README.md), and [analytics](parity/analytics/cases.tsv) records provide the fixtures and verification details.

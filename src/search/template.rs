@@ -90,7 +90,7 @@ impl<'a> SearchTemplate<'a> {
 
     pub fn source(&self) -> Result<String, String> {
         let mut defaults = self.search.clone();
-        if defaults.autocomplete_prefix.is_some() {
+        if defaults.autocompletion {
             defaults.autocomplete_prefix = Some(INPUT.into());
         }
         let fixed_filters = std::mem::take(&mut defaults.filter_clauses);

@@ -9,6 +9,8 @@ pub mod context;
 
 pub mod collection;
 mod index;
-pub use index::SigmieIndex;
+pub use index::{Provider, Sigmie, SigmieIndex};
 
 pub mod ai;
+
+pub mod testing;

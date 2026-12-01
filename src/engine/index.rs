@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -127,9 +127,13 @@ impl Client {
     }
 
     pub async fn get_index(&self, index: &str) -> Result<Option<Value>, Error> {
+        self.get_index_with_params(index, &[]).await
+    }
+
+    pub async fn get_index_with_params(&self, index: &str, params: &[(&str, &str)]) -> Result<Option<Value>, Error> {
         require_target(index)?;
         index_lookup(
-            self.send(Method::GET, &target(index, "")?, &[], Body::Empty)
+            self.send(Method::GET, &target(index, "")?, params, Body::Empty)
                 .await,
         )
     }
@@ -138,6 +142,27 @@ impl Client {
         let path = format!("/{}", segment(index, false)?);
         let response = self.send(Method::DELETE, &path, &[], Body::Empty).await?;
         acknowledged(response).map(drop)
+    }
+
+    /// Resolve literal index names and aliases, then delete each physical index once.
+    pub async fn delete_indices(&self, targets: &[&str]) -> Result<(), Error> {
+        let mut physical = BTreeSet::new();
+        for &target in targets {
+            super::literal_name(target)?;
+            if let Some(raw) = self.get_index(target).await? {
+                for (name, metadata) in super::lifecycle::decode_indices(raw)? {
+                    super::literal_name(&name)?;
+                    if name != target && !metadata["aliases"][target].is_object() {
+                        return Err(Error::InvalidResponse("index does not match the requested name or alias"));
+                    }
+                    physical.insert(name);
+                }
+            }
+        }
+        for name in physical {
+            self.remove_deleted_index(&name).await?;
+        }
+        Ok(())
     }
 
     pub async fn refresh(&self, index: &str) -> Result<(), Error> {

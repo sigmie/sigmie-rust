@@ -200,9 +200,8 @@ impl IndexRebuild {
             remove_alias(self.name(), &self.promotion.pending_marker()),
             add_alias(self.name(), &aborted, json!({"is_hidden": true})),
         ]).await {
-            Err(error) if matches!(error.kind(), Some(
-                "aliases_not_found_exception" | "index_not_found_exception"
-            )) => {}
+            Err(error) if error.kind() == Some("index_not_found_exception") => return Ok(()),
+            Err(error) if error.kind() == Some("aliases_not_found_exception") => {}
             result => result?,
         }
         self.client.remove_marked_index(self.name(), &aborted).await

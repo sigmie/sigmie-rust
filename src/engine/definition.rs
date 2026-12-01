@@ -53,8 +53,12 @@ impl IndexDefinition {
     }
 
     /// Apply one setting after the current definition, regardless of its index prefix.
+    /// A null shard or replica count leaves the configured count in place.
     pub fn with_setting(mut self, name: &str, value: Value) -> Result<Self, Error> {
         let name = name.strip_prefix("index.").unwrap_or(name);
+        if value.is_null() && matches!(name, "number_of_shards" | "number_of_replicas") {
+            return Ok(self);
+        }
         insert_setting(&mut self.settings, name, &value);
         Self::new(&Value::Object(self.settings), &self.mappings)
     }
@@ -64,7 +68,11 @@ impl IndexDefinition {
     pub fn matches(&self, raw: &Value) -> bool {
         let actual = normalized_settings(&raw["settings"]);
         self.settings.iter().all(|(key, expected)| {
-            actual.get(key).is_some_and(|value| same_setting(expected, value))
+            actual.get(key).map_or_else(
+                || (expected == false || expected == "false")
+                    && (CONTENT_BLOCKS.contains(&key.as_str()) || METADATA_BLOCKS.contains(&key.as_str())),
+                |value| same_setting(expected, value),
+            )
         }) && comparable_mapping(&self.mappings) == comparable_mapping(&raw["mappings"])
     }
 
@@ -88,15 +96,35 @@ fn comparable_mapping(mapping: &Value) -> Map<String, Value> {
             meta.remove(key);
         }
     }
-    for key in ["properties", "_meta"] {
-        if mapping.get(key).and_then(Value::as_object).is_some_and(Map::is_empty) {
-            mapping.remove(key);
-        }
+    if mapping.get("_meta").and_then(Value::as_object).is_some_and(Map::is_empty) {
+        mapping.remove("_meta");
     }
+    normalize_mapping_fields(&mut mapping);
     mapping
 }
 
-fn same_setting(expected: &Value, actual: &Value) -> bool {
+fn normalize_mapping_fields(mapping: &mut Map<String, Value>) {
+    for key in ["properties", "fields"] {
+        if let Some(fields) = mapping.get_mut(key).and_then(Value::as_object_mut) {
+            if fields.is_empty() {
+                mapping.remove(key);
+            } else {
+                fields.values_mut().filter_map(Value::as_object_mut).for_each(normalize_mapping_fields);
+            }
+        }
+    }
+    // Elasticsearch returns implicit defaults on search-as-you-type fields.
+    if mapping.get("type").is_some_and(|kind| kind == "search_as_you_type") {
+        if mapping.get("max_shingle_size").is_some_and(|size| size == 3) {
+            mapping.remove("max_shingle_size");
+        }
+        if mapping.get("doc_values").is_some_and(|value| value == false) {
+            mapping.remove("doc_values");
+        }
+    }
+}
+
+pub(crate) fn same_setting(expected: &Value, actual: &Value) -> bool {
     if expected == actual {
         return true;
     }
@@ -113,7 +141,7 @@ fn same_setting(expected: &Value, actual: &Value) -> bool {
     }
 }
 
-pub(super) fn normalized_settings(settings: &Value) -> Map<String, Value> {
+pub(crate) fn normalized_settings(settings: &Value) -> Map<String, Value> {
     let mut normalized = Map::new();
     if let Some(nested) = settings["index"].as_object() {
         for (key, value) in nested {

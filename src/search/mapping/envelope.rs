@@ -104,15 +104,12 @@ impl Mappings {
                 .map(vectors::restore_definition)
                 .collect::<Result<Vec<_>, _>>()?;
             let mut field = SemanticField::new(path, vectors);
-            field.kind = if let Some(sources) = mapped.combo_sources() {
-                FieldKind::Combo(sources.to_vec())
-            } else {
-                match mapped.kind() {
-                    "image" => FieldKind::Image,
-                    "completion" => FieldKind::Completion,
-                    _ => FieldKind::Text,
-                }
+            field.kind = match definition["kind"].as_str() {
+                Some("image") => FieldKind::Image,
+                Some("completion") => FieldKind::Completion,
+                _ => mapped.semantic_kind(),
             };
+            field.weight = definition["weight"].as_f64().unwrap_or(1.0);
             fields.push(field);
         }
         Ok(fields)

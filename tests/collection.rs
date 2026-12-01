@@ -336,3 +336,141 @@ async fn collection_hooks_transform_writes_and_receive_the_rebuild_alias() -> Re
     client.delete_index(&physical).await?;
     result
 }
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH and SIGMIE_TEST_OPENSEARCH"]
+async fn collection_access_and_identity_on_both_engines() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    for (variable, engine) in [("SIGMIE_TEST_ELASTICSEARCH", Engine::Elasticsearch), ("SIGMIE_TEST_OPENSEARCH", Engine::OpenSearch)] {
+        let client = Client::new(&std::env::var(variable)?, engine)?;
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let first = format!("sigmie-collection-access-{nonce}");
+        let other = format!("{first}-other");
+        let props = Properties::from_raw(&json!({
+            "title":{"type":"keyword"}, "group":{"type":"keyword"}, "rank":{"type":"integer"},
+            "born":{"type":"date","format":"yyyy-MM-dd"}, "available":{"type":"date_range","format":"epoch_millis"},
+            "released":{"type":"date","format":"epoch_second"}, "cast":{"type":"nested","properties":{"actor":{"type":"keyword"}}},
+            "items":{"type":"nested","properties":{"sku":{"type":"keyword"},"day":{"type":"date","format":"yyyy-MM-dd"}}},
+            "span":{"type":"date_range","format":"yyyy-MM-dd"}
+        }));
+        let settings = json!({"number_of_replicas":0});
+        let mapping = json!({"properties":props.to_raw()});
+        client.create_index(&first, &settings, &mapping).await?;
+        let result = async {
+            client.create_index(&other, &settings, &mapping).await?;
+            tokio::spawn(check_collection_access(client.clone(), first.clone(), other.clone(), props)).await?
+        }.await;
+        client.delete_index(&other).await?;
+        client.delete_index(&first).await?;
+        result?;
+    }
+    Ok(())
+}
+
+async fn check_collection_access(client: Client, first: String, other: String, props: Properties)
+    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use std::ops::ControlFlow;
+    use sigmie::search::query::term;
+    let col = client.collection(&first).with_properties(props.clone()).with_refresh(Refresh::Immediate);
+    let copy = client.collection(&other).with_refresh(Refresh::Immediate);
+    assert!(col.take(-2).await?.is_empty());
+    let originals = [
+        Document::new(json!({"title":"Ada","group":"even","rank":0,"secret":"omit"})).with_id("0"),
+        Document::new(json!({"title":"Grace","group":"even","rank":2,"secret":"omit"})),
+        Document::new(json!({"title":"Alan","group":"odd","rank":1,"secret":"omit"})),
+    ];
+    let result = col.merge(&originals).await?;
+    let ids: Vec<_> = result.items.iter().map(|item| item.id.as_deref().unwrap()).collect();
+    assert_eq!(ids[0], "0");
+    assert_ne!(ids[1], ids[2]);
+    assert!(ids.iter().all(|id| !id.is_empty()));
+    assert!(result.items.iter().all(|item| item.index.as_deref() == Some(&first)));
+
+    let original = col.get("0").await?.unwrap();
+    assert_eq!(col.add(original.clone()).await.unwrap_err().status(), Some(409));
+    let aliased = col.add(original.clone().with_id("42")).await?;
+    assert_eq!(aliased.id.as_deref(), Some("42"));
+    assert_eq!(original.id.as_deref(), Some("0"));
+    assert_eq!(col.get("42").await?.unwrap().source, original.source);
+    assert!(col.remove("42").await?);
+    assert!(col.get("42").await?.is_none());
+    let copied = copy.add(original.clone()).await?;
+    assert_eq!(original.index.as_deref(), Some(first.as_str()));
+    assert_eq!(copied.index.as_deref(), Some(other.as_str()));
+    assert_eq!(original.source, copied.source);
+    let same = client.collection(format!("{first},{other}")).all().await?.into_iter()
+        .filter(|doc| doc.id.as_deref() == Some("0"))
+        .map(|doc| doc.index.unwrap()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(same, [first.clone(),other].into_iter().collect());
+
+    let projection = col.clone().only(["title","secret"]).except(["secret"]);
+    let projected = projection.get_many(&ids).await?;
+    assert_eq!(projected.iter().map(|d| d.source.clone()).collect::<Vec<_>>(),
+        [json!({"title":"Ada"}), json!({"title":"Grace"}), json!({"title":"Alan"})]);
+    assert_eq!(projection.take(-2).await?, projected[1..]);
+    let limited = col.clone().filter_query(term("group","even"))?.filter_query(term("rank",2))?.random(3).await?;
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0].source["title"], "Grace");
+    assert_eq!(limited[0].index.as_deref(), Some(first.as_str()));
+    let mut cursor = col.lazy(1).await?;
+    let mut scanned = Vec::new();
+    while let Some(hit) = cursor.next_hit().await? { scanned.push(hit.document); }
+    let mut visited = Vec::new();
+    col.each(1, |doc| { visited.push(doc); ControlFlow::Continue(()) }).await?;
+    assert_eq!(scanned, visited);
+    assert_eq!(col.take(2).await?, scanned[..2]);
+
+    assert!(col.add(Document::new(json!({"title":"generated"}))).await?.id.is_some());
+    let replaced = col.replace(Document::new(json!({"title":"replaced"})).with_id("0")).await?;
+    assert_eq!(replaced.id.as_deref(), Some("0"));
+    assert_eq!(col.get("0").await?.unwrap().source, json!({"title":"replaced"}));
+    let new_doc = col.replace(Document::new(json!({"title":"new"})).with_id("new")).await?;
+    assert_eq!(new_doc.id.as_deref(), Some("new"));
+    assert!(col.has("new").await?);
+    assert!(col.remove("new").await?);
+    assert!(!col.has("new").await?);
+    assert!(col.remove_many(&ids[1..]).await?);
+    assert_eq!(col.count().await?, 2);
+    col.clone().with_refresh(Refresh::WaitFor).clear().await?;
+    assert!(col.is_empty().await?);
+
+    let manual = client.collection(&first).with_properties(props.clone()).populate_embeddings(false);
+    let doc = manual.add(Document::new(json!({"title":"Manual refresh"})).with_id("manual")).await?;
+    manual.refresh().await?;
+    assert_eq!(manual.get("manual").await?.unwrap().source, json!({"title":"Manual refresh"}));
+    manual.add(Document::new(json!({"title":"Second"})).with_id("42")).await?;
+    manual.refresh().await?;
+    assert_eq!(manual.all().await?.len(),2);
+    assert!(col.remove(doc.id.as_deref().unwrap()).await?);
+    assert!(col.remove("42").await?);
+    assert_eq!(col.count().await?, 0);
+    let instant = "1969-12-31T23:59:59.750Z".parse()?;
+    let encoded = |field: &str| props.resolve(field).unwrap().0.date_for_write(&instant);
+    let mut dates = json!({"born":encoded("born")?, "available":{"gte":encoded("available")?},
+        "released":encoded("released")?, "cast":{"actor":"Sigourney Weaver"}});
+    assert_eq!(dates["available"]["gte"], -250);
+    assert_eq!(dates["released"], "-0.250000");
+    if client.engine() == Engine::OpenSearch {
+        // OpenSearch 3.2 rejects fractional epoch seconds before 1970, including PHP's decimal string.
+        assert_eq!(col.merge(&[Document::new(dates.clone()).with_id("calendar")]).await.unwrap_err().status(), Some(400));
+        dates["released"] = json!(-1);
+    }
+    col.merge(&[Document::new(dates.clone()).with_id("calendar")]).await?;
+    assert_eq!(col.get("calendar").await?.unwrap().source, dates);
+    let day = "2024-02-03T07:15:00Z".parse()?;
+    let encoded = props.resolve("items.day").unwrap().0.date_for_write(&day)?;
+    let records = [json!({"sku":"gone"}), json!({"sku":"kept","day":encoded}), json!({"sku":"gone"})]
+        .into_iter().filter(|row| row["sku"] == "kept").collect::<Vec<_>>();
+    let bound = props.resolve("span").unwrap().0.date_for_write(&"2024-06-15T12:45:00Z".parse()?)?;
+    col.merge(&[Document::new(json!({"items":records,"span":{"gte":bound,"lt":"2024-07-01"}})).with_id("order")]).await?;
+    let order = col.get("order").await?.unwrap();
+    assert_eq!(order.source["items"],json!([{"sku":"kept","day":"2024-02-03"}]));
+    assert_eq!(order.source["span"],json!({"gte":"2024-06-15","lt":"2024-07-01"}));
+    let mut query = sigmie::search::query::Request::new();
+    let found = query.parse(&props,r#"items:{sku:"kept"}"#)?.execute(&client,&first).await?.hits()?;
+    assert_eq!(found.len(),1);
+    assert_eq!(found[0].document.id.as_deref(),Some("order"));
+    let invalid = col.add(Document::new(json!({"born":"February 30"}))).await.unwrap_err();
+    assert!(matches!(invalid,Error::Validation(_)));
+    assert!(col.merge(&[]).await?.items.is_empty());
+    Ok(())
+}
