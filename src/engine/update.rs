@@ -388,7 +388,9 @@ impl ManagedIndex {
             }
         }
         if definition_id.is_some() {
-            clean_abandoned(&self.client, &copy.promotion, None).await?;
+            let known_task =
+                previous.and_then(|copy| Some((copy.promotion.destination.as_str(), copy.task.as_deref()?)));
+            clean_abandoned(&self.client, &copy.promotion, known_task).await?;
         }
         if let Some(previous) = previous
             && let Some(task) = &previous.task

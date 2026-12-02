@@ -37,7 +37,7 @@ async fn discard_unclaimed(client: &Client, promotion: &Promotion) -> Result<(),
 pub(super) async fn clean_abandoned(
     client: &Client,
     promotion: &Promotion,
-    known_task: Option<&str>,
+    known_task: Option<(&str, &str)>,
 ) -> Result<(), Error> {
     let abandoned = abandoned_marker(promotion);
     let Some(indices) = client
@@ -68,7 +68,8 @@ pub(super) async fn clean_abandoned(
         }
         // The atomic transfer revoked its write alias. Even a late copy cannot recreate it.
         let task = known_task
-            .filter(|_| name == promotion.destination)
+            .filter(|(destination, _)| name == *destination)
+            .map(|(_, id)| id)
             .or_else(|| record["task"].as_str());
         if let Some(task) = task
             && let Some(copy_alias) = fence.copy_alias(&name, uuid)
@@ -143,7 +144,8 @@ pub(super) async fn release_update(
                 json!({"is_hidden": true}),
             ));
             client.update_aliases(&actions).await?;
-            return clean_abandoned(client, promotion, known_task).await;
+            let task = known_task.map(|id| (promotion.destination.as_str(), id));
+            return clean_abandoned(client, promotion, task).await;
         }
         match client.update_aliases(&actions).await {
             Err(error)

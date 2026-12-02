@@ -630,12 +630,17 @@ async fn check_known_stale_task(checkpoint_failure: bool) {
                         .url_mut()
                         .query_pairs_mut()
                         .append_pair("requests_per_second", "0.2");
-                } else if checkpoint_failure && path.ends_with("/_mapping") && task.is_none() {
-                    let body: serde_json::Value =
-                        serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
-                    let id = body["_meta"]["_sigmie_update"]["task"].as_str().unwrap();
-                    *task = Some(format!("/_tasks/{id}"));
-                    return Err(Error::InvalidInput("checkpoint write failed"));
+                } else if path.ends_with("/_mapping") && task.is_none() {
+                    let body = request.body_mut().as_mut().unwrap();
+                    let mut mapping: serde_json::Value = serde_json::from_slice(body.as_bytes().unwrap()).unwrap();
+                    let record = mapping["_meta"]["_sigmie_update"].as_object_mut().unwrap();
+                    let id = record.remove("task").unwrap();
+                    if checkpoint_failure {
+                        *task = Some(format!("/_tasks/{}", id.as_str().unwrap()));
+                        return Err(Error::InvalidInput("checkpoint write failed"));
+                    }
+                    // Model a stale mapping snapshot while the submitting client still knows the task ID.
+                    *body = reqwest::Body::from(mapping.to_string());
                 } else if path.starts_with("/_tasks/") && task.is_none() {
                     *task = Some(path.to_owned());
                     return Err(Error::InvalidResponse("lost task result"));
