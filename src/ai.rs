@@ -411,7 +411,9 @@ impl<'a> IndexTools<'a> {
         } else {
             format!("{field}:{}", limit.max(1))
         };
-        let request = search.make_search().map_err(Error::Validation)?;
+        let request = search
+            .make_search()
+            .map_err(|error| Error::Validation(error.to_string()))?;
         if limit == 0 {
             return Ok(json!({"field":field, "values":[], "truncated":false, "other_documents":0}));
         }
@@ -431,7 +433,9 @@ impl<'a> IndexTools<'a> {
     }
 
     async fn run_search(&self, search: &Search<'_>) -> Result<(SearchResponse, Value), Error> {
-        let request = search.make_search().map_err(Error::Validation)?;
+        let request = search
+            .make_search()
+            .map_err(|error| Error::Validation(error.to_string()))?;
         self.execute(search, &request).await
     }
 
@@ -439,7 +443,7 @@ impl<'a> IndexTools<'a> {
         let response = self.index.client().search(self.index.name(), request).await?;
         let formatted = search
             .format_response(response.raw(), None, response.status())
-            .map_err(Error::Validation)?;
+            .map_err(|error| Error::Validation(error.to_string()))?;
         Ok((response, formatted))
     }
 

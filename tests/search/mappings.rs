@@ -37,7 +37,7 @@ fn typed_mapping_builders_emit_their_native_options() {
     assert_eq!(category.exact_name("genre").as_deref(), Some("genre.keyword"));
     assert_eq!(category.sort_name("genre").as_deref(), Some("genre.sortable"));
 
-    let tag = Field::new("tag", "case_sensitive_keyword");
+    let tag = Field::case_sensitive_keyword("tag");
     assert_eq!(tag.ty(), "keyword");
     assert!(tag.to_raw().get("normalizer").is_none());
     let mass = Field::new("mass", "price").with_scaling_factor(1000.);
@@ -51,13 +51,13 @@ fn typed_mapping_builders_emit_their_native_options() {
         assert_eq!(Field::new("unsortable", kind).sort_name("unsortable"), None);
     }
 
-    let text = Field::new("body", "text").with_subfield(Field::new("words", "text"));
+    let text = Field::text("body").with_subfield(Field::text("words"));
     assert_eq!(text.to_raw()["fields"]["words"]["type"], "text");
     assert_eq!(text.exact_name("body"), None);
     assert_eq!(text.sort_name("body"), None);
     let text = text
         .with_subfield(Field::new("keyword", "text"))
-        .keyword()
+        .with_keyword()
         .with_subfield(Field::new("sortable", "keyword"));
     assert!(text.has_fields());
     assert_eq!(text.to_raw()["fields"]["keyword"]["type"], "keyword");
@@ -93,7 +93,7 @@ fn text_multifields_and_analyzers_survive_restoration() {
     assert_eq!(text.indexed_prefix_name("body").as_deref(), Some("body._index_prefix"));
     assert_eq!(text.exact_name("body").as_deref(), Some("body.exact"));
     assert_eq!(text.search_analyzer(&Analysis::default()), "standard");
-    assert_eq!(text.clone().keyword().to_raw(), expected);
+    assert_eq!(text.clone().with_keyword().to_raw(), expected);
     let clone = text.clone().with_subfield(Field::new("0", "keyword"));
     assert!(text.to_raw()["fields"].get("0").is_none());
     assert_eq!(clone.to_raw()["fields"]["0"]["type"], "keyword");
@@ -1585,7 +1585,7 @@ fn restored_fields_keep_facet_sources_formats_and_eligibility() {
     use sigmie::search::parse_facets;
 
     let props = Properties::new([
-        Field::new("genre", "text").keyword().sortable().disjunctive(),
+        Field::new("genre", "text").with_keyword().sortable().disjunctive(),
         Field::raw("day", json!({"type":"date","format":"yyyy-MM-dd||epoch_millis"})),
         Field::new("rank", "boost"),
     ]);
@@ -2328,7 +2328,7 @@ async fn live_custom_analysis_and_query_callbacks_keep_their_overrides() {
         "email",
         json!({"type":"text","index_prefixes":{"min_chars":1,"max_chars":10}}),
     )
-    .keyword()
+    .with_keyword()
     .with_analyzer("email_search", analysis);
     let custom = email.clone().with_queries(|_, path, value| {
         vec![

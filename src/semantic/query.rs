@@ -169,7 +169,7 @@ impl SemanticSearch {
         } else {
             keywords.make_search()
         }
-        .map_err(SemanticError::Configuration)?;
+        .map_err(|error| SemanticError::Configuration(error.to_string()))?;
         Ok(self
             .extend_request(body, keywords, fields, inputs, providers, pools, facet_only)
             .await?

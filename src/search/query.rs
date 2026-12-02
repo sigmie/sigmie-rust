@@ -204,7 +204,7 @@ pub fn raw(input: &str) -> Result<Value, String> {
     }
     fn needs_wrapper(v: &Value) -> bool {
         match v {
-            Value::Number(n) => n.is_f64() || n.as_u64().is_some_and(|v| v > i64::MAX as u64),
+            Value::Number(n) => !n.is_i64(),
             Value::Array(a) => a.iter().any(needs_wrapper),
             Value::Object(o) => o
                 .iter()
@@ -212,7 +212,16 @@ pub fn raw(input: &str) -> Result<Value, String> {
             _ => false,
         }
     }
-    Ok(if needs_wrapper(&value) { wrapper() } else { value })
+    // json_decode and arbitrary_precision both erase the sign on an integer zero.
+    static NEGATIVE_ZERO: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[:,\[]\s*-0\s*[,}\]]").unwrap());
+    Ok(
+        if needs_wrapper(&value) || (input.contains("-0") && NEGATIVE_ZERO.is_match(input)) {
+            wrapper()
+        } else {
+            value
+        },
+    )
 }
 pub fn boosted(mut clause: Value, weight: f64) -> Result<Value, String> {
     if !weight.is_finite() || weight < 0. {

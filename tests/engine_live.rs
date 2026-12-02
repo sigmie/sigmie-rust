@@ -401,7 +401,7 @@ async fn opensearch_facade_recovers_interrupted_update() {
 
 #[tokio::test]
 #[ignore = "requires a disposable Elasticsearch endpoint in SIGMIE_TEST_ELASTICSEARCH"]
-async fn elasticsearch_index_lifecycle_recovers_settings_after_retirement() {
+async fn elasticsearch_index_lifecycle_recovers_settings_before_retirement() {
     use sigmie::engine::IndexDefinition;
 
     let endpoint = std::env::var("SIGMIE_TEST_ELASTICSEARCH").unwrap();
@@ -428,7 +428,7 @@ async fn elasticsearch_index_lifecycle_recovers_settings_after_retirement() {
         Err(Error::InvalidInput(_))
     ));
     let promoted = client.managed_index(&alias).await.unwrap().unwrap();
-    assert!(!client.index_exists(&source.metadata().name).await.unwrap());
+    assert!(client.index_exists(&source.metadata().name).await.unwrap());
     assert!(!desired.matches(&promoted.metadata().raw));
     assert!(matches!(
         client.upsert_index(&alias, &initial).await,
@@ -438,11 +438,340 @@ async fn elasticsearch_index_lifecycle_recovers_settings_after_retirement() {
     let recovered = fresh.upsert_index(&alias, &desired).await.unwrap();
     assert_eq!(recovered.metadata().name, promoted.metadata().name);
     assert!(desired.matches(&recovered.metadata().raw));
+    assert!(!client.index_exists(&source.metadata().name).await.unwrap());
     fresh
         .put_index_settings(&recovered.metadata().name, &json!({"index":{"blocks.read_only":false}}))
         .await
         .unwrap();
     recovered.delete().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn blocking_update_allows_admin_unblocking_after_completion() {
+    use sigmie::engine::IndexDefinition;
+
+    for (variable, engine) in [
+        ("SIGMIE_TEST_ELASTICSEARCH", Engine::Elasticsearch),
+        ("SIGMIE_TEST_OPENSEARCH", Engine::OpenSearch),
+    ] {
+        let client = Client::new(&std::env::var(variable).unwrap(), engine).unwrap();
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let alias = format!("sigmie-rust-admin-unblock-{nonce}");
+        let initial = IndexDefinition::new(&json!({"number_of_replicas":0}), &json!({})).unwrap();
+        let read_only = initial.clone().with_setting("blocks.read_only", json!(true)).unwrap();
+        client.create_managed_index(&alias, &initial).await.unwrap();
+        let blocked = client.upsert_index(&alias, &read_only).await.unwrap();
+        client
+            .put_index_settings(&alias, &json!({"index":{"blocks.read_only":false}}))
+            .await
+            .unwrap();
+        let next = client.upsert_index(&alias, &initial).await;
+        client
+            .managed_index(&alias)
+            .await
+            .unwrap()
+            .unwrap()
+            .delete()
+            .await
+            .unwrap();
+        assert_ne!(next.unwrap().metadata().name, blocked.metadata().name);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn blocking_update_discards_an_unclaimed_replacement_after_a_gateway_error() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use sigmie::engine::IndexDefinition;
+
+    for (variable, engine) in [
+        ("SIGMIE_TEST_ELASTICSEARCH", Engine::Elasticsearch),
+        ("SIGMIE_TEST_OPENSEARCH", Engine::OpenSearch),
+    ] {
+        let endpoint = std::env::var(variable).unwrap();
+        let client = Client::new(&endpoint, engine).unwrap();
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let alias = format!("sigmie-rust-replacement-gateway-{nonce}");
+        let definition = IndexDefinition::new(&json!({"number_of_replicas":0}), &json!({})).unwrap();
+        let source = client.create_managed_index(&alias, &definition).await.unwrap();
+        let (gateway, server) = loopback::serve_requests(2, |request| {
+            let status = if request.line.starts_with("POST /_reindex?") {
+                200
+            } else {
+                502
+            };
+            (status, "", b"{}".to_vec())
+        });
+        let gateway_port = reqwest::Url::parse(&gateway).unwrap().port();
+        let claims = AtomicUsize::new(0);
+        let fault = Client::new(&endpoint, engine)
+            .unwrap()
+            .with_request_customizer(move |request| {
+                match request.url().path() {
+                    "/_reindex" => request.url_mut().set_port(gateway_port).unwrap(),
+                    "/_aliases" if claims.fetch_add(1, Ordering::SeqCst) == 1 => {
+                        request.url_mut().set_port(gateway_port).unwrap();
+                    }
+                    _ => {}
+                }
+                Ok(())
+            });
+        let error = fault.upsert_index(&alias, &definition).await.err().unwrap();
+        assert_eq!(error.status(), Some(502));
+        server.join().unwrap();
+        let generations = client.list_indices(&format!("{alias}_*")).await.unwrap().len();
+        assert!(source.collection().add(Document::new(json!({}))).await.is_err());
+        client
+            .upsert_index(&alias, &definition)
+            .await
+            .unwrap()
+            .delete()
+            .await
+            .unwrap();
+        assert_eq!(generations, 2, "a rejected replacement claim leaked a generation");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn blocking_update_rolls_back_a_structured_submission_error() {
+    use sigmie::engine::IndexDefinition;
+
+    for (variable, engine) in [
+        ("SIGMIE_TEST_ELASTICSEARCH", Engine::Elasticsearch),
+        ("SIGMIE_TEST_OPENSEARCH", Engine::OpenSearch),
+    ] {
+        let endpoint = std::env::var(variable).unwrap();
+        let client = Client::new(&endpoint, engine).unwrap();
+        let definition = IndexDefinition::new(&json!({"number_of_replicas":0}), &json!({})).unwrap();
+        for (status, kind) in [
+            (429, "es_rejected_execution_exception"),
+            (500, "internal_server_error"),
+            (503, "master_not_discovered_exception"),
+        ] {
+            let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let alias = format!("sigmie-rust-overloaded-{nonce}");
+            let source = client.create_managed_index(&alias, &definition).await.unwrap();
+            let (overloaded, server) = loopback::serve_requests(1, move |_| {
+                (status, "", json!({"error":{"type":kind}}).to_string().into_bytes())
+            });
+            let port = reqwest::Url::parse(&overloaded).unwrap().port();
+            let fault = Client::new(&endpoint, engine)
+                .unwrap()
+                .with_http_errors(status == 503)
+                .with_request_customizer(move |request| {
+                    if request.url().path() == "/_reindex" {
+                        request.url_mut().set_port(port).unwrap();
+                    }
+                    Ok(())
+                });
+            let error = fault.upsert_index(&alias, &definition).await.err().unwrap();
+            let write = source.collection().add(Document::new(json!({"ok":true}))).await;
+            let generations = client.list_indices(&format!("{alias}_*")).await.unwrap();
+            assert_eq!(error.status(), Some(status));
+            server.join().unwrap();
+            write.unwrap();
+            assert_eq!(generations.len(), 1);
+            source.delete().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn blocking_update_cancels_the_matching_stale_task_after_fencing() {
+    check_known_stale_task(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn blocking_update_fences_and_cancels_after_checkpoint_failure() {
+    check_known_stale_task(true).await;
+}
+
+async fn check_known_stale_task(checkpoint_failure: bool) {
+    use std::sync::{Arc, Mutex};
+
+    use sigmie::engine::IndexDefinition;
+
+    for (variable, engine) in [
+        ("SIGMIE_TEST_ELASTICSEARCH", Engine::Elasticsearch),
+        ("SIGMIE_TEST_OPENSEARCH", Engine::OpenSearch),
+    ] {
+        let endpoint = std::env::var(variable).unwrap();
+        let client = Client::new(&endpoint, engine).unwrap();
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let alias = format!("sigmie-rust-stale-task-{nonce}");
+        let definition =
+            IndexDefinition::new(&json!({"number_of_replicas":0,"max_result_window":1}), &json!({})).unwrap();
+        let source = client.create_managed_index(&alias, &definition).await.unwrap();
+        let documents = source.collection().with_refresh(Refresh::Immediate);
+        for id in ["first", "second"] {
+            documents
+                .add(Document::new(json!({"title":id})).with_id(id))
+                .await
+                .unwrap();
+        }
+        let stale_task = Arc::new(Mutex::new(None::<String>));
+        let stale_copy = Arc::new(Mutex::new(None::<String>));
+        let (task, copy) = (stale_task.clone(), stale_copy.clone());
+        let fault = Client::new(&endpoint, engine)
+            .unwrap()
+            .with_request_customizer(move |request| {
+                let path = request.url().path();
+                let mut task = task.lock().unwrap();
+                if path == "/_reindex" && task.is_none() {
+                    let body: serde_json::Value =
+                        serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+                    *copy.lock().unwrap() = Some(body["dest"]["index"].as_str().unwrap().into());
+                    request
+                        .url_mut()
+                        .query_pairs_mut()
+                        .append_pair("requests_per_second", "0.2");
+                } else if checkpoint_failure && path.ends_with("/_mapping") && task.is_none() {
+                    let body: serde_json::Value =
+                        serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+                    let id = body["_meta"]["_sigmie_update"]["task"].as_str().unwrap();
+                    *task = Some(format!("/_tasks/{id}"));
+                    return Err(Error::InvalidInput("checkpoint write failed"));
+                } else if path.starts_with("/_tasks/") && task.is_none() {
+                    *task = Some(path.to_owned());
+                    return Err(Error::InvalidResponse("lost task result"));
+                }
+                Ok(())
+            });
+        let result = fault.upsert_index(&alias, &definition).await;
+        let task_path = stale_task.lock().unwrap().take().unwrap();
+        let task_url = format!("{endpoint}{task_path}");
+        wait_for_reindex(&task_url).await;
+        let task = reqwest::get(&task_url)
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        let copy = stale_copy.lock().unwrap().take().unwrap();
+        assert_cancelled_copy(&task);
+        assert!(client.resolve_index(&copy).await.unwrap().is_none());
+        let updated = if checkpoint_failure {
+            assert!(matches!(result, Err(Error::InvalidInput("checkpoint write failed"))));
+            documents
+                .add(Document::new(json!({"title":"writable"})).with_id("third"))
+                .await
+                .unwrap();
+            assert_eq!(client.list_indices(&format!("{alias}_*")).await.unwrap().len(), 1);
+            client.upsert_index(&alias, &definition).await.unwrap()
+        } else {
+            result.unwrap()
+        };
+        assert_eq!(
+            updated.collection().count().await.unwrap(),
+            if checkpoint_failure { 3 } else { 2 }
+        );
+        updated.delete().await.unwrap();
+    }
+}
+
+fn assert_cancelled_copy(task: &serde_json::Value) {
+    assert!(
+        task["task"]["cancelled"] == true || !task["response"]["canceled"].is_null(),
+        "the matching stale task was not cancelled: {task}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn blocking_update_cancels_a_recorded_legacy_physical_task() {
+    use std::sync::Mutex;
+
+    use sigmie::engine::IndexDefinition;
+
+    for (variable, engine) in [
+        ("SIGMIE_TEST_ELASTICSEARCH", Engine::Elasticsearch),
+        ("SIGMIE_TEST_OPENSEARCH", Engine::OpenSearch),
+    ] {
+        let endpoint = std::env::var(variable).unwrap();
+        let client = Client::new(&endpoint, engine).unwrap();
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let alias = format!("sigmie-rust-legacy-copy-{nonce}");
+        let definition =
+            IndexDefinition::new(&json!({"number_of_replicas":0,"max_result_window":1}), &json!({})).unwrap();
+        let source = client.create_managed_index(&alias, &definition).await.unwrap();
+        let documents = source.collection().with_refresh(Refresh::Immediate);
+        for id in ["first", "second"] {
+            documents
+                .add(Document::new(json!({"title":id})).with_id(id))
+                .await
+                .unwrap();
+        }
+        let destination = Mutex::new(String::new());
+        let interrupted = Client::new(&endpoint, engine)
+            .unwrap()
+            .with_request_customizer(move |request| {
+                let path = request.url().path();
+                if path.starts_with("/_tasks/") {
+                    return Err(Error::InvalidInput("stop before polling"));
+                }
+                if path == "/_reindex" {
+                    let body = request.body_mut().as_mut().unwrap();
+                    let mut copy: serde_json::Value = serde_json::from_slice(body.as_bytes().unwrap()).unwrap();
+                    copy["dest"]["index"] = json!(*destination.lock().unwrap());
+                    *body = reqwest::Body::from(copy.to_string());
+                    request
+                        .url_mut()
+                        .set_query(Some("wait_for_completion=false&refresh=true&requests_per_second=0.2"));
+                } else if request.method() == reqwest::Method::PUT
+                    && let Some(bytes) = request.body().and_then(reqwest::Body::as_bytes)
+                {
+                    let body: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+                    if let Some(name) = body["mappings"]["_meta"]["_sigmie_update"]["dest"].as_str() {
+                        *destination.lock().unwrap() = name.into();
+                    }
+                }
+                Ok(())
+            });
+        assert!(matches!(
+            interrupted.upsert_index(&alias, &definition).await,
+            Err(Error::InvalidInput(_))
+        ));
+        let generations = client.get_index(&format!("{alias}_*")).await.unwrap().unwrap();
+        let (generation, raw) = generations
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(name, _)| *name != &source.metadata().name)
+            .unwrap();
+        let mut meta = raw["mappings"]["_meta"].clone();
+        let task = meta["_sigmie_update"]["task"].as_str().unwrap().to_owned();
+        meta["_sigmie_update"]["fenced"] = json!(false);
+        client
+            .put_index_mapping(generation, &json!({"_meta":meta}))
+            .await
+            .unwrap();
+        let copy = raw["aliases"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .find(|alias| alias.starts_with(".sigmie-update-copy-"))
+            .unwrap();
+        client.delete_alias(generation, copy).await.unwrap();
+        let recovered = client.upsert_index(&alias, &definition).await.unwrap();
+        assert_eq!(recovered.collection().count().await.unwrap(), 2);
+        assert!(client.index_exists(generation).await.unwrap());
+        let task_url = format!("{endpoint}/_tasks/{task}");
+        wait_for_reindex(&task_url).await;
+        let task = reqwest::get(&task_url)
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        client.delete_index(generation).await.unwrap();
+        recovered.delete().await.unwrap();
+        assert_cancelled_copy(&task);
+    }
 }
 
 #[tokio::test]
@@ -566,7 +895,12 @@ async fn check_facade_update_recovery(variable: &str, engine: Engine, interrupti
                 forward = forward.json(&request.json());
             }
             let response = forward.send().await.unwrap().error_for_status().unwrap();
-            response.json::<serde_json::Value>().await.unwrap()
+            let result = response.json::<serde_json::Value>().await.unwrap();
+            if matches!(interruption, AfterSubmit) {
+                json!({"task":result["task"],"copy_alias":request.json()["dest"]["index"]})
+            } else {
+                result
+            }
         } else if matches!(interruption, MissingResult) {
             json!(request.line.split_whitespace().nth(1).unwrap().to_owned())
         } else {
@@ -788,6 +1122,11 @@ async fn check_facade_update_recovery(variable: &str, engine: Engine, interrupti
             .unwrap();
         let original_task = response["task"].as_str().unwrap();
         wait_for_reindex(&format!("{endpoint}/_tasks/{original_task}")).await;
+        let copy_alias = response["copy_alias"].as_str().unwrap();
+        assert!(
+            client.resolve_index(copy_alias).await.unwrap().is_none(),
+            "the stale task recreated its hidden copy target as an index"
+        );
         assert_eq!(
             collection.get("second").await.unwrap().unwrap().source["title"],
             "edited after recovery"
@@ -1325,6 +1664,11 @@ async fn check_lifecycle(client: &Client, namespace: &str) -> Result<(), sigmie:
     )?;
     let mut failing = piped;
     assert!(failing.update(&incompatible).await.is_err());
+    assert_eq!(
+        client.list_indices(&format!("{pipeline_alias}_*")).await?.len(),
+        1,
+        "the failed blocking update left its destination behind"
+    );
     failing
         .collection()
         .add(Document::new(json!({"title":"recovered"})).with_id("recovered"))

@@ -23,23 +23,37 @@ replacement index with the same name.
 
 A blocking update records its definition and source identity on the new
 generation before submitting its reindex task. The engine copies through a
-hidden write alias unique to that attempt. Sigmie polls in one-second waits
-and records completion before switching the live alias.
+hidden write alias unique to that attempt. The alias contains an uppercase
+letter, so a later reindex batch cannot auto-create an index under that name.
+Sigmie polls in one-second waits and records completion before switching the
+live alias.
 
 If the submission reply or task result is lost, the caller can finish in the
 same call. After a process restart, call `update` with the same alias and
 definition. Recovery revokes the old write alias and transfers ownership in
 one alias request. It copies into a fresh generation before promoting it.
-A delayed task cannot recreate a revoked write alias. A competing claim
-cannot promote its generation after losing ownership.
+Sigmie attempts cancellation after the alias request revokes the stale
+attempt's ownership. It checks that the task is still running and describes
+a reindex from the expected physical source to the old copy target. The
+task ID comes from the recovery record or from the acknowledgement in memory
+if writing the checkpoint failed. A competing claim cannot promote its
+generation after losing ownership.
 
 One call replaces at most one ambiguous copy. If the engine remains
 unavailable, the call returns an error and a later call can resume.
+An explicit rejection, such as HTTP 429 or a structured engine error, returns
+the original error without allocating a replacement in the same call. Sigmie
+releases the claim, restores source writes unless they were already blocked,
+and removes the failed destination after revoking its copy alias.
 For updates interrupted on older versions, stop the old client before
-resuming with the new one. Recovery preserves the abandoned physical
-destination because a legacy engine task can still address that name.
+resuming with the new one. Recovery preserves destinations addressed by
+physical name or by a lowercase copy alias. In the latter case it disables
+writes through the old alias.
 
 Retirement checks the source marker and UUID before deleting by physical name.
+When the destination needs metadata blocks, Sigmie keeps the retired source
+until those settings are restored. An admin can clear the blocks after
+retirement and start another update.
 Coordinate physical index changes with lifecycle operations, since the engine
 handles the metadata read and the delete as separate requests.
 

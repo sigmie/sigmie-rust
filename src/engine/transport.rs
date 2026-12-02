@@ -3,6 +3,7 @@ mod redaction;
 
 use std::{
     collections::VecDeque,
+    fmt,
     io::Read,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -45,6 +46,7 @@ struct Node {
 
 /// An asynchronous engine client. Clones share node health and HTTP connections.
 #[derive(Clone)]
+#[must_use]
 pub struct Client {
     nodes: Arc<Mutex<VecDeque<Node>>>,
     http: reqwest::Client,
@@ -55,6 +57,17 @@ pub struct Client {
     serverless: bool,
     http_errors: bool,
     pub(super) collection_hooks: Vec<std::sync::Arc<dyn super::CollectionHook>>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Client")
+            .field("engine", &self.engine)
+            .field("serverless", &self.serverless)
+            .field("http_errors", &self.http_errors)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug)]

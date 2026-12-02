@@ -260,7 +260,7 @@ impl<'a> MultiSearch<'a> {
             let formatter = match &entry.query {
                 Entry::Search { index, search } => {
                     let search = search.bound_to(engine);
-                    let compiled = search.compile(false).map_err(Error::Validation)?;
+                    let compiled = search.compile(false)?;
                     requests.push(MultiSearchRequest::new(index, compiled.request.value.clone()));
                     Format::Search(Box::new((search, compiled)))
                 }
@@ -364,9 +364,7 @@ impl Format<'_, '_> {
         Ok(match self {
             Self::Search(search) => {
                 let (search, compiled) = *search;
-                let formatted = search
-                    .format_compiled_response(raw, None, status, &compiled)
-                    .map_err(Error::Validation)?;
+                let formatted = search.format_compiled_response(raw, None, status, &compiled)?;
                 ResultValue::Search {
                     value: formatted.native,
                     context: Box::new(search.context(&compiled)),
@@ -378,9 +376,7 @@ impl Format<'_, '_> {
                 } else {
                     None
                 };
-                let formatted = search
-                    .format(raw, facets.as_ref().map(SearchResponse::raw), status)
-                    .map_err(Error::Validation)?;
+                let formatted = search.format(raw, facets.as_ref().map(SearchResponse::raw), status)?;
                 ResultValue::Search {
                     value: formatted.native,
                     context: Box::new(search.context()),

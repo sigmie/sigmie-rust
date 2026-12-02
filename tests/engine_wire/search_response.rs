@@ -125,6 +125,22 @@ async fn integer_literals_larger_than_f64_range_keep_every_digit() {
 }
 
 #[tokio::test]
+async fn engine_decimal_comparisons_and_range_are_independent_of_application_json_features() {
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, r#"{"hits":{"hits":[{"_source":{"weights":[0.50,5e-1,0.5]}}]}}"#),
+            (200, r#"{"hits":{"hits":[{"_source":{"weight":1e400}}]}}"#),
+        ],
+    );
+    let hits = client.search("", &json!({})).await.unwrap().hits().unwrap();
+    assert_eq!(hits[0].document.source["weights"], json!([0.5, 0.5, 0.5]));
+    let error = client.search("", &json!({})).await.unwrap_err();
+    assert_eq!(error.kind(), Some("invalid_json_response"));
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn oversized_integers_do_not_repair_malformed_engine_json() {
     for body in [
         r#"{18446744073709551615:"invalid key"}"#,
@@ -576,7 +592,7 @@ async fn named_index_search_reports_typed_hits_diagnostics_and_pages_in_both_mod
     let keyword_body = keyword_response.to_string();
     let semantic_body = semantic_response.to_string();
     let (client, server) = fixture(Engine::Elasticsearch, &[(200, &keyword_body), (200, &semantic_body)]);
-    let properties = Properties::new([Field::new("title", "text"), Field::new("brand", "keyword")]);
+    let properties = Properties::new([Field::text("title"), Field::keyword("brand")]);
     let index = SigmieIndex::new(client, "catalog", properties)
         .unwrap()
         .with_semantic_fields([SemanticField::new("title", [VectorField::accuracy(1, 2).unwrap()])]);
@@ -591,7 +607,14 @@ async fn named_index_search_reports_typed_hits_diagnostics_and_pages_in_both_mod
         .after(vec![json!("previous")]);
     let keyword_request = keywords.request().await.unwrap();
     let keyword = keywords.get().await.unwrap();
-    assert_eq!(keyword.hits()[0].document.get("title"), Some(&json!("Trail backpack")));
+    #[derive(serde::Deserialize)]
+    struct Product<'a> {
+        title: &'a str,
+        serial: u64,
+    }
+    let product: Product<'_> = keyword.hits()[0].deserialize().unwrap();
+    assert_eq!(product.title, "Trail backpack");
+    assert_eq!(product.serial, u64::MAX);
     assert_eq!(keyword.facets().len(), 1);
     assert_eq!(keyword.facets()["brand"]["Summit"], 2);
     assert_eq!(keyword.php()["hits"][0]["_source"]["serial"], u64::MAX.to_string());
@@ -664,6 +687,47 @@ async fn named_index_search_reports_typed_hits_diagnostics_and_pages_in_both_mod
     assert!(requests[1].json().get("search_after").is_none());
     assert_eq!(requests[1].json()["from"], 5);
     assert!(!requests[1].json()["knn"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn facade_builds_a_highlighted_collapsed_page_using_the_index_engine() {
+    use sigmie::{
+        SigmieIndex,
+        search::{Field, PaginationError, Properties},
+    };
+
+    for (engine, offset_key) in [
+        (Engine::Elasticsearch, "max_analyzed_offset"),
+        (Engine::OpenSearch, "max_analyzer_offset"),
+    ] {
+        let client = sigmie::engine::Client::new("http://localhost:9200", engine).unwrap();
+        let fields = Properties::new([Field::text("title"), Field::keyword("brand")]);
+        let index = SigmieIndex::new(client, "catalog", fields).unwrap();
+        let search = index
+            .search("Trail")
+            .after(vec![json!("previous")])
+            .when(false, |_| panic!("disabled condition ran"))
+            .when(true, |search| search.collapse("brand", 2))
+            .when_some(None::<&str>, |_, _| panic!("absent option ran"))
+            .when_some(Some("title"), |s, field| s.highlight(&[field], "<mark>", "</mark>"))
+            .page(3, 5)
+            .unwrap();
+        let request = search.request().await.unwrap().strict().unwrap();
+
+        assert_eq!(request["from"], 10);
+        assert_eq!(request["size"], 5);
+        assert!(request.get("search_after").is_none());
+        assert_eq!(request["collapse"]["field"], "brand");
+        assert_eq!(request["collapse"]["inner_hits"]["size"], 2);
+        assert_eq!(request["collapse"]["inner_hits"]["highlight"], request["highlight"]);
+        assert_eq!(request["highlight"][offset_key], 1_000_000);
+        assert_eq!(request["highlight"]["fields"]["title"]["pre_tags"], json!(["<mark>"]));
+        assert_eq!(request["highlight"]["fields"]["title"]["post_tags"], json!(["</mark>"]));
+        assert_eq!(
+            index.search("").page(0, 5).unwrap_err(),
+            PaginationError { page: 0, per_page: 5 }
+        );
+    }
 }
 
 #[tokio::test]

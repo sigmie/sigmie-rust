@@ -19,7 +19,7 @@ fn properties() -> Properties {
     Properties::new([
         Field::new("name", "text"),
         Field::new("description", "text"),
-        Field::new("category", "text").keyword().sortable(),
+        Field::new("category", "text").with_keyword().sortable(),
         Field::new("code", "keyword"),
         Field::new("active", "boolean"),
         Field::new("stock", "integer"),
@@ -96,7 +96,7 @@ fn golden_high_level_requests() {
     assert_eq!(s.query("").make_search().unwrap(), f["search_noresults"]);
     let p = Properties::new([
         Field::new("keyword", "keyword"),
-        Field::new("text", "text").keyword(),
+        Field::new("text", "text").with_keyword(),
         Field::new("count", "integer"),
     ]);
     assert_eq!(p.to_raw(), f["facet_properties"]);

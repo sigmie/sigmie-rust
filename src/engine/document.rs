@@ -1,4 +1,5 @@
 use reqwest::Method;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::collection::Refresh;
@@ -24,6 +25,7 @@ impl SourceFilter {
     }
 }
 
+/// A JSON source and its optional engine-assigned identity.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Document {
     pub id: Option<String>,
@@ -32,6 +34,8 @@ pub struct Document {
 }
 
 impl Document {
+    /// Create a document from a JSON source. Write operations require an object.
+    #[must_use]
     pub fn new(source: Value) -> Self {
         Self {
             id: None,
@@ -40,11 +44,39 @@ impl Document {
         }
     }
 
+    /// Serialize a Serde model into a document's source.
+    ///
+    /// Use [`Self::with_id`] to assign the engine ID separately.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::DocumentSerialization`] if the model fails to serialize,
+    /// or [`Error::InvalidDocumentSource`] if it serializes to a non-object.
+    pub fn from_model(model: impl Serialize) -> Result<Self, Error> {
+        let source = serde_json::to_value(model).map_err(Error::DocumentSerialization)?;
+        if !source.is_object() {
+            return Err(Error::InvalidDocumentSource);
+        }
+        Ok(Self::new(source))
+    }
+
+    /// Deserialize the source into a Serde model, which may borrow from the source.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::DocumentDeserialization`] if the source cannot be read as `T`.
+    pub fn deserialize<'de, T: Deserialize<'de>>(&'de self) -> Result<T, Error> {
+        T::deserialize(&self.source).map_err(Error::DocumentDeserialization)
+    }
+
+    /// Assign the document ID used by the engine.
+    #[must_use = "with_id returns the document with the new ID"]
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
         self
     }
 
+    /// Find a source value by its key or dotted path.
     pub fn get(&self, path: &str) -> Option<&Value> {
         response_value(&self.source, path)
     }

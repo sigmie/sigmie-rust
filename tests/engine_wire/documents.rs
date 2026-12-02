@@ -1,7 +1,43 @@
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sigmie::engine::{Document, Engine, Error, Refresh};
 
 use crate::loopback::fixture;
+
+#[test]
+fn document_models_round_trip_the_source_and_report_conversion_errors() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Product<'a> {
+        #[serde(rename = "product_name")]
+        name: &'a str,
+        serial: u64,
+    }
+
+    let product = Product {
+        name: "Trail backpack",
+        serial: u64::MAX,
+    };
+    let document = Document::from_model(&product).unwrap().with_id("pack");
+    assert_eq!(
+        document.to_raw(),
+        json!({"_id":"pack","_source":{"product_name":"Trail backpack","serial":u64::MAX}})
+    );
+    assert_eq!(document.deserialize::<Product<'_>>().unwrap(), product);
+    assert!(matches!(
+        Document::from_model([1, 2]),
+        Err(Error::InvalidDocumentSource)
+    ));
+
+    let invalid_map = std::collections::BTreeMap::from([((0, 0), "invalid key")]);
+    let error = Document::from_model(invalid_map).unwrap_err();
+    assert!(matches!(error, Error::DocumentSerialization(_)));
+    assert!(std::error::Error::source(&error).is_some());
+
+    let incomplete = Document::new(json!({"product_name":"Trail backpack"}));
+    let error = incomplete.deserialize::<Product<'_>>().unwrap_err();
+    assert!(matches!(error, Error::DocumentDeserialization(_)));
+    assert!(std::error::Error::source(&error).is_some());
+}
 
 #[tokio::test]
 async fn match_assertions_cap_total_hits_and_reject_missing_totals() {

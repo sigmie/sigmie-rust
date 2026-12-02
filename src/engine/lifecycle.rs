@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     AliasAction, Client, Collection, Error, IndexDefinition,
-    definition::{CONTENT_BLOCKS, METADATA_BLOCKS, enabled, unsigned, write_blocked},
+    definition::{CONTENT_BLOCKS, METADATA_BLOCKS, enabled, normalized_settings, unsigned, write_blocked},
     generation::{literal_name, marker, next_generation},
     transport::{Body, target},
 };
@@ -245,28 +245,38 @@ impl Client {
         self.remove_owned_index(name, marker, None).await
     }
 
-    async fn remove_owned_index(&self, name: &str, marker: &str, uuid: Option<&str>) -> Result<(), Error> {
-        let Some(raw) = self.get_index(name).await? else {
-            return Ok(());
+    pub(super) async fn remove_owned_index(&self, name: &str, marker: &str, uuid: Option<&str>) -> Result<(), Error> {
+        if self.owns_index(name, marker, uuid).await? {
+            self.remove_deleted_index(name).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn owns_index(&self, name: &str, marker: &str, uuid: Option<&str>) -> Result<bool, Error> {
+        let Some(raw) = self
+            .get_index_with_params(name, &[("ignore_unavailable", "true")])
+            .await?
+        else {
+            return Ok(false);
         };
         let Some(raw) = raw.get(name) else {
-            return Ok(());
+            return Ok(false);
         };
         let aliases = raw["aliases"]
             .as_object()
             .ok_or(Error::InvalidResponse("expected aliases for index cleanup"))?;
         let Some(options) = aliases.get(marker) else {
-            return Ok(());
+            return Ok(false);
         };
         if uuid.is_some_and(|uuid| raw["settings"]["index"]["uuid"] != uuid || options["is_hidden"] != true) {
-            return Ok(());
+            return Ok(false);
         }
         if aliases.len() != 1 {
             return Err(lifecycle_error(format!(
                 "index '{name}' gained another alias before cleanup"
             )));
         }
-        self.remove_deleted_index(name).await
+        Ok(true)
     }
 }
 
@@ -377,15 +387,27 @@ impl RestoreSettings {
         client.put_index_settings(name, &Value::Object(settings)).await
     }
 
-    async fn restore_metadata(&self, client: &Client, name: &str) -> Result<(), Error> {
+    async fn restore_metadata(&self, client: &Client, index: &mut ManagedIndex) -> Result<(), Error> {
         let blocks = self
             .blocks
             .iter()
             .filter(|block| METADATA_BLOCKS.contains(&block.as_str()))
             .map(|block| (block.clone(), json!(true)))
             .collect::<Map<_, _>>();
-        if !blocks.is_empty() {
-            client.put_index_settings(name, &json!({"index": blocks})).await?;
+        if blocks.is_empty() {
+            return Ok(());
+        }
+        let current = normalized_settings(&index.metadata.raw["settings"]);
+        if blocks.keys().any(|block| !current.get(block).is_some_and(enabled)) {
+            client
+                .put_index_settings(&index.metadata.name, &json!({"index": blocks}))
+                .await?;
+        }
+        for block in blocks.keys() {
+            let name = block
+                .strip_prefix("blocks.")
+                .expect("metadata blocks are index block settings");
+            index.metadata.raw["settings"]["index"]["blocks"][name] = json!("true");
         }
         Ok(())
     }
@@ -404,11 +426,30 @@ pub(super) enum PromotionGuard {
     BlockingUpdate {
         source_uuid: String,
         destination_uuid: String,
-        fenced: bool,
+        fence: UpdateFence,
     },
     ExternalUpdate {
         owner: String,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UpdateFence {
+    Physical,
+    LegacyAlias,
+    AliasOnly,
+}
+
+impl UpdateFence {
+    pub(super) fn copy_alias(self, destination: &str, uuid: &str) -> Option<String> {
+        let prefix = match self {
+            Self::Physical => return None,
+            Self::LegacyAlias => ".sigmie-update-copy",
+            // Both engines accept uppercase in aliases and require lowercase index names.
+            Self::AliasOnly => ".sigmie-update-copy-A",
+        };
+        Some(marker(prefix, &format!("{destination}\0{uuid}")))
+    }
 }
 
 #[derive(Clone)]
@@ -444,12 +485,9 @@ impl Promotion {
         match &self.guard {
             PromotionGuard::BlockingUpdate {
                 destination_uuid,
-                fenced: true,
+                fence,
                 ..
-            } => Some(marker(
-                ".sigmie-update-copy",
-                &format!("{}\0{destination_uuid}", self.destination),
-            )),
+            } => fence.copy_alias(&self.destination, destination_uuid),
             _ => None,
         }
     }
@@ -491,7 +529,7 @@ impl Promotion {
             ));
         }
 
-        let retired = marker(".sigmie-retired", &self.destination);
+        let retired = retired_marker(&self.destination);
         let mut actions = Vec::new();
         for source in &self.sources {
             actions.push(remove_alias(source, &self.old_alias));
@@ -518,8 +556,8 @@ impl Promotion {
     }
 
     pub(super) async fn finish_retirement(&self, client: &Client) -> Result<ManagedIndex, Error> {
-        let retired = marker(".sigmie-retired", &self.destination);
-        let mut index = if let PromotionGuard::BlockingUpdate {
+        let retired = retired_marker(&self.destination);
+        if let PromotionGuard::BlockingUpdate {
             source_uuid,
             destination_uuid,
             ..
@@ -527,42 +565,49 @@ impl Promotion {
         {
             let mut index = self.promoted_destination(client, destination_uuid).await?;
             let finish = self.finish_marker();
+            let retire_after_restore = self
+                .settings
+                .blocks
+                .iter()
+                .any(|block| METADATA_BLOCKS.contains(&block.as_str()));
+            let finishing = index.metadata.raw["aliases"].get(&finish).is_some();
             if let Some(options) = index.metadata.raw["aliases"].get(&finish) {
                 if options["is_hidden"] != true {
                     return Err(lifecycle_error("update retirement marker is not hidden"));
                 }
                 verify_index_aliases(&self.destination, &index.metadata.raw, &self.new_alias, Some(&finish))?;
-                client
-                    .remove_owned_index(&self.sources[0], &retired, Some(source_uuid))
-                    .await?;
+                if !retire_after_restore {
+                    client
+                        .remove_owned_index(&self.sources[0], &retired, Some(source_uuid))
+                        .await?;
+                }
                 client
                     .update_aliases(&[remove_alias(&self.destination, &finish)])
                     .await?;
                 index = self.promoted_destination(client, destination_uuid).await?;
             }
             verify_index_aliases(&self.destination, &index.metadata.raw, &self.new_alias, None)?;
-            index
-        } else {
-            for source in &self.sources {
-                if source != &self.destination {
-                    client.remove_marked_index(source, &retired).await?;
+            if retire_after_restore {
+                // Metadata blocks prevent alias edits. Keep the retired source as the
+                // recovery marker after removing the finish alias.
+                let source = &self.sources[0];
+                let pending = client.owns_index(source, &retired, Some(source_uuid)).await?;
+                if finishing || pending {
+                    self.settings.restore_metadata(client, &mut index).await?;
+                }
+                if pending {
+                    client.remove_owned_index(source, &retired, Some(source_uuid)).await?;
                 }
             }
-            client.promoted_index(&self.new_alias, &self.destination).await?
-        };
-        // Metadata blocks can reject alias edits, so restore them after clearing the retirement marker.
-        self.settings.restore_metadata(client, &self.destination).await?;
-        for block in self
-            .settings
-            .blocks
-            .iter()
-            .filter(|block| METADATA_BLOCKS.contains(&block.as_str()))
-        {
-            let name = block
-                .strip_prefix("blocks.")
-                .expect("metadata blocks are index block settings");
-            index.metadata.raw["settings"]["index"]["blocks"][name] = json!("true");
+            return Ok(index);
         }
+        for source in &self.sources {
+            if source != &self.destination {
+                client.remove_marked_index(source, &retired).await?;
+            }
+        }
+        let mut index = client.promoted_index(&self.new_alias, &self.destination).await?;
+        self.settings.restore_metadata(client, &mut index).await?;
         Ok(index)
     }
 
@@ -671,6 +716,10 @@ pub(super) fn update_lock(name: &str) -> String {
 
 pub(super) fn update_finish(name: &str) -> String {
     marker(".sigmie-update-finish", name)
+}
+
+pub(super) fn retired_marker(name: &str) -> String {
+    marker(".sigmie-retired", name)
 }
 
 pub(super) fn source_marker(name: &str) -> String {

@@ -123,7 +123,7 @@ impl<'a> SearchTemplate<'a> {
             defaults.autocomplete_prefix = Some(INPUT.into());
         }
         let fixed_filters = std::mem::take(&mut defaults.filter_clauses);
-        let mut body = defaults.make_search()?;
+        let mut body = defaults.make_search().map_err(|error| error.to_string())?;
         let fields = self
             .search
             .properties

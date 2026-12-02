@@ -16,6 +16,7 @@ chrono-tz = "0.10"
 flate2 = "1"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }
+serde = { version = "1", features = ["derive"] }
 # Combo fields read JSON object members in document order.
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 ring = "0.17"

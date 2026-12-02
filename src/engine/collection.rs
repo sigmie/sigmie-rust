@@ -6,7 +6,7 @@ use crate::{
     search::Properties,
     semantic::{EmbeddingProvider, SemanticField},
 };
-use std::{collections::HashSet, future::Future, num::NonZeroUsize, ops::ControlFlow, pin::Pin, sync::Arc};
+use std::{collections::HashSet, fmt, future::Future, num::NonZeroUsize, ops::ControlFlow, pin::Pin, sync::Arc};
 
 use serde_json::{Value, json};
 
@@ -78,6 +78,7 @@ pub trait CollectionHook: Send + Sync {
 
 /// A collection of documents stored under an index or alias.
 #[derive(Clone)]
+#[must_use]
 pub struct Collection {
     client: Client,
     index: String,
@@ -92,6 +93,17 @@ pub struct Collection {
     generate_embeddings: bool,
     hooks: Vec<Arc<dyn CollectionHook>>,
     hook_index: Option<String>,
+}
+
+impl fmt::Debug for Collection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Collection")
+            .field("index", &self.index)
+            .field("client", &self.client)
+            .field("refresh", &self.refresh)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Client {

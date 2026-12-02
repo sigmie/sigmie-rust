@@ -50,6 +50,15 @@ pub struct SearchDiagnostic {
     pub field: Option<String>,
 }
 
+impl SearchDiagnostic {
+    pub(super) fn from_raw(error: &Value) -> Self {
+        Self {
+            message: error["message"].as_str().unwrap_or("Invalid expression").into(),
+            field: error["field"].as_str().map(str::to_owned),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchPagination {
     /// One-based page for offset pagination. A cursor has no page number.
@@ -93,10 +102,7 @@ impl SearchOutput {
             .as_array()
             .expect("formatted search has diagnostics")
             .iter()
-            .map(|error| SearchDiagnostic {
-                message: error["message"].as_str().unwrap_or("Invalid expression").into(),
-                field: error["field"].as_str().map(str::to_owned),
-            })
+            .map(SearchDiagnostic::from_raw)
             .collect();
         Ok(SearchResult {
             hits,

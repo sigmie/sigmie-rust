@@ -10,7 +10,7 @@
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let app = Sigmie::new(Client::new("http://localhost:9200", Engine::Elasticsearch)?);
-//! let fields = Properties::new([Field::new("title", "text"), Field::new("brand", "keyword")]);
+//! let fields = Properties::new([Field::text("title"), Field::keyword("brand")]);
 //! let catalog = app.index("products", fields)?;
 //! let search = catalog.search("Trail").filter("brand:Summit");
 //! let request = search.request().await?;
@@ -21,8 +21,9 @@
 //! # }
 //! ```
 //!
-//! Call `get().await` on the same search to read typed [hits](engine::Hit).
-//! Use [`SigmieIndex::collect`] to write indexed documents. The separately importable
+//! Call `get().await` on the same search to read [hits](engine::Hit), then use
+//! [`engine::Hit::deserialize`] to read a model from its source. Use [`engine::Document::from_model`]
+//! to prepare models for writes through [`SigmieIndex::collect`]. The separately importable
 //! [`collection::Collection`] groups and transforms values in memory.
 //!
 //! [`semantic`] supplies embedding and reranking providers, including image inputs.

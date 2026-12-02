@@ -1,4 +1,4 @@
-use std::{collections::HashMap, mem::discriminant, ops::Index, sync::Arc};
+use std::{collections::HashMap, fmt, mem::discriminant, ops::Index, sync::Arc};
 
 use crate::analytics::Dashboard;
 use crate::engine::{
@@ -6,16 +6,26 @@ use crate::engine::{
     Refresh, SearchResponse,
 };
 use crate::search::{
-    MultiSearch, Parsed, PreparedSemanticSearch, Properties, Search, SearchResult, SearchTemplate, analysis::Analysis,
-    parse_filter,
+    MultiSearch, PaginationError, Parsed, PreparedSemanticSearch, Properties, Search, SearchResult, SearchTemplate,
+    analysis::Analysis, parse_filter,
 };
 use crate::semantic::{EmbeddingProvider, FieldKind, RerankProvider, SemanticField, SemanticQuery, SemanticSearch};
 use serde_json::{Map, Value, json};
 
+/// An embedding or reranking provider registered with the facade.
 #[derive(Clone)]
 pub enum Provider {
     Embeddings(Arc<dyn EmbeddingProvider>),
     Rerank(Arc<dyn RerankProvider>),
+}
+
+impl fmt::Debug for Provider {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Embeddings(_) => formatter.debug_tuple("Embeddings").finish_non_exhaustive(),
+            Self::Rerank(_) => formatter.debug_tuple("Rerank").finish_non_exhaustive(),
+        }
+    }
 }
 
 impl Provider {
@@ -90,6 +100,15 @@ pub struct Sigmie {
     providers: ProviderRegistry,
 }
 
+impl fmt::Debug for Sigmie {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Sigmie")
+            .field("client", &self.client)
+            .finish_non_exhaustive()
+    }
+}
+
 static PLUGINS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
 
 impl Sigmie {
@@ -123,6 +142,8 @@ impl Sigmie {
             .any(|entry| entry == name)
     }
 
+    /// Create an application facade around a shared search client.
+    #[must_use]
     pub fn new(client: Client) -> Self {
         Self {
             client,
@@ -179,6 +200,7 @@ impl Sigmie {
         )))
     }
 
+    /// Bind an index name and schema to this facade's client and providers.
     pub fn index(&self, name: impl Into<String>, properties: Properties) -> Result<SigmieIndex, Error> {
         let mut index = SigmieIndex::new(self.client.clone(), name, properties)?;
         index.providers.clone_from(&self.providers);
@@ -197,6 +219,7 @@ impl Sigmie {
 
 /// A named index that uses the same property blueprint for creation, writes and queries.
 #[derive(Clone)]
+#[must_use]
 pub struct SigmieIndex {
     client: Client,
     name: String,
@@ -210,29 +233,54 @@ pub struct SigmieIndex {
     pub replicas: u32,
 }
 
+impl fmt::Debug for SigmieIndex {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SigmieIndex")
+            .field("name", &self.name)
+            .field("client", &self.client)
+            .finish_non_exhaustive()
+    }
+}
+
 /// An index-bound search for text, semantic inputs or both.
+#[must_use = "a search runs when you call get"]
 pub struct IndexSearch<'a> {
     index: &'a SigmieIndex,
     search: Search<'a>,
     semantic: Option<(&'a [SemanticQuery], SemanticSearch)>,
 }
 
+impl fmt::Debug for IndexSearch<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("IndexSearch")
+            .field("index", &self.index.name)
+            .field("size", &self.search.size)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> IndexSearch<'a> {
+    /// Set the schema-aware filter expression.
     pub fn filter(mut self, expression: impl Into<String>) -> Self {
         self.search.filters = expression.into();
         self
     }
 
+    /// Set the schema-aware sort expression.
     pub fn sort(mut self, expression: impl Into<String>) -> Self {
         self.search.sort = expression.into();
         self
     }
 
+    /// Set the facet expression for counts or statistics over matching documents.
     pub fn facets(mut self, expression: impl Into<String>) -> Self {
         self.search.facets = expression.into();
         self
     }
 
+    /// Set the maximum number of hits to return.
     pub fn size(mut self, size: usize) -> Self {
         self.search.size = size;
         self
@@ -244,10 +292,45 @@ impl<'a> IndexSearch<'a> {
         self
     }
 
+    /// Select a one-based page and clear any cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PaginationError`] if the page is zero or its offset overflows.
+    pub fn page(mut self, page: usize, per_page: usize) -> Result<Self, PaginationError> {
+        self.search.page(page, per_page)?;
+        Ok(self)
+    }
+
     /// Continue after the previous hit's sort values and reset the offset.
     pub fn after(mut self, sort: Vec<Value>) -> Self {
         self.search.after(sort);
         self
+    }
+
+    /// Highlight matching text with the supplied tags. An empty field list clears highlighting.
+    pub fn highlight(mut self, fields: &[&str], pre_tag: &str, post_tag: &str) -> Self {
+        self.search.highlighting(fields, pre_tag, post_tag);
+        self
+    }
+
+    /// Collapse hits by field and include up to `top` additional hits per group.
+    pub fn collapse(mut self, field: &str, top: usize) -> Self {
+        self.search.unique_by(field, top);
+        self
+    }
+
+    /// Apply a builder step only when `condition` is true.
+    pub fn when(self, condition: bool, configure: impl FnOnce(Self) -> Self) -> Self {
+        if condition { configure(self) } else { self }
+    }
+
+    /// Apply a builder step with the supplied option, such as a filter from request parameters.
+    pub fn when_some<T>(self, value: Option<T>, configure: impl FnOnce(Self, T) -> Self) -> Self {
+        match value {
+            Some(value) => configure(self, value),
+            None => self,
+        }
     }
 
     /// Configure keyword search options beyond the common builder methods.
@@ -284,9 +367,10 @@ impl<'a> IndexSearch<'a> {
         self.search
             .bound_to(self.index.client.engine())
             .build(false)
-            .map_err(Error::Validation)
+            .map_err(Error::from)
     }
 
+    /// Execute the search and return formatted hits, facets, and diagnostics.
     pub async fn get(&self) -> Result<SearchResult, Error> {
         let client = &self.index.client;
         let name = &self.index.name;
@@ -304,6 +388,7 @@ impl<'a> IndexSearch<'a> {
 }
 
 impl SigmieIndex {
+    /// Bind an index name and schema directly to an engine client.
     pub fn new(client: Client, name: impl Into<String>, properties: Properties) -> Result<Self, Error> {
         let name = name.into();
         crate::engine::literal_name(&name)?;
@@ -382,6 +467,7 @@ impl SigmieIndex {
         self.collect().with_refresh(refresh).merge(documents).await
     }
 
+    /// Start a search for this index. Pass empty text to omit the keyword query.
     pub fn search(&self, text: &str) -> IndexSearch<'_> {
         let mut search = self.search_request();
         if !text.is_empty() {

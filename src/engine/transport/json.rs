@@ -1,13 +1,14 @@
 use std::sync::LazyLock;
 
 use regex::bytes::Regex;
+use serde::de::Error;
 use serde_json::{Value, value::RawValue};
 
 /// Preserve integer tokens outside serde_json's native i64/u64 range as decimal strings.
 pub(super) fn decode(bytes: &[u8]) -> serde_json::Result<Value> {
     static CANDIDATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?-u:[0-9]{19}|-0(?:[,}\]\s]|$))").unwrap());
     if !CANDIDATE.is_match(bytes) {
-        return serde_json::from_slice(bytes);
+        return parse(bytes);
     }
 
     static TOKENS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*"#).unwrap());
@@ -35,10 +36,32 @@ pub(super) fn decode(bytes: &[u8]) -> serde_json::Result<Value> {
         copied = token.end();
     }
     if copied == 0 {
-        return serde_json::from_slice(bytes);
+        return parse(bytes);
     }
     // Quoting a number could turn an invalid object key into valid JSON.
     serde_json::from_slice::<&RawValue>(bytes)?;
     rewritten.extend_from_slice(&bytes[copied..]);
-    serde_json::from_slice(&rewritten)
+    parse(&rewritten)
+}
+
+fn parse(bytes: &[u8]) -> serde_json::Result<Value> {
+    let mut value = serde_json::from_slice(bytes)?;
+    normalize_decimals(&mut value)?;
+    Ok(value)
+}
+
+// With arbitrary_precision, serde_json compares decimal spellings and accepts exponents outside f64.
+fn normalize_decimals(value: &mut Value) -> serde_json::Result<()> {
+    match value {
+        Value::Array(values) => values.iter_mut().try_for_each(normalize_decimals),
+        Value::Object(object) => object.values_mut().try_for_each(normalize_decimals),
+        Value::Number(number) if !number.is_i64() && !number.is_u64() => {
+            let float = number
+                .as_f64()
+                .ok_or_else(|| serde_json::Error::custom("number out of range"))?;
+            *value = Value::from(float);
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }

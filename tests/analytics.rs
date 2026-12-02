@@ -1951,6 +1951,38 @@ fn analytics_request_matches_php_contract() {
     }
 }
 
+#[test]
+fn bucket_aliases_keep_the_same_fingerprint_for_native_and_encoded_unsigned_ids() {
+    use sigmie::analytics::AnalyticsRequest;
+
+    let aliases = json!([{"label":"Last", "values":[u64::MAX]}]);
+    for value in [Value::String(aliases.to_string()), aliases] {
+        let request = json!({"widget":"breakdown", "date_field":"date", "group_by":"code", "metric":"count", "bucket_aliases":value});
+        let request = AnalyticsRequest::from_array(request.as_object().unwrap().clone()).unwrap();
+        assert_eq!(
+            request.fingerprint(),
+            "11a204815ddda4cde109de5d1212f25c4eeb9cfe501dc5a69850cfde109fae77"
+        );
+    }
+}
+
+#[test]
+fn bucket_aliases_reject_out_of_range_decimals_in_native_or_encoded_lists() {
+    use sigmie::analytics::AnalyticsRequest;
+
+    let aliases = r#"[{"label":"large","values":[1e400]}]"#;
+    let encoded = Value::String(aliases.to_owned());
+    let native = serde_json::from_str::<Value>(aliases).ok();
+    for aliases in [Some(encoded), native].into_iter().flatten() {
+        let request = json!({"widget":"table", "date_field":"date", "bucket_aliases":aliases});
+        let error = AnalyticsRequest::from_array(request.as_object().unwrap().clone()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Analytics argument [bucket_aliases] must contain only finite numbers."
+        );
+    }
+}
+
 #[path = "analytics/recipe.rs"]
 mod recipe;
 

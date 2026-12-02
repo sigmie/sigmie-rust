@@ -403,7 +403,9 @@ fn invalid_ranges_are_reported_and_dense_histograms_reject_a_wider_interval() {
             "meta":{"interval":10}
         }}}
     });
-    let error = search.format_response(&raw, None, 200).unwrap_err();
+    let sigmie::search::SearchError::FacetResponse(error) = search.format_response(&raw, None, 200).unwrap_err() else {
+        panic!("Expected a facet response error");
+    };
     assert!(
         error.contains("100,000") && error.contains("Use a larger interval"),
         "{error}"

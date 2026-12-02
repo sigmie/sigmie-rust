@@ -1,15 +1,25 @@
 use std::{error, fmt, ops::Deref};
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::semantic::SemanticError;
+use crate::{search::SearchError, semantic::SemanticError};
 
 use super::{BulkResponse, Document};
 
+/// A failure when preparing or executing a Sigmie operation.
 #[derive(Debug)]
 pub enum Error {
     InvalidInput(&'static str),
     Validation(String),
+    /// A schema-aware search could not compile or format a response.
+    Search(SearchError),
+    /// Serde could not serialize a model into JSON.
+    DocumentSerialization(serde_json::Error),
+    /// A serialized model must be a JSON object to use as a document source.
+    InvalidDocumentSource,
+    /// Serde could not map the document source to the requested model.
+    DocumentDeserialization(serde_json::Error),
     Embedding(Box<SemanticError>),
     Transport(TransportError),
     NoLiveNodes,
@@ -148,6 +158,10 @@ impl fmt::Display for Error {
         match self {
             Self::InvalidInput(message) | Self::InvalidResponse(message) => formatter.write_str(message),
             Self::Validation(message) | Self::Lifecycle(message) => formatter.write_str(message),
+            Self::Search(error) => fmt::Display::fmt(error, formatter),
+            Self::DocumentSerialization(error) => write!(formatter, "could not serialize document model: {error}"),
+            Self::InvalidDocumentSource => formatter.write_str("expected a document source object"),
+            Self::DocumentDeserialization(error) => write!(formatter, "could not deserialize document model: {error}"),
             Self::Embedding(error) => write!(formatter, "embedding generation failed: {error}"),
             Self::LifecycleRecovery { cause, recovery } => {
                 write!(formatter, "{cause}. Index lifecycle recovery failed: {recovery}")
@@ -176,10 +190,18 @@ impl error::Error for Error {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
             Self::Transport(error) => Some(&error.source),
+            Self::Search(error) => Some(error),
+            Self::DocumentSerialization(error) | Self::DocumentDeserialization(error) => Some(error),
             Self::Embedding(error) => Some(error.as_ref()),
             Self::BulkInterrupted { cause, .. } | Self::LifecycleRecovery { cause, .. } => Some(cause.as_ref()),
             _ => None,
         }
+    }
+}
+
+impl From<SearchError> for Error {
+    fn from(error: SearchError) -> Self {
+        Self::Search(error)
     }
 }
 
@@ -273,6 +295,7 @@ pub struct SearchTotal {
     pub relation: Option<String>,
 }
 
+/// A search hit with its document, score, sort values, and engine metadata.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     pub document: Document,
@@ -285,6 +308,15 @@ pub struct Hit {
 }
 
 impl Hit {
+    /// Deserialize the hit's source. Use [`Self::document`] for its ID and index.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::DocumentDeserialization`] if the source cannot be read as `T`.
+    pub fn deserialize<'de, T: Deserialize<'de>>(&'de self) -> Result<T, Error> {
+        self.document.deserialize()
+    }
+
     pub fn from_raw(raw: &Value) -> Result<Self, Error> {
         Ok(Self {
             document: Document::from_raw(raw)?,

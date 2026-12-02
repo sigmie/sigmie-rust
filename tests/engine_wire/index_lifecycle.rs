@@ -222,10 +222,10 @@ async fn lifecycle_retirement_retry_preserves_recreated_index() {
         requests.iter().map(|request| request.line.as_str()).collect::<Vec<_>>(),
         [
             "GET /_alias/movies HTTP/1.1",
-            "GET /source HTTP/1.1",
+            "GET /source?ignore_unavailable=true HTTP/1.1",
             "DELETE /source HTTP/1.1",
             "GET /_alias/movies HTTP/1.1",
-            "GET /source HTTP/1.1",
+            "GET /source?ignore_unavailable=true HTTP/1.1",
             "GET /movies HTTP/1.1",
         ],
     );
@@ -606,6 +606,8 @@ async fn rebuild_resume_orders_creation_dates_and_abort_checks_acknowledgement()
     );
     let rebuild = client.rebuilding("movies").await.unwrap().unwrap();
     assert_eq!(rebuild.name(), later);
+    let debug = format!("{rebuild:?}");
+    assert!(debug.contains(later) && !debug.contains(".sigmie-rebuild-pending"));
     assert!(rebuild.abort().await.is_err());
     rebuild.abort().await.unwrap();
 
@@ -1290,6 +1292,8 @@ async fn resolving_a_managed_alias_keeps_physical_name_and_raw_settings() {
     let index = client.managed_index("1").await.unwrap().unwrap();
     assert_eq!(index.alias(), "1");
     assert_eq!(index.metadata().name, "01");
+    let debug = format!("{index:?}");
+    assert!(debug.contains("01") && !debug.contains("ingest"));
     let definition = index.metadata().definition().unwrap();
     assert_eq!(
         definition.settings(),
@@ -1326,7 +1330,7 @@ async fn synchronous_update_rejects_an_alias_reassigned_after_cutover() {
     let mut blocked = false;
     let mut polls = 0;
     let mut promoted = false;
-    let (endpoint, server) = serve_requests(59, move |request| {
+    let (endpoint, server) = serve_requests(60, move |request| {
         let mut words = request.line.split_whitespace();
         let method = words.next().unwrap();
         let path = words.next().unwrap().split('?').next().unwrap();
@@ -1342,6 +1346,9 @@ async fn synchronous_update_rejects_an_alias_reassigned_after_cutover() {
                 json!({"source":{"aliases":aliases,"settings":{"index":{"uuid":"source-uuid","blocks":{"write":blocked}}},"mappings":{}}})
             }
             ("GET", "/_alias/movies") => json!({"source":{"aliases":{"movies":{}}}}),
+            ("GET", path) if path.starts_with("/.sigmie-update-abandoned-") => {
+                return (404, "", br#"{"error":{"type":"index_not_found_exception"}}"#.to_vec());
+            }
             ("PUT", path) if path.starts_with("/movies_") && !path.ends_with("/_settings") => {
                 destination = path[1..].into();
                 ack
@@ -1500,6 +1507,8 @@ async fn packed_update_retains_task_identity_and_hits_poll_limit() {
         ));
     }
     let original = sigmie::engine::IndexUpdateTask::unpack(client.clone(), &originally).unwrap();
+    let debug = format!("{original:?}");
+    assert!(debug.contains(original.destination()) && !debug.contains(original.task_id()));
     let packed = original.pack();
     assert!(packed.get("owns_update_lock").is_none());
     for field in ["source", "dest", "old_alias", "new_alias", "requested_replicas", "task"] {

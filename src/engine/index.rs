@@ -7,6 +7,8 @@ use super::Refresh;
 use super::response::{Error, engine_error, failed_shards, incomplete_shards, object, positive};
 use super::transport::{Body, Client, Response, require_target, segment, target};
 
+pub(super) const MISSING_REINDEX_TASK: &str = "reindex response has no task ID";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum AliasAction {
     Add {
@@ -476,7 +478,7 @@ impl Client {
         }
         let response = self.send(Method::POST, "/_reindex", &query, Body::Json(body)).await?;
         if !wait_for_completion && response.json["task"].as_str().is_none_or(str::is_empty) {
-            return Err(Error::InvalidResponse("reindex response has no task ID"));
+            return Err(Error::InvalidResponse(MISSING_REINDEX_TASK));
         }
         assert_completed(response)
     }

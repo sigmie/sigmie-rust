@@ -6,7 +6,7 @@ use serde_json::{Map, Number, Value};
 /// Project a native engine value into PHP's JSON_BIGINT_AS_STRING representation.
 pub(crate) fn stringify_bigints(value: &mut Value) {
     match value {
-        Value::Number(number) if number.is_u64() && !number.is_i64() => *value = Value::String(number.to_string()),
+        Value::Number(number) if is_php_bigint(number) => *value = Value::String(number.to_string()),
         Value::Array(items) => items.iter_mut().for_each(stringify_bigints),
         Value::Object(object) => object.values_mut().for_each(stringify_bigints),
         _ => {}
@@ -34,7 +34,7 @@ pub(crate) fn encode_prompt(value: &Map<String, Value>) -> String {
 fn write_json(encoded: &mut String, value: &Value, bigint_as_string: bool) {
     match value {
         Value::String(value) => write_string(encoded, value),
-        Value::Number(value) if bigint_as_string && value.is_u64() && !value.is_i64() => {
+        Value::Number(value) if bigint_as_string && is_php_bigint(value) => {
             write!(encoded, "\"{value}\"").expect("writing to a String cannot fail");
         }
         Value::Number(value) => encoded.push_str(&number(value, true)),
@@ -87,11 +87,21 @@ fn write_string(encoded: &mut String, value: &str) {
     encoded.push('"');
 }
 
+pub(crate) fn is_php_bigint(value: &Number) -> bool {
+    if value.is_i64() || value.is_f64() {
+        return false;
+    }
+    value.is_u64() || !value.to_string().contains(['.', 'e', 'E'])
+}
+
 pub(crate) fn number(value: &Number, full_precision: bool) -> String {
-    value.as_i64().map_or_else(
-        || php_float(value.as_f64().expect("JSON numbers are finite"), full_precision),
-        |integer| integer.to_string(),
-    )
+    if let Some(integer) = value.as_i64() {
+        return integer.to_string();
+    }
+    // A caller using arbitrary_precision can supply exponents beyond the range of a PHP float.
+    value
+        .as_f64()
+        .map_or_else(|| value.to_string(), |float| php_float(float, full_precision))
 }
 
 fn php_float(value: f64, full_precision: bool) -> String {

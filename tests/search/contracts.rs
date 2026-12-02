@@ -233,17 +233,19 @@ fn captured_search_contracts() {
         let check = || -> Result<(), String> {
             let search = build(&row, &props)?;
             if let Some(request) = row.get("request") {
-                let actual = search.build(false)?.value;
+                let actual = search.build(false).map_err(|error| error.to_string())?.value;
                 if let Some(d) = diff(request, &actual, "/request") {
                     return Err(d);
                 }
             } else {
                 let expected = &row["expected"];
-                let actual = search.format_response(
-                    &row["raw"],
-                    row.get("facet_raw").filter(|v| !v.is_null()),
-                    expected["code"].as_u64().unwrap_or(200) as u16,
-                )?;
+                let actual = search
+                    .format_response(
+                        &row["raw"],
+                        row.get("facet_raw").filter(|v| !v.is_null()),
+                        expected["code"].as_u64().unwrap_or(200) as u16,
+                    )
+                    .map_err(|error| error.to_string())?;
                 if let Some(d) = diff_with(expected, &actual, "/expected", &php_search_response) {
                     return Err(d);
                 }
@@ -313,10 +315,11 @@ async fn search_contracts_on_elasticsearch() {
             let search = build(&row, &props)?;
             let mut actual = if let Some(which) = row["direct"].as_str() {
                 let request = if which == "facet" {
-                    search.make_facet_search()?
+                    search.make_facet_search()
                 } else {
-                    search.make_search()?
-                };
+                    search.make_search()
+                }
+                .map_err(|error| error.to_string())?;
                 client
                     .search(name, &request)
                     .await
@@ -1049,6 +1052,7 @@ fn facet_output_preserves_diagnostics_and_field_order() {
 #[tokio::test]
 async fn search_can_reject_parser_diagnostics_before_execution() {
     use sigmie::engine::Error;
+    use sigmie::search::SearchError;
     let properties = Properties::new([Field::new("brand", "keyword")]);
     let client = Client::new("http://127.0.0.1:1", Engine::Elasticsearch).unwrap();
     let mut search = Search::new(&properties);
@@ -1056,6 +1060,12 @@ async fn search_can_reject_parser_diagnostics_before_execution() {
     search.sort = "unknown_sort:asc".into();
     search.facets = "unknown_facet".into();
     assert!(search.build(false).unwrap().errors.len() >= 3);
+    for request in [search.make_search(), search.make_facet_search()] {
+        assert!(matches!(
+            request,
+            Err(SearchError::Diagnostic(diagnostic)) if diagnostic.field.as_deref() == Some("unknown_filter")
+        ));
+    }
 
     for (filter, sort, facets, field) in [
         (true, false, false, "unknown_filter"),
@@ -1067,10 +1077,32 @@ async fn search_can_reject_parser_diagnostics_before_execution() {
         search.strict_facets = facets;
         let error = search.execute(&client, "catalog").await.unwrap_err();
         assert!(
-            matches!(error, Error::Validation(ref message) if message.contains(field)),
+            matches!(&error, Error::Search(SearchError::Diagnostic(diagnostic)) if diagnostic.message.contains(field)),
             "{error}"
         );
     }
+}
+
+#[test]
+fn search_errors_distinguish_invalid_requests_from_invalid_responses() {
+    use sigmie::search::SearchError;
+
+    let properties = Properties::default();
+    let mut search = Search::new(&properties);
+    search.min_score = f64::NAN;
+    assert!(matches!(search.build(false), Err(SearchError::Query(_))));
+    search.min_score = 0.0;
+
+    let partial = json!({"timed_out":true});
+    let complete = json!({"hits":{"hits":[]}});
+    assert!(matches!(
+        search.format_response(&partial, None, 200),
+        Err(SearchError::Response(_))
+    ));
+    assert!(matches!(
+        search.format_response(&complete, Some(&partial), 200),
+        Err(SearchError::FacetResponse(_))
+    ));
 }
 
 #[test]

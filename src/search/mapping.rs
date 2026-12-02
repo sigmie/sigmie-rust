@@ -34,6 +34,8 @@ pub struct Field {
     keyword_requested: bool,
 }
 impl Field {
+    /// Create a field from an engine mapping and preserve its mapping options.
+    #[must_use]
     pub fn raw(name: impl Into<String>, mut mapping: Value) -> Self {
         for key in ["fields", "properties", "meta"] {
             if let Some(entries) = mapping[key].as_array() {
@@ -83,6 +85,8 @@ impl Field {
             keyword_requested: false,
         }
     }
+    /// Create a field by its Sigmie kind or engine type name.
+    #[must_use]
     pub fn new(name: &str, kind: &str) -> Self {
         let kind = match kind {
             "longtext" => "long_text",
@@ -114,9 +118,9 @@ impl Field {
             "keyword" => f.mapping["normalizer"] = json!(format!("{component}_field_normalizer")),
             "date" | "date_time" => f.mapping["format"] = json!("strict_date_optional_time_nanos"),
             "category" | "title" | "searchable_number" | "address" | "email" | "name" => {
-                f = f.keyword().sortable();
+                f = f.with_keyword().sortable();
             }
-            "tags" | "path" => f = f.keyword(),
+            "tags" | "path" => f = f.with_keyword(),
             "identifier" => f = f.with_subfield(Self::new("sortable", "long")),
             _ => (),
         }
@@ -142,6 +146,78 @@ impl Field {
             f.mapping["scaling_factor"] = json!(100);
         }
         f
+    }
+
+    /// Create an analyzed text field for full-text search.
+    #[must_use]
+    pub fn text(name: &str) -> Self {
+        Self::new(name, "text")
+    }
+
+    /// Create an analyzed title field with keyword and sortable subfields.
+    #[must_use]
+    pub fn title(name: &str) -> Self {
+        Self::new(name, "title")
+    }
+
+    /// Create a normalized keyword field for exact filters, facets, and sorting.
+    #[must_use]
+    pub fn keyword(name: &str) -> Self {
+        Self::new(name, "keyword")
+    }
+
+    /// Create an exact keyword field that preserves case.
+    #[must_use]
+    pub fn case_sensitive_keyword(name: &str) -> Self {
+        Self::new(name, "case_sensitive_keyword")
+    }
+
+    /// Create a boolean field.
+    #[must_use]
+    pub fn boolean(name: &str) -> Self {
+        Self::new(name, "boolean")
+    }
+
+    /// Create a signed 32-bit integer field.
+    #[must_use]
+    pub fn integer(name: &str) -> Self {
+        Self::new(name, "integer")
+    }
+
+    /// Create a signed 64-bit integer field.
+    #[must_use]
+    pub fn long(name: &str) -> Self {
+        Self::new(name, "long")
+    }
+
+    /// Create a single-precision floating-point field.
+    #[must_use]
+    pub fn float(name: &str) -> Self {
+        Self::new(name, "float")
+    }
+
+    /// Create a double-precision floating-point field.
+    #[must_use]
+    pub fn double(name: &str) -> Self {
+        Self::new(name, "double")
+    }
+
+    /// Create a date field that accepts ISO 8601 timestamps.
+    #[must_use]
+    pub fn date(name: &str) -> Self {
+        Self::new(name, "date")
+    }
+
+    /// Create an object field with the given child fields.
+    #[must_use]
+    pub fn object(name: &str, children: Properties) -> Self {
+        Self::container(name, "object", children)
+    }
+
+    /// Create a nested field whose child objects are searched independently.
+    #[must_use]
+    pub fn nested(name: &str, children: Properties) -> Self {
+        Self::container(name, "nested", children)
     }
 
     pub fn vector(name: &str, dimensions: usize) -> Self {
@@ -378,7 +454,9 @@ impl Field {
     pub(super) fn has_custom_queries(&self) -> bool {
         self.queries.is_some()
     }
-    pub fn keyword(mut self) -> Self {
+    /// Add a keyword subfield to a text field. Use [`Self::try_keyword`] to check the field type now.
+    #[must_use = "with_keyword returns the field with the new subfield"]
+    pub fn with_keyword(mut self) -> Self {
         self.keyword_requested = true;
         if self.check_keyword_mode().is_err() {
             return self;
@@ -389,9 +467,10 @@ impl Field {
         self
     }
 
+    /// Add a keyword subfield, returning an error if the field is not text.
     pub fn try_keyword(self) -> Result<Self, String> {
         self.check_keyword_mode()?;
-        Ok(self.keyword())
+        Ok(self.with_keyword())
     }
 
     fn check_keyword_mode(&self) -> Result<(), String> {
@@ -411,6 +490,7 @@ impl Field {
         self.disjunctive = true;
         self
     }
+    /// Create a container field by kind with the given children.
     pub fn container(name: &str, kind: &str, children: Properties) -> Self {
         let mut f = Self::new(name, kind);
         f.children = children;

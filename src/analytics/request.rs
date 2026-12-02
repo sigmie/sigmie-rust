@@ -322,6 +322,7 @@ fn json_list(key: &str, value: Value) -> Result<Vec<Value>> {
 
 fn canonical_native(value: Value) -> Value {
     match value {
+        Value::Number(number) if php_json::is_php_bigint(&number) => Value::String(number.to_string()),
         Value::Array(values) => Value::Array(values.into_iter().map(canonical_native).collect()),
         Value::Object(object) => canonical_object(
             object
@@ -703,7 +704,9 @@ fn alias_value(value: &Value) -> Result<Value> {
         Value::Number(number) => {
             // PHP decodes integral literals in the canonical JSON as integers, including -0.
             let integer = php_json::number(number, true).parse::<i64>();
-            let number = number.as_f64().expect("JSON numbers are finite");
+            let number = number
+                .as_f64()
+                .ok_or_else(|| argument_error("bucket_aliases", "must contain only finite numbers"))?;
             Ok(integer.map_or_else(|_| Value::from(number), Value::from))
         }
         _ => Err(error("Each bucket_aliases value must be a scalar.")),

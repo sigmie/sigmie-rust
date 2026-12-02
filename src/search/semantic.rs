@@ -1,5 +1,5 @@
 use super::{
-    Parsed, Search,
+    Parsed, Search, SearchError,
     builder::Compiled,
     response::{FormattedSearch, SearchContext, SearchOutput},
 };
@@ -72,7 +72,9 @@ impl SemanticSearch {
         pools: &mut HashMap<String, VectorPool>,
         facet_only: bool,
     ) -> Result<(Compiled, crate::semantic::VectorWindow), SemanticError> {
-        let mut plan = search.compile(facet_only).map_err(SemanticError::Configuration)?;
+        let mut plan = search
+            .compile(facet_only)
+            .map_err(|error| SemanticError::Configuration(error.to_string()))?;
         let (body, window) = self
             .extend_request(
                 plan.request.value.take(),
@@ -120,7 +122,12 @@ impl PreparedSemanticSearch<'_> {
         Ok(self.search.format_scan(scan, plan))
     }
 
-    pub(super) fn format(&self, hits: &Value, facets: Option<&Value>, status: u16) -> Result<FormattedSearch, String> {
+    pub(super) fn format(
+        &self,
+        hits: &Value,
+        facets: Option<&Value>,
+        status: u16,
+    ) -> Result<FormattedSearch, SearchError> {
         let mut response = self.search.format_compiled_response(hits, facets, status, &self.plan)?;
         response.native["semantic"] = Value::Bool(self.enabled);
         Ok(response)
@@ -151,13 +158,11 @@ impl PreparedSemanticSearch<'_> {
         } else {
             (client.search(index, self.body()).await?, None)
         };
-        let formatted = self
-            .format(
-                raw.raw(),
-                raw_facets.as_ref().map(|response| response.raw()),
-                raw.status(),
-            )
-            .map_err(Error::Validation)?;
+        let formatted = self.format(
+            raw.raw(),
+            raw_facets.as_ref().map(|response| response.raw()),
+            raw.status(),
+        )?;
         Ok(SearchOutput {
             raw,
             raw_facets,

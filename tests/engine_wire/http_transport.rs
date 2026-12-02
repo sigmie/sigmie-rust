@@ -8,6 +8,29 @@ use sigmie::engine::{Client, Engine, Error, MultiSearchRequest, Refresh};
 
 use crate::loopback::{Request, fixture, fixture_with_headers, read_request, serve, serve_requests};
 
+#[test]
+fn debug_handles_omit_credentials_and_request_data() {
+    let client = Client::new("http://private-engine.invalid/private-path", Engine::Elasticsearch)
+        .unwrap()
+        .with_api_key("private-api-key")
+        .unwrap();
+    let app = sigmie::Sigmie::new(client);
+    let index = app.index("products", Default::default()).unwrap();
+    let search = index.search("private-search-text").filter("private-filter");
+    let collection = index.collect();
+    let debug = format!("{app:?} {index:?} {collection:?} {search:?}");
+    for private in [
+        "private-engine",
+        "private-path",
+        "private-api-key",
+        "private-search-text",
+        "private-filter",
+    ] {
+        assert!(!debug.contains(private));
+    }
+    assert!(debug.contains("Elasticsearch") && debug.contains("products"));
+}
+
 #[tokio::test]
 async fn request_customizer_receives_final_json_and_ndjson_before_dispatch() {
     let responses = [

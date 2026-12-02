@@ -1,5 +1,7 @@
 //! Async execution of Elasticsearch and OpenSearch requests.
 
+use std::fmt;
+
 mod collection;
 mod definition;
 mod document;
@@ -28,3 +30,33 @@ pub use response::{
 };
 pub use transport::{Client, Engine, MultiSearchRequest};
 pub use update::IndexUpdateTask;
+
+impl fmt::Debug for ManagedIndex {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ManagedIndex")
+            .field("alias", &self.alias())
+            .field("name", &self.metadata().name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for IndexRebuild {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("IndexRebuild")
+            .field("alias", &self.alias())
+            .field("name", &self.name())
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for IndexUpdateTask {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("IndexUpdateTask")
+            .field("source", &self.source())
+            .field("destination", &self.destination())
+            .finish_non_exhaustive()
+    }
+}

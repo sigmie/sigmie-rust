@@ -180,3 +180,15 @@ fn context_preserves_unsigned_integers_in_caller_constructed_hits() {
     };
     assert_eq!(selected.compose(&hits), r#"{"nested.sku":"9223372036854775808"}"#);
 }
+
+#[test]
+fn context_keeps_numbers_outside_the_native_range_when_the_json_parser_accepts_them() {
+    // Laravel enables serde_json/arbitrary_precision for all crates in the app.
+    let Ok(value) = serde_json::from_str::<Value>(r#"{"exponent":1e400,"sku":18446744073709551616}"#) else {
+        return;
+    };
+    let context = ContextComposer::default().compose(&[hit(value.clone())]);
+    let decoded: Value = serde_json::from_str(&context).unwrap();
+    assert_eq!(decoded["exponent"], value["exponent"]);
+    assert_eq!(decoded["sku"], "18446744073709551616");
+}

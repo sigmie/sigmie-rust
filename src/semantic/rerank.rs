@@ -368,7 +368,7 @@ fn write_yaml_value(output: &mut String, value: &Value) {
 
 fn write_yaml_number(output: &mut String, number: &Number) {
     // The PHP response decoder retains integers above PHP_INT_MAX as strings.
-    if number.is_u64() && !number.is_i64() {
+    if crate::php_json::is_php_bigint(number) {
         output.push('\'');
         output.push_str(&number.to_string());
         output.push('\'');

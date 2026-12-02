@@ -1,4 +1,4 @@
-use super::{Field, Properties, query::*};
+use super::{Field, Properties, SearchDiagnostic, SearchError, query::*};
 use serde_json::{Value, json};
 use std::net::IpAddr;
 
@@ -9,14 +9,18 @@ pub struct Parsed {
 }
 impl Parsed {
     pub fn strict(self) -> Result<Value, String> {
+        self.into_strict_value().map_err(|error| error.to_string())
+    }
+
+    pub(super) fn into_strict_value(self) -> Result<Value, SearchError> {
         reject_errors(&self.errors)?;
         Ok(self.value)
     }
 }
 
-pub(super) fn reject_errors(errors: &[Value]) -> Result<(), String> {
+pub(super) fn reject_errors(errors: &[Value]) -> Result<(), SearchError> {
     match errors.first() {
-        Some(error) => Err(error["message"].as_str().unwrap_or("Invalid expression").into()),
+        Some(error) => Err(SearchError::Diagnostic(SearchDiagnostic::from_raw(error))),
         None => Ok(()),
     }
 }
