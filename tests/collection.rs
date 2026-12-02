@@ -40,14 +40,14 @@ impl EmbeddingProvider for Provider {
             self.batches
                 .lock()
                 .unwrap()
-                .push(inputs.iter().map(|i| i.text.clone()).collect());
+                .push(inputs.iter().map(|i| i.text().unwrap().to_owned()).collect());
             let hook = self.during.lock().unwrap().take();
             if let Some(hook) = hook {
                 hook().await?;
             }
             Ok(inputs
                 .iter()
-                .map(|i| coordinates(&i.text, i.dimensions.unwrap()))
+                .map(|i| coordinates(i.text().unwrap(), i.dimensions.unwrap()))
                 .collect())
         })
     }

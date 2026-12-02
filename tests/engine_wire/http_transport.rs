@@ -372,6 +372,31 @@ async fn separate_clients_keep_their_own_failed_nodes_and_transport_causes() {
 }
 
 #[tokio::test]
+async fn a_client_clone_reuses_a_recovered_node_without_replaying_the_failed_write() {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let client = Client::new(&socket.local_addr().unwrap().to_string(), Engine::Elasticsearch).unwrap();
+    let reader = client.clone();
+    let failed = client.put_index("catalog", &json!({})).await.unwrap_err();
+    assert!(matches!(failed, Error::Transport(cause) if cause.is_connect()));
+    assert!(matches!(reader.info().await, Err(Error::NoLiveNodes)));
+
+    let listener = socket.listen(8).unwrap().into_std().unwrap();
+    listener.set_nonblocking(false).unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_request(&mut stream);
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .unwrap();
+        request.line
+    });
+    assert_eq!(reader.info().await.unwrap(), json!({}));
+    assert_eq!(server.join().unwrap(), "GET / HTTP/1.1");
+}
+
+#[tokio::test]
 async fn interrupted_response_body_keeps_the_node_available() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = Client::new(&listener.local_addr().unwrap().to_string(), Engine::Elasticsearch).unwrap();

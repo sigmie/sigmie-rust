@@ -6,23 +6,37 @@ use std::time::Duration;
 use base64::{Engine as _, engine::general_purpose};
 use serde_json::{Value, json};
 
-use super::{ImageSource, ProviderHttpError, Result, SemanticError};
+use super::{ImageInput, ProviderHttpError, Result, SemanticError};
 use crate::vector::{is_normalized, normalize};
 
 pub type ProviderFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EmbeddingValue {
+    Text(String),
+    Image(ImageInput),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EmbedInput {
-    pub text: String,
+    pub value: EmbeddingValue,
     pub dimensions: Option<usize>,
     omit_default_dimensions: bool,
 }
 
 impl EmbedInput {
-    /// With `None`, let the adapter choose its default for this operation.
+    /// Embed the supplied string as text. With `None`, use the adapter's default dimensions.
     pub fn new(text: impl Into<String>, dimensions: Option<usize>) -> Self {
+        Self::with_value(EmbeddingValue::Text(text.into()), dimensions)
+    }
+
+    pub fn image(image: ImageInput, dimensions: Option<usize>) -> Self {
+        Self::with_value(EmbeddingValue::Image(image), dimensions)
+    }
+
+    pub(super) fn with_value(value: EmbeddingValue, dimensions: Option<usize>) -> Self {
         Self {
-            text: text.into(),
+            value,
             dimensions,
             omit_default_dimensions: false,
         }
@@ -33,6 +47,13 @@ impl EmbedInput {
         Self {
             omit_default_dimensions: true,
             ..Self::new(text, None)
+        }
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        match &self.value {
+            EmbeddingValue::Text(text) => Some(text),
+            EmbeddingValue::Image(_) => None,
         }
     }
 
@@ -368,22 +389,24 @@ impl<T: JsonTransport> HttpEmbeddings<T> {
         Ok(vectors)
     }
 
-    fn input(&self, text: &str) -> Result<(Value, bool)> {
-        if !matches!(
-            self.service,
-            EmbeddingService::InfinityClip | EmbeddingService::JinaClip
-        ) {
-            return Ok((json!(text), false));
-        }
-        let source = ImageSource::detect(text);
-        Ok((
-            if self.service == EmbeddingService::InfinityClip {
-                source.infinity_input()?
-            } else {
-                source.jina_input()?
+    fn input(&self, input: &EmbeddingValue) -> Result<(Value, bool)> {
+        let value = match (self.service, input) {
+            (EmbeddingService::JinaClip, EmbeddingValue::Text(text)) => json!({"text": text}),
+            (_, EmbeddingValue::Text(text)) => json!(text),
+            (EmbeddingService::InfinityClip, EmbeddingValue::Image(image)) => {
+                return Ok((json!(image.uri()), true));
+            }
+            (EmbeddingService::JinaClip, EmbeddingValue::Image(image)) => match image.blob() {
+                Some(blob) => json!({"blob": blob}),
+                None => json!({"uri": image.uri()}),
             },
-            source.is_image(),
-        ))
+            (_, EmbeddingValue::Image(_)) => {
+                return Err(SemanticError::Configuration(
+                    "The embedding provider does not support image inputs.".into(),
+                ));
+            }
+        };
+        Ok((value, false))
     }
 }
 
@@ -402,17 +425,16 @@ impl<T: JsonTransport> EmbeddingProvider for HttpEmbeddings<T> {
             type Group = (Option<usize>, bool, Vec<(usize, Value)>);
             let mut groups: Vec<Group> = Vec::new();
             for (position, input) in inputs.iter().enumerate() {
-                let (prepared, image) = self.input(&input.text)?;
+                let (prepared, image) = self.input(&input.value)?;
                 let dimensions = if self.service == EmbeddingService::OpenAi && input.uses_default_dimensions() {
                     Some(self.openai_default_dimensions())
                 } else {
                     input.dimensions
                 };
-                let modality = self.service == EmbeddingService::InfinityClip && image;
-                if let Some((_, _, entries)) = groups.iter_mut().find(|(d, m, _)| *d == dimensions && *m == modality) {
+                if let Some((_, _, entries)) = groups.iter_mut().find(|(d, m, _)| *d == dimensions && *m == image) {
                     entries.push((position, prepared));
                 } else {
-                    groups.push((dimensions, modality, vec![(position, prepared)]));
+                    groups.push((dimensions, image, vec![(position, prepared)]));
                 }
             }
 
@@ -423,7 +445,7 @@ impl<T: JsonTransport> EmbeddingProvider for HttpEmbeddings<T> {
                 // PHP applies the token budget independently to each input-count page.
                 let windows = entries.chunks(limit).flat_map(|page| {
                     batches(page, page.len(), budget, |(slot, _)| {
-                        self.batch_cost(&inputs[*slot].text, mode)
+                        inputs[*slot].text().map_or(0, |text| self.batch_cost(text, mode))
                     })
                 });
                 for window in windows {
@@ -440,7 +462,7 @@ impl<T: JsonTransport> EmbeddingProvider for HttpEmbeddings<T> {
 
     fn embed<'a>(&'a self, input: &'a EmbedInput, mode: EmbeddingMode) -> ProviderFuture<'a, Vec<f64>> {
         Box::pin(async move {
-            let (value, image) = self.input(&input.text)?;
+            let (value, image) = self.input(&input.value)?;
             Ok(self
                 .request(&[value], input.dimensions, mode, true, image)
                 .await?

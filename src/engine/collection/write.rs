@@ -9,7 +9,7 @@ use super::{
 use crate::source::document_values;
 use crate::{
     engine::{BulkOperation, BulkResponse, Document, Error, response::object},
-    semantic::{EmbeddingPatch, FieldKind, ImageSource, embed_prepared, populate_combo},
+    semantic::{EmbeddingPatch, FieldKind, ImageInput, embed_prepared, populate_combo},
 };
 
 impl Collection {
@@ -341,12 +341,13 @@ fn validate_image(path: &str, value: &Value) -> Result<(), Error> {
     match value {
         Value::Null => Ok(()),
         Value::Array(values) => values.iter().try_for_each(|value| validate_image(path, value)),
-        Value::String(input) if ImageSource::detect(input).is_image() => Ok(()),
-        Value::String(input) => Err(Error::Validation(format!(
-            "Document validation failed: The field {path} contains an invalid image source: {input}. Must be a URL, base64 string, or existing file path."
-        ))),
+        Value::String(input) => ImageInput::parse(input).map(|_| ()).map_err(|error| {
+            Error::Validation(format!(
+                "Document validation failed: The field {path} contains an invalid image source. {error}"
+            ))
+        }),
         _ => Err(Error::Validation(format!(
-            "Document validation failed: The field {path} mapped as image must be a string (URL, base64, or file path)"
+            "Document validation failed: The field {path} mapped as image must be an HTTP(S) URL, image data URI, or base64-encoded image"
         ))),
     }
 }

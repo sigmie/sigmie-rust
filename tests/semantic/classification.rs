@@ -50,10 +50,10 @@ async fn classification_scores_only_eligible_examples_with_finite_confidence() {
                 self.calls
                     .lock()
                     .unwrap()
-                    .extend(inputs.iter().map(|input| input.text.clone()));
+                    .extend(inputs.iter().map(|input| input.text().unwrap().to_owned()));
                 Ok(inputs
                     .iter()
-                    .map(|input| self.vectors[usize::from(input.text == "query")].to_vec())
+                    .map(|input| self.vectors[usize::from(input.text() == Some("query"))].to_vec())
                     .collect())
             })
         }

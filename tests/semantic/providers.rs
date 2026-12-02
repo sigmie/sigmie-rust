@@ -1,5 +1,5 @@
 use sigmie::{
-    semantic::{EmbedInput, EmbeddingMode, EmbeddingProvider, ImageSource, RerankProvider},
+    semantic::{EmbedInput, EmbeddingMode, EmbeddingProvider, EmbeddingValue, ImageInput, RerankProvider},
     vector::is_normalized,
 };
 
@@ -36,7 +36,7 @@ async fn deterministic_fakes_keep_dimensions_tokens_and_image_identity() {
         "https://example.com/voilier-étoile.png",
         "https://example.com/voilier-%C3%A9toile.png",
     ];
-    let inputs = paths.map(|path| EmbedInput::new(path, Some(32)));
+    let inputs = paths.map(|path| EmbedInput::image(ImageInput::parse(path).unwrap(), Some(32)));
     let out = model.embed_batch(&inputs, EmbeddingMode::Query).await.unwrap();
     assert_eq!(out[0], out[1]);
     {
@@ -86,22 +86,31 @@ async fn fake_provider_tracking_keeps_modality_width_failures_and_call_kind() {
         .await
         .unwrap();
     std::fs::write(&path, &gif).unwrap();
-    assert!(matches!(ImageSource::detect(name), ImageSource::File(_)));
-    assert_eq!(image.calls.lock().unwrap()[0].images, [false]);
+    let after_write = image
+        .embed_batch(std::slice::from_ref(&file), EmbeddingMode::Document)
+        .await
+        .unwrap();
+    assert_eq!(after_write, [vector(name, 3)]);
+    assert!(ImageInput::parse(name).is_err());
+    let trusted = ImageInput::from_trusted_path(&path).await.unwrap();
     std::fs::write(&path, "not an image").unwrap();
-    let invalid = [file, EmbedInput::new("caption", None)];
-    let error = image.embed_batch(&invalid, EmbeddingMode::Document).await.unwrap_err();
+    let invalid = ImageInput::from_trusted_path(&path).await;
     std::fs::remove_file(path).unwrap();
-    assert!(matches!(error, SemanticError::Image(_)));
+    assert!(matches!(invalid, Err(SemanticError::Image(_))));
+    assert_eq!(trusted.fetch().await.unwrap(), gif);
     let url = "https://example.com/chart.png";
-    let recorded = [EmbedInput::new(url, Some(8)), EmbedInput::new("running shoes", Some(3))];
+    let recorded = [
+        EmbedInput::image(ImageInput::parse(url).unwrap(), Some(8)),
+        EmbedInput::new("running shoes", Some(3)),
+    ];
     let vectors = image.embed_batch(&recorded, EmbeddingMode::Document).await.unwrap();
     assert_eq!(vectors.iter().map(Vec::len).collect::<Vec<_>>(), [8, 3]);
     {
         let calls = image.calls.lock().unwrap();
-        assert_eq!(calls[1].inputs, invalid);
+        assert_eq!(calls[0].images, [false]);
+        assert_eq!(calls[1].inputs, [file]);
         assert!(calls[1].batch);
-        assert_eq!(calls[1].images, [true, false]);
+        assert_eq!(calls[1].images, [false]);
         assert_eq!(calls[2].inputs, recorded);
         assert_eq!(calls[2].images, [true, false]);
         assert!(
@@ -113,8 +122,9 @@ async fn fake_provider_tracking_keeps_modality_width_failures_and_call_kind() {
         assert!(
             !calls
                 .iter()
-                .flat_map(|call| call.inputs.iter().zip(&call.images))
-                .any(|(input, is_image)| *is_image && input.text == "missing.jpg")
+                .flat_map(|call| &call.inputs)
+                .any(|input| matches!(&input.value, EmbeddingValue::Image(image)
+                    if image.url() == Some("https://example.com/missing.jpg")))
         );
     }
 
@@ -136,7 +146,7 @@ async fn fake_provider_tracking_keeps_modality_width_failures_and_call_kind() {
                 .iter()
                 .filter(|call| call.batch)
                 .flat_map(|call| &call.inputs)
-                .any(|input| input.text == "single")
+                .any(|input| input.text() == Some("single"))
         );
         assert!(!calls.iter().any(|call| call.batch && call.inputs.len() == 3));
         assert!(
@@ -144,7 +154,7 @@ async fn fake_provider_tracking_keeps_modality_width_failures_and_call_kind() {
                 .iter()
                 .filter(|call| !call.batch)
                 .flat_map(|call| &call.inputs)
-                .any(|input| input.text == "missing")
+                .any(|input| input.text() == Some("missing"))
         );
     }
     let fake = FakeReranker::default();

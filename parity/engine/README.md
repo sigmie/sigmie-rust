@@ -17,6 +17,8 @@ cargo test --offline --test engine_live -- --ignored
 
 Set the endpoint variables to disposable instances. The live tests create uniquely named indices and delete those exact indices after each test. The tests ran on Elasticsearch 9.1.3 and OpenSearch 3.2.0.
 
+A connection failure returns to the caller. All clones skip that host for one second, then a later request can use it again. If every host is cooling down, the client returns `NoLiveNodes`. A failed write is never replayed by the node pool.
+
 ## Upstream cases
 
 [Transport, resource, and lifecycle ledger](cases.tsv) records the verified Rust check or remaining gap for each of the 411 upstream cases. [API assertions](assertions.tsv) maps metadata and document checks. [PHP test harness cases](php-test-harness.tsv) record Composer, PHPUnit, ParaTest, and Carbon behavior. [Captured index definitions](index-definitions.jsonl) contains the mappings and settings produced by upstream case execution on a disposable Elasticsearch instance.

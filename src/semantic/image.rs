@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use base64::{
@@ -6,7 +7,6 @@ use base64::{
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig, general_purpose},
 };
 use image::ImageFormat;
-use serde_json::{Value, json};
 #[cfg(not(feature = "php-gd"))]
 use {
     image::{DynamicImage, GenericImageView, GrayImage, ImageReader, Rgb, RgbImage, codecs::jpeg::JpegEncoder},
@@ -27,19 +27,19 @@ const IMAGE_BASE64: GeneralPurpose = GeneralPurpose::new(
         .with_decode_allow_trailing_bits(true),
 );
 
+/// Check whether a string is an HTTP or HTTPS image URL.
 pub fn image_url(source: &str) -> bool {
-    let Some((scheme, location)) = source.split_once(':') else {
+    let Some((scheme, location)) = source.split_once("://") else {
         return false;
     };
-    if source.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || source.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
+    {
         return false;
     }
-    let Some(hierarchical) = location.strip_prefix("//") else {
-        return matches!(scheme, "mailto" | "news" | "file");
-    };
-    let authority = hierarchical.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = location.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() {
-        return scheme == "file" && hierarchical.starts_with('/');
+        return false;
     }
     let Ok(url) = reqwest::Url::parse(source) else {
         return false;
@@ -59,74 +59,126 @@ pub fn image_url(source: &str) -> bool {
             return false;
         }
     }
-    if matches!(url.scheme(), "http" | "https") {
-        let host_port = authority.rsplit('@').next().unwrap_or_default();
-        if host_port.starts_with('[') {
-            return url.host_str().is_some_and(|host| host.starts_with('['));
-        }
-        let host = host_port.split(':').next().unwrap_or_default();
-        return host.strip_suffix('.').unwrap_or(host).split('.').all(|label| {
-            !label.is_empty()
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || !ch.is_ascii())
-        });
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    if host_port.starts_with('[') {
+        return url.host_str().is_some_and(|host| host.starts_with('['));
     }
-    url.has_host() || scheme == "file"
+    let host = host_port.split(':').next().unwrap_or_default();
+    host.strip_suffix('.').unwrap_or(host).split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || !ch.is_ascii())
+    })
 }
 
-#[derive(Debug)]
-pub enum ImageSource<'a> {
-    Url(&'a str),
-    File(&'a Path),
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum ImageSource {
+    Url(String),
     Encoded { uri: String, bytes: Vec<u8> },
-    Text(&'a str),
+    Bytes { mime: &'static str, bytes: Vec<u8> },
 }
 
-impl<'a> ImageSource<'a> {
-    pub fn detect(input: &'a str) -> Self {
-        if image_url(input) {
-            return Self::Url(input);
-        }
-        if let Some((uri, bytes)) = encoded_image(input) {
-            return Self::Encoded { uri, bytes };
-        }
-        let path = Path::new(input);
-        if path.is_file() {
-            return Self::File(path);
-        }
-        Self::Text(input)
+/// A validated image source for semantic queries and embedding providers.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ImageInput(Arc<ImageSource>);
+
+impl ImageInput {
+    /// Accept an HTTP(S) URL, image data URI, or base64-encoded image.
+    pub fn parse(source: &str) -> Result<Self> {
+        let source = if image_url(source) {
+            ImageSource::Url(source.to_owned())
+        } else if let Some((uri, bytes)) = encoded_image(source) {
+            ImageSource::Encoded { uri, bytes }
+        } else {
+            return Err(SemanticError::Image(
+                "Expected an HTTP(S) image URL, image data URI, or base64-encoded image.".into(),
+            ));
+        };
+        Ok(Self(Arc::new(source)))
     }
 
-    pub fn is_image(&self) -> bool {
-        !matches!(self, Self::Text(_))
+    /// Use image bytes that the caller has already loaded.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
+        let mime = image_mime(&bytes).ok_or_else(invalid_image)?;
+        Ok(Self(Arc::new(ImageSource::Bytes { mime, bytes })))
     }
 
-    pub(super) fn infinity_input(&self) -> Result<Value> {
-        Ok(match self {
-            Self::Url(url) => json!(url),
-            Self::Encoded { uri, .. } => json!(uri),
-            Self::File(path) => {
-                let (mime, bytes) = read_image(path)?;
-                json!(format!(
-                    "data:{mime};base64,{}",
-                    general_purpose::STANDARD.encode(bytes)
-                ))
+    /// Read an image from a local path selected by trusted application code.
+    pub async fn from_trusted_path(path: impl Into<PathBuf>) -> Result<Self> {
+        let path = path.into();
+        tokio::task::spawn_blocking(move || {
+            let bytes = std::fs::read(&path)
+                .map_err(|error| SemanticError::Image(format!("Failed to read {}: {error}", path.display())))?;
+            Self::from_bytes(bytes)
+        })
+        .await
+        .map_err(image_task_error)?
+    }
+
+    pub fn url(&self) -> Option<&str> {
+        match self.0.as_ref() {
+            ImageSource::Url(url) => Some(url),
+            _ => None,
+        }
+    }
+
+    /// Return the remote URL or an image data URI for a JSON image field.
+    pub fn uri(&self) -> std::borrow::Cow<'_, str> {
+        match self.0.as_ref() {
+            ImageSource::Url(url) | ImageSource::Encoded { uri: url, .. } => url.as_str().into(),
+            ImageSource::Bytes { mime, bytes } => {
+                format!("data:{mime};base64,{}", general_purpose::STANDARD.encode(bytes)).into()
             }
-            Self::Text(text) => json!(text),
-        })
+        }
     }
 
-    pub(super) fn jina_input(&self) -> Result<Value> {
-        Ok(match self {
-            Self::Url(url) => json!({"uri": url}),
-            Self::Encoded { uri, .. } => json!({"uri": uri}),
-            Self::File(path) => json!({"blob": general_purpose::STANDARD.encode(read_image(path)?.1)}),
-            Self::Text(text) => json!({"text": text}),
-        })
+    pub(super) fn blob(&self) -> Option<String> {
+        match self.0.as_ref() {
+            ImageSource::Bytes { bytes, .. } => Some(general_purpose::STANDARD.encode(bytes)),
+            _ => None,
+        }
     }
+
+    pub async fn fetch(&self) -> Result<Vec<u8>> {
+        match self.0.as_ref() {
+            ImageSource::Encoded { bytes, .. } | ImageSource::Bytes { bytes, .. } => Ok(bytes.clone()),
+            ImageSource::Url(url) => {
+                static CLIENT: LazyLock<std::result::Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
+                    reqwest::Client::builder()
+                        .timeout(Duration::from_secs(30))
+                        .user_agent("Sigmie/1.0")
+                        .build()
+                });
+                let client = CLIENT
+                    .as_ref()
+                    .map_err(|error| SemanticError::Image(format!("Failed to initialize the image client: {error}")))?;
+                let bytes = client.get(url).send().await?.error_for_status()?.bytes().await?;
+                image_mime(&bytes)
+                    .ok_or_else(|| SemanticError::Image("URL does not point to a valid image.".into()))?;
+                Ok(bytes.to_vec())
+            }
+        }
+    }
+
+    pub async fn process(&self, max_dimension: u32) -> Result<String> {
+        let bytes = self.fetch().await?;
+        tokio::task::spawn_blocking(move || {
+            let mut encoded = general_purpose::STANDARD.encode(resize_image(&bytes, max_dimension)?);
+            if encoded.len() > 100_000 {
+                encoded = general_purpose::STANDARD.encode(resize_image(&bytes, 128)?);
+            }
+            Ok(encoded)
+        })
+        .await
+        .map_err(image_task_error)?
+    }
+}
+
+fn image_task_error(error: tokio::task::JoinError) -> SemanticError {
+    SemanticError::Image(format!("Image task failed: {error}"))
 }
 
 pub fn image_data_uri(source: &str) -> Option<String> {
@@ -243,36 +295,8 @@ fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     svg.then_some("image/svg+xml")
 }
 
-fn read_image(path: &Path) -> Result<(&'static str, Vec<u8>)> {
-    let bytes = std::fs::read(path)
-        .map_err(|error| SemanticError::Image(format!("Failed to read {}: {error}", path.display())))?;
-    let mime = image_mime(&bytes).ok_or_else(|| SemanticError::Image("File is not a valid image.".into()))?;
-    Ok((mime, bytes))
-}
-
 pub async fn fetch_image(source: &str) -> Result<Vec<u8>> {
-    match ImageSource::detect(source) {
-        ImageSource::Encoded { bytes, .. } => Ok(bytes),
-        ImageSource::File(path) => Ok(read_image(path)?.1),
-        ImageSource::Url(url) => {
-            if let Some(location) = url.strip_prefix("file://") {
-                let (host, _) = location.split_once('/').unwrap_or((location, ""));
-                if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
-                    return Ok(read_image(Path::new(&location[host.len()..]))?.1);
-                }
-            }
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(30))
-                .user_agent("Sigmie/1.0")
-                .build()?;
-            let bytes = client.get(url).send().await?.error_for_status()?.bytes().await?;
-            image_mime(&bytes).ok_or_else(|| SemanticError::Image("URL does not point to a valid image.".into()))?;
-            Ok(bytes.to_vec())
-        }
-        ImageSource::Text(_) => Err(SemanticError::Image(
-            "Expected an image URL, data URI, base64 string, or file path.".into(),
-        )),
-    }
+    ImageInput::parse(source)?.fetch().await
 }
 
 pub fn resize_image(bytes: &[u8], max_dimension: u32) -> Result<Vec<u8>> {
@@ -452,10 +476,5 @@ fn resample_on_white(image: &DynamicImage, width: u32, height: u32) -> RgbImage 
 }
 
 pub async fn process_image(source: &str, max_dimension: u32) -> Result<String> {
-    let bytes = fetch_image(source).await?;
-    let mut encoded = general_purpose::STANDARD.encode(resize_image(&bytes, max_dimension)?);
-    if encoded.len() > 100_000 {
-        encoded = general_purpose::STANDARD.encode(resize_image(&bytes, 128)?);
-    }
-    Ok(encoded)
+    ImageInput::parse(source)?.process(max_dimension).await
 }

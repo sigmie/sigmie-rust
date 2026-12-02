@@ -1,7 +1,9 @@
+use std::sync::OnceLock;
+
 use super::{Field, InnerHits, Properties};
 use crate::engine::{Error, Hit, SearchResponse, SearchTotal};
 use crate::semantic::SemanticQuery;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// One keyword query and its optional field scope.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +40,7 @@ pub struct SearchResult {
     hits: Vec<Hit>,
     diagnostics: Vec<SearchDiagnostic>,
     output: SearchOutput,
+    php: OnceLock<Value>,
 }
 
 /// A recoverable filter, facet or sort problem reported while building a search.
@@ -67,19 +70,26 @@ pub(crate) struct SearchOutput {
 
 #[derive(Debug)]
 pub(super) struct FormattedSearch {
-    pub(super) php: Value,
+    pub(super) native: Value,
     pub(super) pagination: SearchPagination,
+}
+
+impl FormattedSearch {
+    pub(super) fn into_php(mut self) -> Value {
+        crate::php_json::stringify_bigints(&mut self.native);
+        self.native
+    }
 }
 
 impl SearchOutput {
     pub(crate) fn typed(self) -> Result<SearchResult, Error> {
-        let hits = self.formatted.php["hits"]
+        let hits = self.formatted.native["hits"]
             .as_array()
             .expect("formatted search has a hit list")
             .iter()
             .map(Hit::from_raw)
             .collect::<Result<_, _>>()?;
-        let diagnostics = self.formatted.php["errors"]
+        let diagnostics = self.formatted.native["errors"]
             .as_array()
             .expect("formatted search has diagnostics")
             .iter()
@@ -92,6 +102,7 @@ impl SearchOutput {
             hits,
             diagnostics,
             output: self,
+            php: OnceLock::new(),
         })
     }
 }
@@ -123,6 +134,13 @@ impl SearchResult {
         &self.output.raw
     }
 
+    /// Facet counts and statistics keyed by the requested field.
+    pub fn facets(&self) -> &Map<String, Value> {
+        self.output.formatted.native["facets"]
+            .as_object()
+            .expect("formatted search has a facet map")
+    }
+
     /// The separate engine response for semantic facet counts, when the search needed one.
     pub fn raw_facets(&self) -> Option<&SearchResponse> {
         self.output.raw_facets.as_ref()
@@ -130,7 +148,11 @@ impl SearchResult {
 
     /// The PHP search response, including formatted facets and full diagnostic details.
     pub fn php(&self) -> &Value {
-        &self.output.formatted.php
+        self.php.get_or_init(|| {
+            let mut value = self.output.formatted.native.clone();
+            crate::php_json::stringify_bigints(&mut value);
+            value
+        })
     }
 }
 

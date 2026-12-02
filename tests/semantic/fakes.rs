@@ -2,7 +2,8 @@ use std::sync::Mutex;
 
 use sigmie::{
     semantic::{
-        EmbedInput, EmbeddingMode, EmbeddingProvider, ImageSource, ProviderFuture, Ranking, RerankProvider, fetch_image,
+        EmbedInput, EmbeddingMode, EmbeddingProvider, EmbeddingValue, ProviderFuture, Ranking, RerankProvider,
+        SemanticError,
     },
     vector::normalize,
 };
@@ -108,37 +109,37 @@ impl FakeEmbeddings {
         batch: bool,
     ) -> sigmie::semantic::Result<Vec<Vec<f64>>> {
         assert!(inputs.len() <= self.batch_limit);
-        let sources: Vec<_> = inputs
-            .iter()
-            .map(|input| {
-                if self.clip {
-                    ImageSource::detect(&input.text)
-                } else {
-                    ImageSource::Text(&input.text)
-                }
-            })
-            .collect();
         self.calls.lock().unwrap().push(EmbeddingCall {
             mode,
             inputs: inputs.to_vec(),
-            images: sources.iter().map(ImageSource::is_image).collect(),
+            images: inputs
+                .iter()
+                .map(|input| matches!(input.value, EmbeddingValue::Image(_)))
+                .collect(),
             batch,
         });
 
         let mut embeddings = vec![];
-        for (input, source) in inputs.iter().zip(sources) {
-            let text = match source {
-                ImageSource::Url(url) => decoded_filename(url),
-                ImageSource::File(_) | ImageSource::Encoded { .. } => {
-                    let bytes = fetch_image(&input.text).await?;
-                    let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
-                    match &hash.as_ref()[..8] {
-                        [0xe8, 0xef, 0xb9, 0xce, 0xa1, 0x5e, 0xb8, 0x19] => "basketball orange basket".into(),
-                        [0x15, 0xf8, 0x73, 0x87, 0x24, 0xbe, 0x87, 0x93] => "tennis green".into(),
-                        _ => "data image".into(),
-                    }
+        for input in inputs {
+            let text = match &input.value {
+                EmbeddingValue::Text(text) => text.clone(),
+                EmbeddingValue::Image(_) if !self.clip => {
+                    return Err(SemanticError::Configuration(
+                        "The fake text provider does not accept images.".into(),
+                    ));
                 }
-                ImageSource::Text(text) => text.to_owned(),
+                EmbeddingValue::Image(image) => match image.url() {
+                    Some(url) => decoded_filename(url),
+                    None => {
+                        let bytes = image.fetch().await?;
+                        let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
+                        match &hash.as_ref()[..8] {
+                            [0xe8, 0xef, 0xb9, 0xce, 0xa1, 0x5e, 0xb8, 0x19] => "basketball orange basket".into(),
+                            [0x15, 0xf8, 0x73, 0x87, 0x24, 0xbe, 0x87, 0x93] => "tennis green".into(),
+                            _ => "data image".into(),
+                        }
+                    }
+                },
             };
             embeddings.push(vector(&text, input.dimensions.unwrap_or(self.default_width)));
         }

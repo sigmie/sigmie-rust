@@ -11,6 +11,10 @@ The search port builds native JSON and runs keyword requests through the engine 
 | `SearchTemplate` | Build stored keyword and hybrid templates. `SigmieIndex::search_template` supplies the index schema, engine, and configured vector definitions. Save with `SearchTemplate::save`. The returned handle renders, executes, retrieves, or deletes the stored template. |
 | `MultiSearch` | Batch keyword, semantic, raw, analytics, and custom entries. Keyword and semantic results retain their search context. Iterate supported entries in order using a paged cursor or callback. |
 
+A native hit retains the engine’s numeric `18446744073709551615` in its source and sort cursor. `SearchResult::facets()` returns the formatted facet values with native numbers. `SearchResult::php()`, `Search::execute`, `Search::format_response`, and `PreparedSemanticSearch::execute` represent integers above `i64::MAX` as decimal strings. The formatted half of `Search::execute_with_raw` uses that same PHP representation.
+
+`MultiSearch::execute` and `MultiSearch::format_response` keep native integers for batch entries. `MultiSearch::format_php_response` applies PHP integer decoding to captured entries and reduces raw query entries to a search summary.
+
 ## Evidence
 
 [cases.tsv](cases.tsv) maps builder, parser, validation, and restoration cases to Rust checks. For recorded calls, the check compares Rust output to the PHP result.

@@ -52,6 +52,124 @@ fn indexed_reversed(_: &str, body: &Value) -> Value {
 const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
 #[tokio::test]
+async fn public_semantic_search_caches_text_and_image_separately() {
+    use sigmie::search::{Field, Properties, Search};
+    use std::collections::HashMap;
+
+    let wire = MockTransport::new(|_, body| {
+        let vector = if body["modality"] == "image" { [0, 1] } else { [1, 0] };
+        json!({"data":[{"embedding":vector}]})
+    });
+    let provider = HttpEmbeddings::with_transport(EmbeddingService::InfinityClip, "clip", wire.clone());
+    let providers = HashMap::from([("default".into(), &provider as &dyn EmbeddingProvider)]);
+    let properties = Properties::new([Field::new("cover", "image")]);
+    let search = Search::new(&properties);
+    let mut field = SemanticField::new("cover", [VectorField::accuracy(1, 2).unwrap()]);
+    field.kind = FieldKind::Image;
+    let url = "https://example.com/cover.gif";
+    let inputs = [
+        SemanticQuery::new(SemanticInput::Text(url.into())),
+        SemanticQuery::new(SemanticInput::image(url).unwrap()),
+    ];
+    let mut pools = HashMap::new();
+    let semantic = SemanticSearch::default();
+    for _ in 0..2 {
+        let request = semantic
+            .make_request(&search, &[field.clone()], &inputs, &providers, &mut pools, false)
+            .await
+            .unwrap();
+        assert_eq!(request["knn"][0]["query_vector"], json!([1.0, 0.0]));
+        assert_eq!(request["knn"][1]["query_vector"], json!([0.0, 1.0]));
+    }
+    let requests = wire.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].1["modality"], "image");
+    assert_eq!(requests[1].1["modality"], "text");
+}
+
+#[tokio::test]
+async fn collection_writes_route_identical_text_and_image_and_reject_local_references() {
+    use sigmie::engine::{Client, Document, Engine, Error};
+    use sigmie::search::{Field, Properties};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let (endpoint, engine) = serve_requests(3, |request| {
+        let header: Value = serde_json::from_str(request.body.lines().next().unwrap()).unwrap();
+        let action = header.as_object().unwrap().keys().next().unwrap();
+        let response = json!({"items":[{(action):{"status":201,"_id":"product","_index":"products"}}]});
+        (200, "", response.to_string().into_bytes())
+    });
+    let wire = MockTransport::new(|_, body| {
+        let vector = if body["modality"] == "image" { [0, 1] } else { [1, 0] };
+        json!({"data":[{"embedding":vector}]})
+    });
+    let provider = Arc::new(HttpEmbeddings::with_transport(
+        EmbeddingService::InfinityClip,
+        "clip",
+        wire.clone(),
+    ));
+    let vector = VectorField::accuracy(1, 2).unwrap();
+    let text_name = vector.name(&FieldKind::Text);
+    let image_name = vector.name(&FieldKind::Image);
+    let title = SemanticField::new("title", [vector.clone()]);
+    let mut cover = SemanticField::new("cover", [vector]);
+    cover.kind = FieldKind::Image;
+    let collection = Client::new(&endpoint, Engine::Elasticsearch)
+        .unwrap()
+        .collection("products")
+        .with_properties(Properties::new([
+            Field::new("title", "text"),
+            Field::new("cover", "image"),
+        ]))
+        .with_semantic_fields([title, cover.clone()])
+        .with_embedding_provider("default", provider.clone());
+
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let path = std::env::temp_dir().join(format!("sigmie-image-write-{}-{stamp}.gif", std::process::id()));
+    std::fs::write(&path, fetch_image(GIF).await.unwrap()).unwrap();
+    let path_string = path.to_str().unwrap();
+    let url = format!("file://{path_string}");
+    let trusted = ImageInput::from_trusted_path(&path).await.unwrap();
+    let rejected = [
+        collection
+            .add(Document::new(json!({"cover":path_string})))
+            .await
+            .unwrap_err(),
+        collection
+            .replace(Document::new(json!({"cover":[&url]})).with_id("product"))
+            .await
+            .unwrap_err(),
+        collection
+            .merge(&[Document::new(json!({"cover":format!("file://localhost{path_string}")})).with_id("product")])
+            .await
+            .unwrap_err(),
+    ];
+    let providers = std::collections::HashMap::from([("default".into(), provider.as_ref() as &dyn EmbeddingProvider)]);
+    let direct = embed_documents(&[json!({"cover":path_string})], &[cover], &providers, None).await;
+    std::fs::remove_file(path).unwrap();
+    assert!(rejected.iter().all(|error| matches!(error, Error::Validation(_))));
+    assert!(matches!(direct, Err(SemanticError::Image(_))));
+    assert!(wire.requests().is_empty());
+
+    let uri = trusted.uri();
+    let document = Document::new(json!({"title":uri,"cover":uri})).with_id("product");
+    let stored = collection.add(document.clone()).await.unwrap();
+    assert_eq!(stored.source["_embeddings"]["title"][&text_name], json!([1.0, 0.0]));
+    assert_eq!(stored.source["_embeddings"]["cover"][&image_name], json!([0.0, 1.0]));
+    collection.replace(document.clone()).await.unwrap();
+    collection.merge(&[document]).await.unwrap();
+    assert_eq!(engine.join().unwrap().len(), 3);
+    let requests = wire.requests();
+    assert_eq!(requests.len(), 6);
+    for pair in requests.chunks_exact(2) {
+        assert_eq!(pair[0].1["input"], json!([uri]));
+        assert_eq!(pair[1].1["input"], json!([uri]));
+        assert_eq!(pair[0].1["modality"], "text");
+        assert_eq!(pair[1].1["modality"], "image");
+    }
+}
+
+#[tokio::test]
 async fn provider_vectors_follow_input_indexes_across_dimensions() {
     for service in [
         EmbeddingService::OpenAi,
@@ -294,7 +412,7 @@ async fn embedding_token_budgets_restart_at_php_count_page_boundaries_on_the_wir
         let mut start = 0;
         for (body, &size) in bodies.iter().zip(sizes) {
             let end = start + size;
-            let texts: Vec<_> = inputs[start..end].iter().map(|input| &input.text).collect();
+            let texts: Vec<_> = inputs[start..end].iter().map(|input| input.text().unwrap()).collect();
             let dimension_key = if service == OpenAi {
                 "dimensions"
             } else {
@@ -441,12 +559,30 @@ async fn providers_fail_on_incomplete_duplicate_or_invalid_embedding_vectors() {
 }
 
 #[tokio::test]
+async fn text_only_adapters_reject_explicit_images_before_transport() {
+    let wire = MockTransport::new(indexed_reversed);
+    let adapter = HttpEmbeddings::with_transport(EmbeddingService::Infinity, "text-only", wire.clone());
+    let image = EmbedInput::image(ImageInput::parse(GIF).unwrap(), None);
+    assert!(matches!(
+        adapter.embed(&image, EmbeddingMode::Query).await,
+        Err(SemanticError::Configuration(_))
+    ));
+    assert!(matches!(
+        adapter
+            .embed_batch(&[EmbedInput::new("caption", None), image], EmbeddingMode::Document)
+            .await,
+        Err(SemanticError::Configuration(_))
+    ));
+    assert!(wire.requests().is_empty());
+}
+
+#[tokio::test]
 async fn infinity_separates_modalities_and_caps_image_batches() {
     let wire = MockTransport::new(indexed_reversed);
     let api = HttpEmbeddings::with_transport(EmbeddingService::InfinityClip, "TinyCLIP", wire.clone());
     let mut inputs = vec![EmbedInput::new("portable computer", Some(512))];
     for _ in 0..33 {
-        inputs.push(EmbedInput::new(GIF, Some(512)));
+        inputs.push(EmbedInput::image(ImageInput::parse(GIF).unwrap(), Some(512)));
     }
     let result = api.embed_batch(&inputs, EmbeddingMode::Document).await.unwrap();
     assert_eq!(result.len(), 34);
@@ -467,7 +603,10 @@ async fn jina_sends_uri_payloads_pads_vectors_and_reports_executor_errors() {
     let wire = MockTransport::new(indexed_reversed);
     let api = HttpEmbeddings::with_transport(EmbeddingService::JinaClip, "model", wire.clone());
     let vector = api
-        .embed(&EmbedInput::new(GIF, Some(3)), EmbeddingMode::Document)
+        .embed(
+            &EmbedInput::image(ImageInput::parse(GIF).unwrap(), Some(3)),
+            EmbeddingMode::Document,
+        )
         .await
         .unwrap();
     assert_eq!(vector, [1.0, 0.0, 0.0]);
@@ -532,7 +671,10 @@ async fn clip_adapters_forward_svg_with_an_xml_prolog() {
             let uri = format!("data:image/svg+xml;base64,{}", general_purpose::STANDARD.encode(svg));
             assert_eq!(fetch_image(&uri).await.unwrap(), svg.as_bytes());
             adapter
-                .embed(&EmbedInput::new(&uri, Some(2)), EmbeddingMode::Document)
+                .embed(
+                    &EmbedInput::image(ImageInput::parse(&uri).unwrap(), Some(2)),
+                    EmbeddingMode::Document,
+                )
                 .await
                 .unwrap();
             let requests = transport.requests();
@@ -546,7 +688,7 @@ async fn clip_adapters_forward_svg_with_an_xml_prolog() {
 }
 
 #[tokio::test]
-async fn clip_adapters_match_php_image_or_text_payloads() {
+async fn clip_adapters_preserve_explicit_text_and_image_payloads() {
     let cases = [
         (
             "DATA:IMAGE/PNG;name=pixel;BASE64,%520lG%0BODlhYR==",
@@ -557,7 +699,9 @@ async fn clip_adapters_match_php_image_or_text_payloads() {
             "UDYKMiAxCjI1NQpBQkNERUY=",
             Some("data:image/x-portable-pixmap;base64,UDYKMiAxCjI1NQpBQkNERUY="),
         ),
-        ("file:///tmp/cover.bmp", Some("file:///tmp/cover.bmp")),
+        ("file:///tmp/cover.bmp", None),
+        ("/tmp/cover.bmp", None),
+        ("ftp://example.com/cover.bmp", None),
         ("https://example.com/cover.bmp", Some("https://example.com/cover.bmp")),
         ("https://foo_bar.test/cover.bmp", None),
         ("data:image/png;base64,UE5H", None),
@@ -567,25 +711,37 @@ async fn clip_adapters_match_php_image_or_text_payloads() {
     for service in [EmbeddingService::InfinityClip, EmbeddingService::JinaClip] {
         let transport = MockTransport::new(|_, _| json!({"data":[{"embedding":[1,0]}]}));
         let adapter = HttpEmbeddings::with_transport(service, "clip", transport.clone());
-        for (source, _) in cases {
+        for (source, uri) in cases {
             adapter
                 .embed(&EmbedInput::new(source, Some(2)), EmbeddingMode::Document)
                 .await
                 .unwrap();
-        }
-        for ((source, uri), (_, request)) in cases.into_iter().zip(transport.requests()) {
-            match service {
-                EmbeddingService::InfinityClip => {
-                    assert_eq!(request["input"], uri.unwrap_or(source));
-                    assert_eq!(request["modality"], if uri.is_some() { "image" } else { "text" });
-                }
-                _ => assert_eq!(
-                    request["data"],
-                    match uri {
-                        Some(uri) => json!([{"uri":uri}]),
-                        None => json!([{"text":source}]),
+            let requests = transport.requests();
+            let body = &requests.last().unwrap().1;
+            if service == EmbeddingService::InfinityClip {
+                assert_eq!(body["input"], source);
+                assert_eq!(body["modality"], "text");
+            } else {
+                assert_eq!(body["data"], json!([{"text":source}]));
+            }
+
+            let image = ImageInput::parse(source);
+            match uri {
+                Some(uri) => {
+                    adapter
+                        .embed(&EmbedInput::image(image.unwrap(), Some(2)), EmbeddingMode::Document)
+                        .await
+                        .unwrap();
+                    let requests = transport.requests();
+                    let body = &requests.last().unwrap().1;
+                    if service == EmbeddingService::InfinityClip {
+                        assert_eq!(body["input"], uri);
+                        assert_eq!(body["modality"], "image");
+                    } else {
+                        assert_eq!(body["data"], json!([{"uri":uri}]));
                     }
-                ),
+                }
+                None => assert!(image.is_err(), "{source}"),
             }
         }
     }
@@ -728,26 +884,32 @@ async fn image_adapters_preserve_payload_width_and_local_bytes() {
     use std::time::{SystemTime, UNIX_EPOCH};
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let path = std::env::temp_dir().join(format!("sigmie-provider-image-{}-{stamp}.gif", std::process::id()));
-    std::fs::write(&path, fetch_image(GIF).await.unwrap()).unwrap();
-    let path_string = path.to_str().unwrap();
+    let bytes = fetch_image(GIF).await.unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let trusted = ImageInput::from_trusted_path(&path).await.unwrap();
+    std::fs::remove_file(path).unwrap();
+    let supplied = ImageInput::from_bytes(bytes).unwrap();
     let uri = format!("data:image/gif;base64,{GIF}");
     let wrapped = format!("{}\n{}", &GIF[..24], &GIF[24..]);
     for service in [EmbeddingService::InfinityClip, EmbeddingService::JinaClip] {
         let wire = MockTransport::new(indexed_reversed);
         let adapter = HttpEmbeddings::with_transport(service, "clip", wire.clone());
         adapter
-            .embed(&EmbedInput::new(path_string, Some(256)), EmbeddingMode::Document)
+            .embed(&EmbedInput::image(trusted.clone(), Some(256)), EmbeddingMode::Document)
             .await
             .unwrap();
         adapter
-            .embed(&EmbedInput::new(wrapped.clone(), Some(256)), EmbeddingMode::Document)
+            .embed(
+                &EmbedInput::image(ImageInput::parse(&wrapped).unwrap(), Some(256)),
+                EmbeddingMode::Document,
+            )
             .await
             .unwrap();
         adapter
             .embed_batch(
                 &[
-                    EmbedInput::new(path_string, Some(128)),
-                    EmbedInput::new(wrapped.clone(), None),
+                    EmbedInput::image(supplied.clone(), Some(128)),
+                    EmbedInput::image(ImageInput::parse(&wrapped).unwrap(), None),
                 ],
                 EmbeddingMode::Query,
             )
@@ -769,7 +931,6 @@ async fn image_adapters_preserve_payload_width_and_local_bytes() {
             assert_eq!(requests[2].1["data"], json!([{"blob":GIF}]));
         }
     }
-    std::fs::remove_file(path).unwrap();
 
     let wire = MockTransport::new(indexed_reversed);
     let adapter = HttpEmbeddings::with_transport(EmbeddingService::Infinity, "model", wire.clone());
@@ -1328,15 +1489,13 @@ async fn configured_clip_adapters_index_images_and_match_text() {
             let adapter = Arc::new(HttpEmbeddings::with_transport(service, model, wire.clone()));
             assert!(!adapter.model().is_empty());
             assert!(adapter.max_batch_size() > 0);
-            for source in ["red car", red, &format!("data:image/gif;base64,{GIF}")] {
-                assert_eq!(
-                    adapter
-                        .embed(&EmbedInput::new(source, Some(512)), EmbeddingMode::Document)
-                        .await
-                        .unwrap()
-                        .len(),
-                    512
-                );
+            let inputs = [
+                EmbedInput::new("red car", Some(512)),
+                EmbedInput::image(ImageInput::parse(red).unwrap(), Some(512)),
+                EmbedInput::image(ImageInput::parse(GIF).unwrap(), Some(512)),
+            ];
+            for input in inputs {
+                assert_eq!(adapter.embed(&input, EmbeddingMode::Document).await.unwrap().len(), 512);
             }
             assert!(
                 adapter

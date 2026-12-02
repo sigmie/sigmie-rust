@@ -16,10 +16,10 @@ pub use document::embed_documents;
 pub(crate) use document::{EmbeddingPatch, embed_prepared, populate_combo};
 pub(crate) use field::author_mapping;
 pub use field::{FieldKind, SemanticField, Similarity, Strategy, VectorField, embedding_mapping};
-pub use image::{ImageSource, fetch_image, image_data_uri, image_url, process_image, resize_image};
+pub use image::{ImageInput, fetch_image, image_data_uri, image_url, process_image, resize_image};
 pub use provider::{
-    CohereInput, EmbedInput, EmbeddingMode, EmbeddingProvider, EmbeddingService, HttpEmbeddings, HttpTransport,
-    JsonTransport, NoopEmbeddings, ProviderFuture, VectorPool,
+    CohereInput, EmbedInput, EmbeddingMode, EmbeddingProvider, EmbeddingService, EmbeddingValue, HttpEmbeddings,
+    HttpTransport, JsonTransport, NoopEmbeddings, ProviderFuture, VectorPool,
 };
 pub use query::{DocumentBoost, SemanticClauses, SemanticEngine, SemanticInput, SemanticQuery, SemanticSearch};
 pub use recommend::{Recommendation, diversify, document_vectors, reciprocal_rank_fusion};

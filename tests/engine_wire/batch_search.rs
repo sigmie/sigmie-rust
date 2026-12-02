@@ -193,6 +193,7 @@ async fn batch_custom_formatters_receive_their_slices_and_keep_raw_hits() {
     let mut replaced = original.clone();
     replaced["responses"][2]["hits"]["hits"][0]["_id"] = json!("new");
     replaced["responses"][2]["hits"]["hits"][0]["fields"] = json!([]);
+    replaced["responses"][2]["hits"]["hits"][0]["sort"] = json!([u64::MAX]);
     let history = replaced.to_string();
     let (client, server) = fixture(
         Engine::Elasticsearch,
@@ -228,6 +229,7 @@ async fn batch_custom_formatters_receive_their_slices_and_keep_raw_hits() {
     assert_eq!(next.entries()[1].hits()[0]["_id"], "new");
     assert_eq!(next.entries()[1].value(), &replaced["responses"][2]);
     assert_eq!(php.entries()[1].value()["processing_time_ms"], 3);
+    assert_eq!(php.entries()[1].hits()[0]["sort"], json!([u64::MAX.to_string()]));
     assert_eq!(
         next.entries().iter().map(|entry| entry.name()).collect::<Vec<_>>(),
         ["custom", "custom", "scalar"]
@@ -238,7 +240,7 @@ async fn batch_custom_formatters_receive_their_slices_and_keep_raw_hits() {
     assert_eq!(
         next.grouped_hits(),
         json!({
-            "custom":[{"_id":"first"},{"_id":"second"},{"_id":"new","fields":[]}],
+            "custom":[{"_id":"first"},{"_id":"second"},{"_id":"new","fields":[],"sort":[u64::MAX]}],
             "scalar":[]
         })
     );

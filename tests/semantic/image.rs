@@ -4,7 +4,8 @@ use serde_json::json;
 use sigmie::{
     engine::Engine,
     semantic::{
-        EmbedInput, EmbeddingMode, EmbeddingProvider, FieldKind, ImageSource, SemanticField, VectorField, fetch_image,
+        EmbedInput, EmbeddingMode, EmbeddingProvider, EmbeddingValue, FieldKind, ImageInput, SemanticField,
+        VectorField, fetch_image,
     },
 };
 
@@ -179,24 +180,23 @@ async fn deterministic_multimodal_documents_search_on_both_engines() {
             ("clip-query".into(), &search_clips as &dyn EmbeddingProvider),
         ]);
         let mut queries = vec![
-            (SemanticInput::Image(pirate.to_owned()), "photo", Some("pirate")),
+            (SemanticInput::image(pirate).unwrap(), "photo", Some("pirate")),
             (
                 SemanticInput::Text("pirates adventure sailing".into()),
                 "photo",
                 Some("pirate"),
             ),
             (SemanticInput::Text("fast car racing".into()), "title", Some("car")),
-            (
-                SemanticInput::Image(pirate.to_owned()),
-                "items.thumbnail",
-                Some("pirate"),
-            ),
-            (SemanticInput::Image(pirate.to_owned()), "raw_photo", None),
-            (SemanticInput::Image(pirate.to_owned()), "gallery", Some("pirate")),
+            (SemanticInput::image(pirate).unwrap(), "items.thumbnail", Some("pirate")),
+            (SemanticInput::image(pirate).unwrap(), "raw_photo", None),
+            (SemanticInput::image(pirate).unwrap(), "gallery", Some("pirate")),
             (SemanticInput::Text("royal chess".into()), "photo", Some("queen")),
         ];
         let direct = search_clips
-            .embed(&EmbedInput::new(pirate, Some(32)), EmbeddingMode::Query)
+            .embed(
+                &EmbedInput::image(ImageInput::parse(pirate).unwrap(), Some(32)),
+                EmbeddingMode::Query,
+            )
             .await
             .unwrap();
         queries.push((SemanticInput::Vector(direct), "photo", Some("pirate")));
@@ -251,14 +251,14 @@ async fn deterministic_multimodal_documents_search_on_both_engines() {
     assert!(
         text.iter()
             .flat_map(|call| &call.inputs)
-            .all(|item| !ImageSource::detect(&item.text).is_image())
+            .all(|item| item.text().is_some())
     );
     let docs = clips.calls.lock().unwrap();
     assert!(docs.iter().all(|call| call.mode == EmbeddingMode::Document));
     assert!(
         docs.iter()
             .flat_map(|call| &call.inputs)
-            .any(|item| item.text == sports)
+            .any(|item| matches!(&item.value, EmbeddingValue::Image(image) if image.url() == Some(sports)))
     );
     assert!(
         search_clips
@@ -292,8 +292,9 @@ async fn image_preprocessing_is_independent_of_base64_form() {
         "data:image/PNG;base64,",
         "data:image/png;charset=utf-8;base64,",
     ] {
-        let input = EmbedInput::new(format!("{header}{payload}"), Some(32));
-        assert_eq!(fetch_image(&input.text).await.unwrap(), data);
+        let image = ImageInput::parse(&format!("{header}{payload}")).unwrap();
+        assert_eq!(image.fetch().await.unwrap(), data);
+        let input = EmbedInput::image(image, Some(32));
         assert_eq!(
             model.embed(&input, EmbeddingMode::Document).await.unwrap(),
             vector("data image", 32)
@@ -312,9 +313,9 @@ async fn image_source_classification_matches_php_fileinfo() {
         ("https://foo_bar.test/a", false),
         ("https://-foo.test/a", false),
         ("https:///example.com", false),
-        ("file:///tmp/photo.bmp", true),
-        ("mailto:user@example.com", true),
-        ("ftp://example.com/photo.bmp", true),
+        ("file:///tmp/photo.bmp", false),
+        ("mailto:user@example.com", false),
+        ("ftp://example.com/photo.bmp", false),
     ] {
         assert_eq!(image_url(url), expected, "{url}");
     }
@@ -638,6 +639,31 @@ async fn image_processing_retries_at_128_when_base64_exceeds_php_limit() {
 }
 
 #[tokio::test]
+async fn string_image_helpers_reject_local_paths_and_file_urls() {
+    use sigmie::semantic::process_image;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let path = std::env::temp_dir().join(format!("sigmie-untrusted-image-{}-{stamp}.gif", std::process::id()));
+    let gif = fetch_image("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+        .await
+        .unwrap();
+    std::fs::write(&path, gif).unwrap();
+    let path_string = path.to_str().unwrap();
+    let file_url = format!("file://{path_string}");
+    let file_localhost = format!("file://localhost{path_string}");
+    let mut results = Vec::new();
+    for input in [path_string, &file_url, &file_localhost] {
+        results.push((
+            fetch_image(input).await.is_err(),
+            process_image(input, 16).await.is_err(),
+        ));
+    }
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(results, [(true, true); 3]);
+}
+
+#[tokio::test]
 // PHP ImageSearchTest::local_image_path
 // PHP ImageSearchTest::error_handling_for_invalid_image_sources
 // PHP ImageSearchCorrectnessTest::a_file_finfo_cannot_read_is_not_an_image
@@ -652,25 +678,31 @@ async fn supported_image_sources_reject_invalid_local_content() {
         .decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
         .unwrap();
     std::fs::write(&path, &gif).unwrap();
-    let source = path.to_str().unwrap();
-    assert!(matches!(ImageSource::detect(source), ImageSource::File(_)));
-    assert_eq!(fetch_image(source).await.unwrap(), gif);
-    let file_url = format!("file://{source}");
-    assert!(matches!(ImageSource::detect(&file_url), ImageSource::Url(_)));
-    assert_eq!(fetch_image(&file_url).await.unwrap(), gif);
-    assert_eq!(fetch_image(&format!("file://localhost{source}")).await.unwrap(), gif);
+    let trusted = ImageInput::from_trusted_path(&path).await.unwrap();
+    let supplied = ImageInput::from_bytes(gif.clone()).unwrap();
+    assert_eq!(trusted, supplied);
     let provider = FakeEmbeddings::new(32, 8, true);
     let stored = provider
-        .embed(&EmbedInput::new(source, Some(32)), EmbeddingMode::Document)
+        .embed(&EmbedInput::image(trusted.clone(), Some(32)), EmbeddingMode::Document)
         .await
         .unwrap();
     assert_eq!(stored, vector("data image", 32));
     std::fs::write(&path, "not an image").unwrap();
-    assert!(matches!(fetch_image(source).await, Err(SemanticError::Image(_))));
+    assert!(matches!(
+        ImageInput::from_trusted_path(&path).await,
+        Err(SemanticError::Image(_))
+    ));
     std::fs::remove_file(&path).unwrap();
-    for invalid in [source, "not-a-url-base64-or-file"] {
-        assert!(matches!(fetch_image(invalid).await, Err(SemanticError::Image(_))));
-    }
+    assert_eq!(trusted.fetch().await.unwrap(), gif);
+    assert!(!trusted.process(16).await.unwrap().is_empty());
+    assert!(matches!(
+        ImageInput::from_trusted_path(path).await,
+        Err(SemanticError::Image(_))
+    ));
+    assert!(matches!(
+        ImageInput::from_bytes(b"not an image".to_vec()),
+        Err(SemanticError::Image(_))
+    ));
 }
 
 #[tokio::test]
@@ -769,7 +801,7 @@ async fn image_helpers_reject_http_errors_and_non_image_content() {
         resize_image(b"not image content", 224),
         Err(SemanticError::Image(_))
     ));
-    assert!(!ImageSource::detect(&"not-base64!".repeat(20)).is_image());
+    assert!(ImageInput::parse(&"not-base64!".repeat(20)).is_err());
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = socket.local_addr().unwrap();
     let worker = std::thread::spawn(move || {

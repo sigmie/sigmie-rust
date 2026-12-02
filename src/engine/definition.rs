@@ -4,6 +4,7 @@ use super::{Error, response::object};
 
 pub(super) const CONTENT_BLOCKS: [&str; 3] = ["blocks.read", "blocks.write", "blocks.read_only_allow_delete"];
 pub(super) const METADATA_BLOCKS: [&str; 2] = ["blocks.read_only", "blocks.metadata"];
+pub(super) const UPDATE_RECORD: &str = "_sigmie_update";
 pub(super) const REBUILD_KEYS: [&str; 5] = [
     "rebuild_of",
     "rebuild_replicas",
@@ -37,10 +38,9 @@ impl IndexDefinition {
                 settings.remove(key);
             }
         }
-        Ok(Self {
-            settings,
-            mappings: mappings.clone(),
-        })
+        let mut mappings = mappings.clone();
+        strip_update_record(mappings.as_object_mut().expect("mappings must be an object"));
+        Ok(Self { settings, mappings })
     }
 
     pub fn settings(&self) -> &Map<String, Value> {
@@ -92,6 +92,7 @@ impl IndexDefinition {
 
 fn comparable_mapping(mapping: &Value) -> Map<String, Value> {
     let mut mapping = mapping.as_object().cloned().unwrap_or_default();
+    strip_update_record(&mut mapping);
     if let Some(meta) = mapping.get_mut("_meta").and_then(Value::as_object_mut) {
         for key in REBUILD_KEYS {
             meta.remove(key);
@@ -106,6 +107,15 @@ fn comparable_mapping(mapping: &Value) -> Map<String, Value> {
     }
     normalize_mapping_fields(&mut mapping);
     mapping
+}
+
+fn strip_update_record(mapping: &mut Map<String, Value>) {
+    if let Some(meta) = mapping.get_mut("_meta").and_then(Value::as_object_mut)
+        && meta.remove(UPDATE_RECORD).is_some()
+        && meta.is_empty()
+    {
+        mapping.remove("_meta");
+    }
 }
 
 fn normalize_mapping_fields(mapping: &mut Map<String, Value>) {
@@ -211,6 +221,12 @@ fn insert_setting(settings: &mut Map<String, Value>, key: &str, value: &Value) {
 
 pub(super) fn enabled(value: &Value) -> bool {
     value == true || value == "true"
+}
+
+pub(super) fn write_blocked(index: &Value) -> bool {
+    normalized_settings(&index["settings"])
+        .get("blocks.write")
+        .is_some_and(enabled)
 }
 
 pub(super) fn unsigned(value: &Value) -> Option<u64> {

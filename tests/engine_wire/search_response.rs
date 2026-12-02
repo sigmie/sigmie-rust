@@ -26,11 +26,11 @@ async fn test_search_response_preserves_the_raw_numeric_keys_and_unsigned_long_d
     let response = client.search("", &json!({})).await.unwrap();
     let hits = response.hits().unwrap();
     assert_eq!(hits[0].score, Some(f64::INFINITY));
-    assert_eq!(hits[0].sort[0], "18446744073709551615");
+    assert_eq!(hits[0].sort[0], json!(u64::MAX));
     assert_eq!(hits[0].fields["0"], json!([10]));
     assert_eq!(
         hits[0].document.source,
-        json!({ "0": "zero", "1": "one", "sku": "18446744073709551615" })
+        json!({ "0": "zero", "1": "one", "sku": u64::MAX })
     );
     assert_eq!(
         hits[0].inner_hits.pointer("/top/hits/hits/0/_source/1"),
@@ -76,13 +76,27 @@ async fn retrieval_prompt_keeps_engine_integer_literals_exact() {
         )
     );
     let source = &hits[0].document.source;
-    assert_eq!(source["bounds"], json!([i64::MIN, i64::MAX, "9223372036854775808"]));
+    assert_eq!(source["bounds"], json!([i64::MIN, i64::MAX, 1_u64 << 63]));
     assert!(source["float"].is_f64());
     assert!(source["exponent"].is_f64());
     assert_eq!(source["18446744073709551615"], r#"escaped "18446744073709551616""#);
+    assert_eq!(response.raw()["hits"]["hits"][0]["sort"], json!([u64::MAX]));
+    let properties = sigmie::search::Properties::default();
+    let php = sigmie::search::Search::new(&properties)
+        .format_response(response.raw(), None, 200)
+        .unwrap();
+    assert_eq!(php["hits"][0]["sort"], json!([u64::MAX.to_string()]));
     assert_eq!(
-        response.raw()["hits"]["hits"][0]["sort"],
-        json!(["18446744073709551615"])
+        php["hits"][0]["_source"]["bounds"],
+        json!([i64::MIN, i64::MAX, "9223372036854775808"])
+    );
+    let rerank = sigmie::semantic::Rerank {
+        fields: vec!["sku".into(), "nested.large".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        rerank.payload(&[hits[0].to_raw()]),
+        ["sku: '18446744073709551615'\nnested.large: '18446744073709551616'\n"]
     );
     assert_eq!(server.join().unwrap()[0].json()["search_after"], json!([u64::MAX]));
 }
@@ -548,26 +562,29 @@ async fn named_index_search_reports_typed_hits_diagnostics_and_pages_in_both_mod
 
     let keyword_response = json!({
         "took":3,
+        "aggregations":{"brand":{"brand":{"buckets":[{"key":"Summit","doc_count":2}]}}},
         "hits":{"total":{"value":100,"relation":"gte"},"hits":[{
-            "_id":"pack","_source":{"title":"Trail backpack"},"sort":["pack"]
+            "_id":"pack","_source":{"title":"Trail backpack","serial":u64::MAX},"sort":["pack"]
         }]}
     });
     let semantic_response = json!({
         "took":4,
         "hits":{"total":{"value":10,"relation":"eq"},"hits":[{
-            "_id":"boots","_source":{"title":"Trail boots"}
+            "_id":"boots","_source":{"title":"Trail boots","serial":u64::MAX}
         }]}
     });
     let keyword_body = keyword_response.to_string();
     let semantic_body = semantic_response.to_string();
     let (client, server) = fixture(Engine::Elasticsearch, &[(200, &keyword_body), (200, &semantic_body)]);
-    let index = SigmieIndex::new(client, "catalog", Properties::new([Field::new("title", "text")]))
+    let properties = Properties::new([Field::new("title", "text"), Field::new("brand", "keyword")]);
+    let index = SigmieIndex::new(client, "catalog", properties)
         .unwrap()
         .with_semantic_fields([SemanticField::new("title", [VectorField::accuracy(1, 2).unwrap()])]);
 
     let keywords = index
         .search("Trail")
         .filter("missing:Summit")
+        .facets("brand")
         .sort("_id:asc")
         .size(2)
         .offset(6)
@@ -575,6 +592,10 @@ async fn named_index_search_reports_typed_hits_diagnostics_and_pages_in_both_mod
     let keyword_request = keywords.request().await.unwrap();
     let keyword = keywords.get().await.unwrap();
     assert_eq!(keyword.hits()[0].document.get("title"), Some(&json!("Trail backpack")));
+    assert_eq!(keyword.facets().len(), 1);
+    assert_eq!(keyword.facets()["brand"]["Summit"], 2);
+    assert_eq!(keyword.php()["hits"][0]["_source"]["serial"], u64::MAX.to_string());
+    assert_eq!(keyword.hits()[0].document.source["serial"], json!(u64::MAX));
     assert_eq!(keyword.hits()[0].sort, [json!("pack")]);
     assert_eq!(keyword.total().unwrap().relation.as_deref(), Some("gte"));
     assert_eq!(
@@ -612,6 +633,8 @@ async fn named_index_search_reports_typed_hits_diagnostics_and_pages_in_both_mod
     assert!(semantic_request.clone().strict().unwrap().get("search_after").is_none());
     let semantic = semantic.get().await.unwrap();
     inputs[0].input = SemanticInput::Vector(vec![0., 1.]);
+    assert_eq!(semantic.php()["hits"][0]["_source"]["serial"], u64::MAX.to_string());
+    assert_eq!(semantic.hits()[0].document.source["serial"], json!(u64::MAX));
     assert_eq!(semantic.hits()[0].document.id.as_deref(), Some("boots"));
     assert_eq!(semantic.total().unwrap().value, 10);
     assert_eq!(

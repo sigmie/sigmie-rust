@@ -29,7 +29,7 @@ let backpack = &results.hits()[0];
 assert_eq!(backpack.document.id.as_deref(), Some("pack"));
 ```
 
-For a keyword search, `search.request().await?` builds the request locally. On a completed search, `results.raw()` exposes the engine response and `results.php()` exposes the PHP-compatible result. The [crate example](src/lib.rs) builds a request, and the [catalog](examples/catalog.rs) executes one.
+For a keyword search, `search.request().await?` builds the request locally. On a completed search, `results.facets()` returns formatted facet counts and statistics. Use `results.raw()` for the engine response and `results.php()` for the PHP-compatible result. The [crate example](src/lib.rs) builds a request, and the [catalog](examples/catalog.rs) executes one.
 
 A recoverable parser error, such as a filter on an unknown field, accompanies the hits in `results.diagnostics()`. Call `search.request().await?.strict()?` to reject these errors before sending a query. Transport and engine failures return `Err` from `get()`.
 
@@ -41,7 +41,16 @@ A recoverable parser error, such as a filter on an unknown field, accompanies th
 | Build a dashboard | [`catalog.analytics()`](src/analytics/dashboard.rs). [Analytics tests](tests/analytics.rs) |
 | Expose search to an AI tool | [`catalog.tools()`](src/ai.rs). [Tool tests](tests/ai.rs) |
 
-The crate includes image codecs because the embedding adapters accept text, image files and encoded images through the same provider interface.
+Semantic queries distinguish text from images. Use `SemanticInput::Text` for text and `SemanticInput::image` for HTTP(S) URLs, image data URIs, and base64 images.
+
+```rust
+use sigmie::semantic::{SemanticInput, SemanticQuery};
+
+let image = SemanticInput::image("https://example.com/cover.jpg")?;
+let queries = [SemanticQuery::new(image)];
+```
+
+For a local image, use `ImageInput::from_bytes` or load a path chosen by your application with `ImageInput::from_trusted_path`. Pass the result to `SemanticInput::Image` for search or use `image.uri()` for a JSON image field. Custom embedding providers receive the modality in `EmbedInput::value`.
 
 Enable the `php-gd` Cargo feature to resize AVIF and use PHP-compatible JPEG preprocessing with system libgd. The default build uses Rust image codecs. See the [native prerequisites and parity checks](parity/semantic/README.md#image-preprocessing).
 

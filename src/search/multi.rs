@@ -209,15 +209,15 @@ impl<'a> MultiSearch<'a> {
 
     /// Format captured multi-search responses using the same contract as [`Self::execute`].
     pub fn format_response(&self, engine: Engine, raw: &Value) -> Result<MultiSearchResults, Error> {
-        self.format_captured(engine, raw, RawFormat::Engine)
+        self.format_captured(engine, raw, BatchFormat::Native)
     }
 
     /// Replay the legacy PHP formatter, which reduces raw query entries to a search summary.
     pub fn format_php_response(&self, engine: Engine, raw: &Value) -> Result<MultiSearchResults, Error> {
-        self.format_captured(engine, raw, RawFormat::PhpSummary)
+        self.format_captured(engine, raw, BatchFormat::Php)
     }
 
-    fn format_captured(&self, engine: Engine, raw: &Value, raw_format: RawFormat) -> Result<MultiSearchResults, Error> {
+    fn format_captured(&self, engine: Engine, raw: &Value, mode: BatchFormat) -> Result<MultiSearchResults, Error> {
         let captured = raw
             .as_object()
             .ok_or(Error::InvalidResponse("expected a multi-search response object"))?;
@@ -235,16 +235,22 @@ impl<'a> MultiSearch<'a> {
         }
         let responses = items
             .iter()
-            .map(|item| SearchResponse::decode(response_status(item, status), item.clone()))
+            .map(|item| {
+                let mut value = item.clone();
+                if let BatchFormat::Php = mode {
+                    crate::php_json::stringify_bigints(&mut value);
+                }
+                SearchResponse::decode(response_status(item, status), value)
+            })
             .collect::<Result<Vec<_>, _>>()?;
-        plan.format(responses, raw_format)
+        plan.format(responses, mode)
     }
 
     /// Execute a single multi-search request. Raw query entries retain the engine payload.
     pub async fn execute(&self, client: &Client) -> Result<MultiSearchResults, Error> {
         let plan = self.plan(client.engine())?;
         let responses = client.multi_search(&plan.requests).await?;
-        plan.format(responses, RawFormat::Engine)
+        plan.format(responses, BatchFormat::Native)
     }
 
     fn plan(&self, engine: Engine) -> Result<BatchPlan<'_, 'a>, Error> {
@@ -300,9 +306,9 @@ enum Format<'b, 'a> {
 }
 
 #[derive(Clone, Copy)]
-enum RawFormat {
-    Engine,
-    PhpSummary,
+enum BatchFormat {
+    Native,
+    Php,
 }
 
 const RESPONSE_COUNT_MISMATCH: Error = Error::InvalidResponse("multi-search response count differs from request");
@@ -315,11 +321,11 @@ fn response_status(value: &Value, fallback: u16) -> u16 {
 }
 
 impl BatchPlan<'_, '_> {
-    fn format(self, responses: Vec<SearchResponse>, raw_format: RawFormat) -> Result<MultiSearchResults, Error> {
+    fn format(self, responses: Vec<SearchResponse>, mode: BatchFormat) -> Result<MultiSearchResults, Error> {
         let mut responses = responses.into_iter();
         let mut entries = Vec::with_capacity(self.entries.len());
         for (name, formatter) in self.entries {
-            let result = formatter.format(&mut responses, raw_format)?;
+            let result = formatter.format(&mut responses, mode)?;
             entries.push(MultiSearchResult {
                 name: name.clone(),
                 result,
@@ -336,7 +342,7 @@ impl Format<'_, '_> {
     fn format(
         self,
         responses: &mut impl Iterator<Item = SearchResponse>,
-        raw_format: RawFormat,
+        mode: BatchFormat,
     ) -> Result<ResultValue, Error> {
         if let Self::Custom(count, format) = self {
             let slices = (0..count)
@@ -358,11 +364,11 @@ impl Format<'_, '_> {
         Ok(match self {
             Self::Search(search) => {
                 let (search, compiled) = *search;
-                let value = search
+                let formatted = search
                     .format_compiled_response(raw, None, status, &compiled)
                     .map_err(Error::Validation)?;
                 ResultValue::Search {
-                    value: value.php,
+                    value: formatted.native,
                     context: Box::new(search.context(&compiled)),
                 }
             }
@@ -372,17 +378,17 @@ impl Format<'_, '_> {
                 } else {
                     None
                 };
-                let value = search
+                let formatted = search
                     .format(raw, facets.as_ref().map(SearchResponse::raw), status)
                     .map_err(Error::Validation)?;
                 ResultValue::Search {
-                    value: value.php,
+                    value: formatted.native,
                     context: Box::new(search.context()),
                 }
             }
-            Self::Raw => match raw_format {
-                RawFormat::Engine => ResultValue::Raw(response.into_raw()),
-                RawFormat::PhpSummary => ResultValue::PhpSummary(super::response::summary(raw)),
+            Self::Raw => match mode {
+                BatchFormat::Native => ResultValue::Raw(response.into_raw()),
+                BatchFormat::Php => ResultValue::PhpSummary(super::response::summary(raw)),
             },
             Self::Analytics(dashboard) => {
                 let value = dashboard.format_response(raw).map_err(Error::Validation)?;

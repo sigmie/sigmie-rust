@@ -1,10 +1,11 @@
+mod json;
 mod redaction;
 
 use std::{
     collections::VecDeque,
     io::Read,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::{
@@ -37,10 +38,15 @@ enum Authentication {
     Authorization(HeaderValue),
 }
 
+struct Node {
+    url: Url,
+    retry_after: Option<Instant>,
+}
+
 /// An asynchronous engine client. Clones share node health and HTTP connections.
 #[derive(Clone)]
 pub struct Client {
-    nodes: Arc<Mutex<VecDeque<Url>>>,
+    nodes: Arc<Mutex<VecDeque<Node>>>,
     http: reqwest::Client,
     redirects_disabled: bool,
     engine: Engine,
@@ -85,7 +91,7 @@ pub(super) struct Response {
 }
 
 impl Response {
-    pub(super) fn body_bytes(&self) -> &[u8] {
+    fn body_bytes(&self) -> &[u8] {
         self.body.as_bytes().expect("buffered engine response")
     }
 
@@ -170,7 +176,7 @@ impl Client {
     }
 
     /// Rotate through hosts in order. Pass a comma-separated setting as `hosts.split(',')`.
-    /// A connection failure retires that host for the lifetime of the pool.
+    /// After a connection failure, later calls skip that host for one second.
     /// The caller receives the original failure, including for writes.
     pub fn from_hosts<'a>(hosts: impl IntoIterator<Item = &'a str>, engine: Engine) -> Result<Self, Error> {
         Self::with_http_builder(
@@ -210,7 +216,7 @@ impl Client {
             .into_iter()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(parse_endpoint)
+            .map(|host| parse_endpoint(host).map(|url| Node { url, retry_after: None }))
             .collect::<Result<_, _>>()?;
         if nodes.is_empty() {
             return Err(Error::InvalidInput("expected at least one engine host"));
@@ -301,9 +307,14 @@ impl Client {
 
     fn next_node(&self) -> Result<Url, Error> {
         let mut nodes = self.nodes.lock().expect("node pool lock");
-        let node = nodes.front().ok_or(Error::NoLiveNodes)?.clone();
-        nodes.rotate_left(1);
-        Ok(node)
+        let now = Instant::now();
+        let next = nodes
+            .iter()
+            .position(|node| node.retry_after.is_none_or(|retry_after| retry_after <= now))
+            .ok_or(Error::NoLiveNodes)?;
+        let url = nodes[next].url.clone();
+        nodes.rotate_left(next + 1);
+        Ok(url)
     }
 
     pub async fn search(&self, index: &str, body: &Value) -> Result<SearchResponse, Error> {
@@ -408,7 +419,16 @@ impl Client {
         let head = request.method() == Method::HEAD;
         let response = self.http.execute(request).await.map_err(|error| {
             if error.is_connect() {
-                self.nodes.lock().expect("node pool lock").retain(|live| live != &node);
+                let retry_after = Instant::now() + Duration::from_secs(1);
+                for host in self
+                    .nodes
+                    .lock()
+                    .expect("node pool lock")
+                    .iter_mut()
+                    .filter(|host| host.url == node)
+                {
+                    host.retry_after = Some(retry_after);
+                }
             }
             Error::transport(error)
         })?;
@@ -598,7 +618,7 @@ pub(super) fn require_target(index: &str) -> Result<(), Error> {
 }
 
 fn decode_json(status: u16, bytes: &[u8]) -> Result<Value, Error> {
-    match crate::php_json::decode(bytes, i64::MAX as u64) {
+    match json::decode(bytes) {
         Ok(value) => Ok(value),
         Err(_) if !(200..300).contains(&status) => Ok(Value::String(String::from_utf8_lossy(bytes).into_owned())),
         Err(error) => Err(engine_error(

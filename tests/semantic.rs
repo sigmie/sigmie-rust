@@ -29,7 +29,13 @@ impl EmbeddingProvider for Embeddings {
             self.calls.lock().unwrap().push((mode, items.to_vec()));
             Ok(items
                 .iter()
-                .filter_map(|item| self.vectors.get(&item.text).cloned())
+                .filter_map(|item| {
+                    let source = match &item.value {
+                        EmbeddingValue::Text(text) => text,
+                        EmbeddingValue::Image(image) => image.url()?,
+                    };
+                    self.vectors.get(source).cloned()
+                })
                 .collect())
         })
     }
@@ -714,7 +720,7 @@ async fn image_accuracy_one_sends_each_gallery_image_to_the_provider() {
     let output = embed_documents(&docs, &[gallery], &providers, None).await.unwrap();
     assert_eq!(
         embedding.calls.lock().unwrap()[0].1,
-        vec![EmbedInput::new(one, Some(2)), EmbedInput::new(two, Some(2))]
+        [one, two].map(|source| EmbedInput::image(ImageInput::parse(source).unwrap(), Some(2)))
     );
     let pooled = &output[0]["_embeddings"]["gallery"][name];
     assert!((pooled[0].as_f64().unwrap() - 0.5_f64.sqrt()).abs() < 1e-12);
@@ -1004,7 +1010,7 @@ async fn vector_contract(engine: SemanticEngine, endpoint_var: &str) {
             .collect();
 
         keywords.filters = "brand:books".into();
-        let mut query_image = SemanticQuery::new(SemanticInput::Image(image.into()));
+        let mut query_image = SemanticQuery::new(SemanticInput::image(image).unwrap());
         query_image.fields = Some(vec!["cover".into()]);
         let body = search
             .make_request(
@@ -1137,7 +1143,7 @@ async fn prepared_vectors_respect_scoped_fields_weights_pagination_and_highlight
             .starts_with("_embeddings.product.title.")
     );
 
-    let mut empty_query = SemanticQuery::new(SemanticInput::Image("https://example.com/image.jpg".into()));
+    let mut empty_query = SemanticQuery::new(SemanticInput::image("https://example.com/image.jpg").unwrap());
     empty_query.fields = Some(vec!["unmapped".into()]);
     let body = build
         .make_request(&Search::new(&named), &fields, &[empty_query], &empty, &mut pools, false)
@@ -1258,7 +1264,7 @@ async fn providers_send_requested_dimensions_and_normalize_only_the_selected_fie
     assert!(other.calls.lock().unwrap().is_empty());
     assert!(image.calls.lock().unwrap().is_empty());
 
-    query.input = SemanticInput::Image("https://example.com/book.jpg".into());
+    query.input = SemanticInput::image("https://example.com/book.jpg").unwrap();
     query.fields = Some(vec!["photo".into()]);
     let body = builder
         .make_request(&search, &fields, &[query], &providers, &mut pools, false)
@@ -1422,7 +1428,7 @@ async fn document_semantics_join_nested_values_keep_zero_and_apply_numeric_boost
     assert_eq!(tree["items"]["title"][scaled.name(&FieldKind::Text)], json!([6., 8.]));
     let calls = lookup.calls.lock().unwrap().clone();
     assert_eq!(
-        calls[0].1.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
+        calls[0].1.iter().map(|i| i.text().unwrap()).collect::<Vec<_>>(),
         ["alpha bio beta bio", "0", "0", "book"]
     );
     let stored = json!({"title":"book","_embeddings":{"title":{&key:[0.25,0.25]}}});

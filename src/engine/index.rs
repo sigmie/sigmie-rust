@@ -296,17 +296,11 @@ impl Client {
 
     pub async fn get_alias(&self, alias: &str) -> Result<Option<Value>, Error> {
         let path = format!("/_alias/{}", segment(alias, true)?);
-        let mut response = self.exchange(Method::GET, &path, &[], Body::Empty).await?;
+        let response = self.exchange(Method::GET, &path, &[], Body::Empty).await?;
         if response.status == 404 {
             return Ok(None);
         }
-        let checked = response.check();
-        // Alias filters are sent back to the engine during cutover. Retain native unsigned terms.
-        if checked.is_ok() && crate::php_json::has_special_integer(response.body_bytes()) {
-            response.json = crate::php_json::decode(response.body_bytes(), u64::MAX)
-                .map_err(|_| Error::InvalidResponse("invalid alias definition"))?;
-        }
-        index_lookup(checked.map(|()| response))
+        index_lookup(response.check().map(|()| response))
     }
 
     /// Apply multiple alias actions in one engine request.

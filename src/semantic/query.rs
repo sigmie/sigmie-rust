@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use super::{
-    EmbedInput, EmbeddingProvider, Result, SemanticError, SemanticField, Similarity, Strategy, VectorField, VectorPool,
-    is_blank,
+    EmbedInput, EmbeddingProvider, ImageInput, Result, SemanticError, SemanticField, Similarity, Strategy, VectorField,
+    VectorPool, is_blank,
 };
 use crate::search::query as dsl;
 use crate::vector::{is_normalized, normalize};
@@ -14,8 +14,23 @@ pub use crate::engine::Engine as SemanticEngine;
 #[derive(Clone, Debug, PartialEq)]
 pub enum SemanticInput {
     Text(String),
-    Image(String),
+    Image(ImageInput),
     Vector(Vec<f64>),
+}
+
+impl SemanticInput {
+    /// Use an HTTP(S) URL, image data URI, or base64-encoded image in a query.
+    pub fn image(source: &str) -> Result<Self> {
+        ImageInput::parse(source).map(Self::Image)
+    }
+
+    fn embedding(&self, dimensions: usize) -> Option<EmbedInput> {
+        match self {
+            Self::Text(text) if !is_blank(text) => Some(EmbedInput::new(text, Some(dimensions))),
+            Self::Image(image) => Some(EmbedInput::image(image.clone(), Some(dimensions))),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -288,15 +303,6 @@ impl SemanticSearch {
         if self.enabled {
             let mut batches: Vec<(&str, Vec<EmbedInput>)> = Vec::new();
             for input in inputs {
-                let (text, image) = match &input.input {
-                    SemanticInput::Text(text) => (text, false),
-                    SemanticInput::Image(image) => (image, true),
-                    SemanticInput::Vector(_) => continue,
-                };
-                if is_blank(text) {
-                    continue;
-                }
-
                 for field in fields {
                     for (vector, name) in field.named_vectors() {
                         if !input.accepts(field, vector, &name, self.fields.as_deref()) {
@@ -304,9 +310,11 @@ impl SemanticSearch {
                         }
                         let name = pool_name(vector);
                         let Some(provider) = providers.get(name) else { continue };
+                        let Some(item) = input.input.embedding(vector.dimensions) else {
+                            continue;
+                        };
                         let pool = pools.entry(name.to_owned()).or_insert_with(|| VectorPool::new(false));
-                        let item = EmbedInput::new(text, Some(vector.dimensions));
-                        if image {
+                        if matches!(input.input, SemanticInput::Image(_)) {
                             pool.fetch(*provider, item).await?;
                         } else if let Some((_, items)) = batches.iter_mut().find(|(key, _)| *key == name) {
                             items.push(item);
@@ -359,10 +367,10 @@ impl SemanticSearch {
                     let caller_vector = matches!(&input.input, SemanticInput::Vector(_));
                     let query = match &input.input {
                         SemanticInput::Vector(raw) => Some(raw.as_slice()),
-                        SemanticInput::Text(text) | SemanticInput::Image(text) if !is_blank(text) => pools
-                            .get(pool_name(vector))
-                            .and_then(|pool| pool.get(&EmbedInput::new(text, Some(vector.dimensions)))),
-                        _ => None,
+                        _ => input
+                            .input
+                            .embedding(vector.dimensions)
+                            .and_then(|item| pools.get(pool_name(vector))?.get(&item)),
                     };
                     let Some(query) = query.filter(|query| {
                         query.len() == vector.dimensions

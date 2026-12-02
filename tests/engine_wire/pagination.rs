@@ -86,7 +86,7 @@ async fn test_a_short_pit_page_finishes_the_scan() {
             (200, r#"{"id":"opened"}"#),
             (
                 200,
-                r#"{"pit_id":"full","hits":{"total":{"value":2},"hits":[{"_id":"one","sort":[1]},{"_id":"two","sort":[2]}]}}"#,
+                r#"{"pit_id":"full","hits":{"total":{"value":2},"hits":[{"_id":"one","sort":[1]},{"_id":"two","sort":[18446744073709551615]}]}}"#,
             ),
             (
                 200,
@@ -105,7 +105,7 @@ async fn test_a_short_pit_page_finishes_the_scan() {
         .unwrap();
     assert_eq!(ids, ["one", "two", "three"]);
     let requests = server.join().unwrap();
-    assert_eq!(requests[2].json()["search_after"], json!([2]));
+    assert_eq!(requests[2].json()["search_after"], json!([u64::MAX]));
     assert_eq!(requests[2].json()["pit"]["id"], "full");
     assert_eq!(requests[3].json()["id"], "short");
 }

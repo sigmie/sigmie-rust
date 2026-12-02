@@ -21,11 +21,25 @@ attempt's hidden markers. It preserves compatible filters and routing. A
 retirement marker identifies the source after cutover, so a retry skips a
 replacement index with the same name.
 
-Retirement reads the index metadata before sending a delete by physical name.
-Cluster administrators need to coordinate any out-of-band recreation of a
-physical index during that interval. Keep the synchronous update handle to
-retry interrupted retirement. Persist asynchronous updates using `pack`.
-`rebuilding` finds pending manual rebuilds while their pending alias exists.
+Blocking updates submit a reindex task and poll it with one-second engine waits
+until the copy completes. The destination records the task ID, a fingerprint
+of the requested definition, and both physical index UUIDs. The cutover records pending
+retirement on the destination in the same alias request that moves the live
+alias.
+
+Retry an interrupted blocking update with the same alias and definition. A
+fresh client uses the engine's markers to resume the copy or finish retiring
+the source. A different definition or a separately started update fails the
+ownership check. If the task ID never reaches the recovery record, or the
+engine loses the task result before completion is recorded, the source stays
+blocked and the copy requires manual recovery.
+
+Retirement checks the source marker and UUID before deleting by physical name.
+Coordinate physical index changes with lifecycle operations, since the engine
+handles the metadata read and the delete as separate requests.
+
+Persist updates started with `start_update` using `pack`. The `rebuilding` method
+finds manual rebuilds while their pending alias exists.
 
 An update packed without `owns_update_lock` resumes an existing reindex task.
 Block source writes and refresh the source before starting a full copy. Rust

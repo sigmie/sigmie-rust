@@ -236,6 +236,7 @@ impl<'a> Search<'a> {
         }
         bound
     }
+    /// Execute a search and return its PHP-compatible result.
     pub async fn execute(&self, client: &crate::engine::Client, index: &str) -> Result<Value, crate::engine::Error> {
         self.execute_with_raw(client, index)
             .await
@@ -245,7 +246,7 @@ impl<'a> Search<'a> {
     /// Retain the engine response for custom aggregations alongside the formatted hits.
     pub async fn execute_with_raw(&self, client: &Client, index: &str) -> Result<(SearchResponse, Value), Error> {
         let output = self.run(client, index).await?;
-        Ok((output.raw, output.formatted.php))
+        Ok((output.raw, output.formatted.into_php()))
     }
 
     /// Execute a search and retain the settings used for this response.
@@ -358,10 +359,11 @@ impl<'a> Search<'a> {
         Ok(())
     }
 
+    /// Format captured engine responses using the PHP search result representation.
     pub fn format_response(&self, hits: &Value, facet_response: Option<&Value>, status: u16) -> Result<Value, String> {
         Ok(self
             .format_compiled_response(hits, facet_response, status, &self.compile(false)?)?
-            .php)
+            .into_php())
     }
     pub(super) fn format_compiled_response(
         &self,
@@ -430,7 +432,10 @@ impl<'a> Search<'a> {
             &facet_response["aggregations"],
             &plan.aliases,
         )?;
-        Ok(FormattedSearch { php: out, pagination })
+        Ok(FormattedSearch {
+            native: out,
+            pagination,
+        })
     }
     pub(super) fn field_queries(&self, name: &str, text: &str, weight: f64) -> Result<Vec<Value>, String> {
         let mut queries = vec![];

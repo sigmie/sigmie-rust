@@ -1321,8 +1321,11 @@ async fn synchronous_update_rejects_an_alias_reassigned_after_cutover() {
     // IndexUpdateTest::test_lifecycle_sync_update_rejects_a_superseded_destination
     let mut owner = String::new();
     let mut destination = String::new();
+    let mut lock = String::new();
+    let mut blocked = false;
+    let mut polls = 0;
     let mut promoted = false;
-    let (endpoint, server) = serve_requests(15, move |request| {
+    let (endpoint, server) = serve_requests(59, move |request| {
         let mut words = request.line.split_whitespace();
         let method = words.next().unwrap();
         let path = words.next().unwrap().split('?').next().unwrap();
@@ -1335,7 +1338,7 @@ async fn synchronous_update_rejects_an_alias_reassigned_after_cutover() {
                 if !owner.is_empty() {
                     aliases[&owner] = json!({"is_hidden":true});
                 }
-                json!({"source":{"aliases":aliases,"settings":{},"mappings":{}}})
+                json!({"source":{"aliases":aliases,"settings":{"index":{"uuid":"source-uuid","blocks":{"write":blocked}}},"mappings":{}}})
             }
             ("GET", "/_alias/movies") => json!({"source":{"aliases":{"movies":{}}}}),
             ("PUT", path) if path.starts_with("/movies_") && !path.ends_with("/_settings") => {
@@ -1344,14 +1347,41 @@ async fn synchronous_update_rejects_an_alias_reassigned_after_cutover() {
             }
             ("POST", "/_aliases") if owner.is_empty() => {
                 owner = request.json()["actions"][0]["add"]["alias"].as_str().unwrap().into();
+                lock = request.json()["actions"][1]["add"]["alias"].as_str().unwrap().into();
                 ack
             }
-            ("GET", path) if path == format!("/{destination}/_settings") => {
-                json!({destination.clone():{"settings":{}}})
+            ("GET", path) if path == format!("/{lock}") => {
+                json!({destination.clone():{"aliases":{lock.clone():{"is_hidden":true,"is_write_index":true}},"mappings":{},"settings":{"index":{"uuid":"destination-uuid"}}}})
             }
-            ("PUT", path) if path.ends_with("/_settings") || path.ends_with("/_block/write") => ack,
+            ("GET", path) if path == format!("/{destination}/_settings") => {
+                json!({destination.clone():{"settings":{"index":{"uuid":"destination-uuid"}}}})
+            }
+            ("PUT", path) if path.ends_with("/_block/write") => {
+                blocked = true;
+                ack
+            }
+            ("PUT", path) if path.ends_with("/_settings") || path.ends_with("/_mapping") => ack,
             ("POST", "/source/_refresh") => json!({"_shards":{"failed":0}}),
-            ("POST", "/_reindex") => json!({"failures":[],"timed_out":false}),
+            ("POST", "/_reindex") => {
+                assert!(request.line.contains("wait_for_completion=false"));
+                json!({"task":"node:4"})
+            }
+            ("GET", "/_tasks/node%3A4") => {
+                assert!(request.line.contains("wait_for_completion=true&timeout=1s"));
+                polls += 1;
+                if polls < 36 {
+                    json!({"completed":false})
+                } else {
+                    json!({
+                        "completed":true,
+                        "task":{
+                            "action":"indices:data/write/reindex",
+                            "description":format!("reindex from [source] to [{destination}]"),
+                        },
+                        "response":{"failures":[],"timed_out":false},
+                    })
+                }
+            }
             ("POST", "/_aliases") => {
                 assert_eq!(request.json()["actions"][3]["add"]["index"], destination);
                 promoted = true;

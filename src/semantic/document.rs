@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use super::{
-    EmbedInput, EmbeddingMode, EmbeddingProvider, FieldKind, Result, SemanticError, SemanticField, Strategy,
-    VectorField, flatten_scalars, is_blank, provider::checked_batch,
+    EmbedInput, EmbeddingMode, EmbeddingProvider, EmbeddingValue, FieldKind, ImageInput, Result, SemanticError,
+    SemanticField, Strategy, VectorField, flatten_scalars, is_blank, provider::checked_batch,
 };
 use crate::vector::scale;
 use crate::{search::Properties, source::document_values};
@@ -132,8 +132,18 @@ pub(crate) async fn embed_prepared(
             if partial.is_none() {
                 put_path(document, &format!("_embeddings.{}", field.path), json!({}));
             }
+            let images = if field.kind == FieldKind::Image {
+                Some(
+                    values
+                        .iter()
+                        .map(|value| ImageInput::parse(value).map(EmbeddingValue::Image))
+                        .collect::<Result<Vec<_>>>()?,
+                )
+            } else {
+                None
+            };
             for (vector, name) in field.named_vectors() {
-                let strategy = if field.kind == FieldKind::Image && vector.strategy() == Strategy::Concatenate {
+                let strategy = if images.is_some() && vector.strategy() == Strategy::Concatenate {
                     Strategy::Average
                 } else {
                     vector.strategy()
@@ -143,7 +153,14 @@ pub(crate) async fn embed_prepared(
                     .as_deref()
                     .map(|path| embedding_boost(document, properties, &field.path, path))
                     .transpose()?;
-                for text in strategy.prepare(&values) {
+                let inputs = images.clone().unwrap_or_else(|| {
+                    strategy
+                        .prepare(&values)
+                        .into_iter()
+                        .map(EmbeddingValue::Text)
+                        .collect()
+                });
+                for input in inputs {
                     work.push(Work {
                         document: index,
                         field,
@@ -151,7 +168,7 @@ pub(crate) async fn embed_prepared(
                         name: name.clone(),
                         strategy,
                         boost,
-                        input: EmbedInput::new(text, Some(vector.dimensions)),
+                        input: EmbedInput::with_value(input, Some(vector.dimensions)),
                         output: Vec::new(),
                     });
                 }

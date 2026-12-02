@@ -348,7 +348,7 @@ impl sigmie::semantic::EmbeddingProvider for FixedProvider {
             self.0
                 .lock()
                 .unwrap()
-                .extend(inputs.iter().map(|input| input.text.clone()));
+                .extend(inputs.iter().map(|input| input.text().unwrap().to_owned()));
             Ok(inputs.iter().map(|_| vec![3.0, 4.0]).collect())
         })
     }

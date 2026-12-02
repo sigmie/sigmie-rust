@@ -1,53 +1,16 @@
-//! PHP-compatible JSON integer decoding, escaping and numeric formatting.
-use std::{fmt::Write, sync::LazyLock};
+//! PHP-compatible JSON escaping and numeric formatting.
+use std::fmt::Write;
 
-use regex::Regex;
-use serde_json::{Map, Number, Value, value::RawValue};
+use serde_json::{Map, Number, Value};
 
-/// Keep integer literals outside i64::MIN..=max_integer as exact decimal strings.
-pub(crate) fn decode(bytes: &[u8], max_integer: u64) -> serde_json::Result<Value> {
-    if !has_special_integer(bytes) {
-        return serde_json::from_slice(bytes);
+/// Project a native engine value into PHP's JSON_BIGINT_AS_STRING representation.
+pub(crate) fn stringify_bigints(value: &mut Value) {
+    match value {
+        Value::Number(number) if number.is_u64() && !number.is_i64() => *value = Value::String(number.to_string()),
+        Value::Array(items) => items.iter_mut().for_each(stringify_bigints),
+        Value::Object(object) => object.values_mut().for_each(stringify_bigints),
+        _ => {}
     }
-
-    // Validate before quoting numbers: a bare integer used as an object key is invalid.
-    let raw: &RawValue = serde_json::from_slice(bytes)?;
-    let text = raw.get();
-    // On validated JSON these tokens consume complete strings and numbers, including exponents.
-    static TOKENS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*"#).unwrap());
-    let range = i128::from(i64::MIN)..=i128::from(max_integer);
-    let mut quoted = String::new();
-    let mut copied = 0;
-    for token in TOKENS.find_iter(text) {
-        let literal = token.as_str();
-        if literal == "-0" {
-            quoted.push_str(&text[copied..token.start()]);
-            quoted.push('0');
-        } else if literal.len() < 19
-            || literal.starts_with('"')
-            || literal.contains(['.', 'e', 'E'])
-            || literal.parse::<i128>().is_ok_and(|integer| range.contains(&integer))
-        {
-            continue;
-        } else {
-            quoted.push_str(&text[copied..token.start()]);
-            quoted.push('"');
-            quoted.push_str(literal);
-            quoted.push('"');
-        }
-        copied = token.end();
-    }
-    if copied == 0 {
-        return serde_json::from_str(text);
-    }
-    quoted.push_str(&text[copied..]);
-    serde_json::from_str(&quoted)
-}
-
-pub(crate) fn has_special_integer(bytes: &[u8]) -> bool {
-    static CANDIDATE: LazyLock<regex::bytes::Regex> =
-        LazyLock::new(|| regex::bytes::Regex::new(r"(?-u:[0-9]{19}|-0(?:[,}\]\s]|$))").unwrap());
-    CANDIDATE.is_match(bytes)
 }
 
 pub(crate) fn encode(value: &Value) -> String {

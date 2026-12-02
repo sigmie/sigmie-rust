@@ -122,7 +122,7 @@ impl PreparedSemanticSearch<'_> {
 
     pub(super) fn format(&self, hits: &Value, facets: Option<&Value>, status: u16) -> Result<FormattedSearch, String> {
         let mut response = self.search.format_compiled_response(hits, facets, status, &self.plan)?;
-        response.php["semantic"] = Value::Bool(self.enabled);
+        response.native["semantic"] = Value::Bool(self.enabled);
         Ok(response)
     }
 
@@ -133,7 +133,7 @@ impl PreparedSemanticSearch<'_> {
     }
 
     pub async fn execute(&self, client: &Client, index: &str) -> Result<Value, Error> {
-        Ok(self.run(client, index).await?.formatted.php)
+        Ok(self.run(client, index).await?.formatted.into_php())
     }
 
     pub(crate) async fn run(&self, client: &Client, index: &str) -> Result<SearchOutput, Error> {

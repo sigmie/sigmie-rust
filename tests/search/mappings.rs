@@ -2098,7 +2098,7 @@ async fn document_embedding_batches_preserve_identity_and_reuse_stored_vectors()
                 self.calls.fetch_add(1, Ordering::Relaxed);
                 let mut vectors = vec![];
                 for input in texts {
-                    vectors.push(match input.text.as_str() {
+                    vectors.push(match input.text().unwrap() {
                         "alpha" => vec![1.0, 0.0],
                         "beta" => vec![0.0, 1.0],
                         _ => vec![0.0, 3.0],

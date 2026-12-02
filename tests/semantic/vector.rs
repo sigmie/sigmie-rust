@@ -218,7 +218,7 @@ async fn one_index_blueprint_authors_and_replays_semantic_fields() {
             32
         );
 
-        let mut image = SemanticQuery::new(SemanticInput::Image(photo.into()));
+        let mut image = SemanticQuery::new(SemanticInput::image(photo).unwrap());
         image.fields = Some(vec!["photo".into()]);
         let ranking = index.search("").semantic(&[image]).size(1).get().await.unwrap();
         assert_eq!(ranking.hits()[0].document.id.as_deref(), Some("pirate"));

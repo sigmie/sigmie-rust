@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     AliasAction, Client, Collection, Error, IndexDefinition,
-    definition::{CONTENT_BLOCKS, METADATA_BLOCKS, enabled, unsigned},
+    definition::{CONTENT_BLOCKS, METADATA_BLOCKS, enabled, unsigned, write_blocked},
     generation::{literal_name, marker, next_generation},
     transport::{Body, target},
 };
@@ -33,7 +33,6 @@ pub struct ManagedIndex {
     pub(super) client: Client,
     pub(super) alias: String,
     pub(super) metadata: IndexMetadata,
-    pub(super) pending: Option<Promotion>,
 }
 
 impl ManagedIndex {
@@ -116,7 +115,6 @@ impl Client {
             client: self.clone(),
             alias: alias.into(),
             metadata,
-            pending: None,
         }))
     }
 
@@ -161,6 +159,7 @@ impl Client {
     }
 
     /// Create an alias on first use, or copy its documents into a fresh generation.
+    /// Retry with the same definition to resume an interrupted copy or retirement.
     pub async fn upsert_index(&self, alias: &str, definition: &IndexDefinition) -> Result<ManagedIndex, Error> {
         match self.managed_index(alias).await? {
             Some(mut index) => index.update(definition).await,
@@ -243,6 +242,10 @@ impl Client {
     }
 
     pub(super) async fn remove_marked_index(&self, name: &str, marker: &str) -> Result<(), Error> {
+        self.remove_owned_index(name, marker, None).await
+    }
+
+    async fn remove_owned_index(&self, name: &str, marker: &str, uuid: Option<&str>) -> Result<(), Error> {
         let Some(raw) = self.get_index(name).await? else {
             return Ok(());
         };
@@ -252,7 +255,10 @@ impl Client {
         let aliases = raw["aliases"]
             .as_object()
             .ok_or(Error::InvalidResponse("expected aliases for index cleanup"))?;
-        if !aliases.contains_key(marker) {
+        let Some(options) = aliases.get(marker) else {
+            return Ok(());
+        };
+        if uuid.is_some_and(|uuid| raw["settings"]["index"]["uuid"] != uuid || options["is_hidden"] != true) {
             return Ok(());
         }
         if aliases.len() != 1 {
@@ -391,9 +397,17 @@ pub(super) fn setting_text(value: &Value) -> String {
 
 #[derive(Clone)]
 pub(super) enum PromotionGuard {
-    Rebuild { fill_routing: Option<String> },
+    Rebuild {
+        fill_routing: Option<String>,
+    },
     Update,
-    ExternalUpdate { owner: String },
+    BlockingUpdate {
+        source_uuid: String,
+        destination_uuid: String,
+    },
+    ExternalUpdate {
+        owner: String,
+    },
 }
 
 #[derive(Clone)]
@@ -410,13 +424,16 @@ impl Promotion {
     pub(super) fn pending_marker(&self) -> String {
         match &self.guard {
             PromotionGuard::Rebuild { .. } => pending_marker(&self.destination),
-            PromotionGuard::Update | PromotionGuard::ExternalUpdate { .. } => update_lock(&self.sources[0]),
+            PromotionGuard::Update | PromotionGuard::BlockingUpdate { .. } | PromotionGuard::ExternalUpdate { .. } => {
+                update_lock(&self.sources[0])
+            }
         }
     }
 
     pub(super) fn owner(&self) -> Option<String> {
         match &self.guard {
             PromotionGuard::Update => Some(source_marker(&self.destination)),
+            PromotionGuard::BlockingUpdate { .. } => Some(blocking_source_marker(&self.destination)),
             PromotionGuard::ExternalUpdate { owner } => Some(owner.clone()),
             PromotionGuard::Rebuild { .. } => None,
         }
@@ -440,9 +457,16 @@ impl Promotion {
         }
 
         let owner = self.owner();
-        client
+        let sources = client
             .verify_sources(&self.sources, &self.old_alias, owner.as_deref())
             .await?;
+        if let PromotionGuard::BlockingUpdate { source_uuid, .. } = &self.guard {
+            let source = &sources[&self.sources[0]];
+            if source["settings"]["index"]["uuid"] != *source_uuid || !write_blocked(source) {
+                return Err(lifecycle_error("source changed or lost its write block before cutover"));
+            }
+            self.verify_copy_target(client).await?;
+        }
         let options = cutover_options(current.values())?;
         if let PromotionGuard::Rebuild { fill_routing } = &self.guard
             && options["index_routing"].as_str() != fill_routing.as_deref()
@@ -462,6 +486,13 @@ impl Promotion {
         }
         actions.push(remove_alias(&self.destination, &self.pending_marker()));
         actions.push(add_alias(&self.destination, &self.new_alias, options));
+        if matches!(self.guard, PromotionGuard::BlockingUpdate { .. }) {
+            actions.push(add_alias(
+                &self.destination,
+                &self.finish_marker(),
+                json!({"is_hidden": true}),
+            ));
+        }
         for source in &self.sources {
             actions.push(add_alias(source, &retired, json!({"is_hidden": true})));
         }
@@ -470,12 +501,37 @@ impl Promotion {
 
     pub(super) async fn finish_retirement(&self, client: &Client) -> Result<ManagedIndex, Error> {
         let retired = marker(".sigmie-retired", &self.destination);
-        for source in &self.sources {
-            if source != &self.destination {
-                client.remove_marked_index(source, &retired).await?;
+        let mut index = if let PromotionGuard::BlockingUpdate {
+            source_uuid,
+            destination_uuid,
+        } = &self.guard
+        {
+            let mut index = self.promoted_destination(client, destination_uuid).await?;
+            let finish = self.finish_marker();
+            if let Some(options) = index.metadata.raw["aliases"].get(&finish) {
+                if options["is_hidden"] != true {
+                    return Err(lifecycle_error("update retirement marker is not hidden"));
+                }
+                verify_index_aliases(&self.destination, &index.metadata.raw, &self.new_alias, Some(&finish))?;
+                client
+                    .remove_owned_index(&self.sources[0], &retired, Some(source_uuid))
+                    .await?;
+                client
+                    .update_aliases(&[remove_alias(&self.destination, &finish)])
+                    .await?;
+                index = self.promoted_destination(client, destination_uuid).await?;
             }
-        }
-        let mut index = client.promoted_index(&self.new_alias, &self.destination).await?;
+            verify_index_aliases(&self.destination, &index.metadata.raw, &self.new_alias, None)?;
+            index
+        } else {
+            for source in &self.sources {
+                if source != &self.destination {
+                    client.remove_marked_index(source, &retired).await?;
+                }
+            }
+            client.promoted_index(&self.new_alias, &self.destination).await?
+        };
+        // Metadata blocks can reject alias edits, so restore them after clearing the retirement marker.
         self.settings.restore_metadata(client, &self.destination).await?;
         for block in self
             .settings
@@ -489,6 +545,50 @@ impl Promotion {
             index.metadata.raw["settings"]["index"]["blocks"][name] = json!("true");
         }
         Ok(index)
+    }
+
+    async fn promoted_destination(&self, client: &Client, uuid: &str) -> Result<ManagedIndex, Error> {
+        let index = client.promoted_index(&self.new_alias, &self.destination).await?;
+        if index.metadata.raw["settings"]["index"]["uuid"] != uuid {
+            return Err(lifecycle_error("promoted update destination was replaced"));
+        }
+        Ok(index)
+    }
+
+    fn finish_marker(&self) -> String {
+        update_finish(&self.destination)
+    }
+
+    pub(super) async fn verify_copy_target(&self, client: &Client) -> Result<IndexMetadata, Error> {
+        let lock = self.pending_marker();
+        let target = client
+            .resolve_index(&lock)
+            .await?
+            .ok_or_else(|| lifecycle_error("update lost its destination lock"))?;
+        self.check_copy_target(&target)?;
+        Ok(target)
+    }
+
+    pub(super) fn check_copy_target(&self, target: &IndexMetadata) -> Result<(), Error> {
+        if target.name != self.destination {
+            return Err(lifecycle_error("update lost its destination lock"));
+        }
+        if let PromotionGuard::BlockingUpdate { destination_uuid, .. } = &self.guard
+            && target.raw["settings"]["index"]["uuid"] != *destination_uuid
+        {
+            return Err(lifecycle_error("update destination was replaced"));
+        }
+        let aliases = target.raw["aliases"]
+            .as_object()
+            .ok_or(Error::InvalidResponse("expected update destination aliases"))?;
+        if aliases.len() != 1
+            || !aliases
+                .get(&self.pending_marker())
+                .is_some_and(|options| options["is_write_index"] == true && options["is_hidden"] == true)
+        {
+            return Err(lifecycle_error("update destination has different alias ownership"));
+        }
+        Ok(())
     }
 }
 
@@ -545,8 +645,18 @@ pub(super) fn update_lock(name: &str) -> String {
     marker(".sigmie-update-lock", name)
 }
 
+pub(super) fn update_finish(name: &str) -> String {
+    marker(".sigmie-update-finish", name)
+}
+
 pub(super) fn source_marker(name: &str) -> String {
     marker(".sigmie-update-source", name)
+}
+
+pub(super) const BLOCKING_SOURCE_PREFIX: &str = ".sigmie-update-blocking";
+
+fn blocking_source_marker(name: &str) -> String {
+    marker(BLOCKING_SOURCE_PREFIX, name)
 }
 
 pub(super) fn add_alias(index: &str, alias: &str, options: Value) -> AliasAction {
