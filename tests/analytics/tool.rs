@@ -1,3 +1,4 @@
+use crate::json_fixture::{diff, diff_with, php_integral_float};
 use serde_json::{Value, json};
 use sigmie::{
     SigmieIndex,
@@ -7,20 +8,7 @@ use sigmie::{
     search::{Field, Properties},
 };
 
-fn same(actual: &Value, expected: &Value) -> bool {
-    match (actual, expected) {
-        (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
-        }
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|e| same(v, e)))
-        }
-        (Value::Number(a), Value::Number(b)) => a == b || a.as_f64() == b.as_f64(),
-        _ => actual == expected,
-    }
-}
-
-fn normalizers(props: &Properties, normalizers: &mut Value) {
+fn normalizers(mapping: &Value) -> Value {
     fn visit(field: &Value, n: &mut Value) {
         if let Some(name) = field["normalizer"].as_str() {
             n[name] = json!({"type":"custom","filter":["lowercase"]});
@@ -35,9 +23,30 @@ fn normalizers(props: &Properties, normalizers: &mut Value) {
             }
         }
     }
-    for f in &props.0 {
-        visit(&f.mapping, normalizers);
+    let mut normalizers = json!({});
+    for field in mapping.as_object().unwrap().values() {
+        visit(field, &mut normalizers);
     }
+    normalizers
+}
+
+fn php_analytics_number(path: &str, expected: &Value, actual: &Value) -> bool {
+    let path: Vec<_> = path.split('/').collect();
+    let metric = matches!(
+        path.as_slice(),
+        ["", "ok", "avg" | "max" | "min" | "sum" | "value" | "previous" | "change_pct"]
+            | ["", "ok", "percentiles", _]
+            | ["", "ok", "hits", "hits", _, "_score"]
+            | ["", "ok", "hits", "max_score"]
+            | ["", "ok", "result", "value" | "previous"]
+            | ["", "ok", "result", "series", _, "value"]
+            | ["", "ok", "series", _, "label" | "value"]
+            | ["", "ok", "groups", _, "series", _, "value"]
+            | ["", "ok", "rows", _, "key" | "value"]
+            | ["", "ok", "rows", _, "metrics", "avg_amount"]
+            | ["", "ok", "steps", _, "conversion" | "step_conversion"]
+    );
+    metric && php_integral_float(expected, actual)
 }
 
 async fn replay(client: &Client, index_name: &str, row: &Value) -> Result<Value, String> {
@@ -45,8 +54,7 @@ async fn replay(client: &Client, index_name: &str, row: &Value) -> Result<Value,
         let name = name.as_str().unwrap();
         Field::raw(name, row["mapping"][name].clone())
     }));
-    let mut defs = json!({});
-    normalizers(&props, &mut defs);
+    let defs = normalizers(&row["mapping"]);
     let index = SigmieIndex::new(client.clone(), index_name, props).unwrap();
     client
         .create_index(
@@ -118,17 +126,15 @@ async fn php_tool_results() {
         let name = format!("sigmie-analytics-tool-{}-{nonce}-{i}", std::process::id());
         let res = replay(&client, &name, &row).await;
         client.delete_index(&name).await.unwrap();
-        let ok = match &res {
-            Ok(actual) => row.get("ok").is_some_and(|expected| same(actual, expected)),
-            Err(e) => row["error"].as_str() == Some(e.as_str()),
+        let error = match res {
+            Ok(actual) => match row.get("ok") {
+                Some(expected) => diff_with(expected, &actual, "/ok", &php_analytics_number),
+                None => Some(format!("$/error: expected {}, got {actual}", row["error"])),
+            },
+            Err(error) => diff(&row["error"], &json!(error), "/error"),
         };
-        if !ok {
-            failures.push(format!(
-                "{} {}\nactual {res:?}\nexpected {}",
-                i + 1,
-                row["case"],
-                row.get("ok").unwrap_or(&row["error"])
-            ));
+        if let Some(error) = error {
+            failures.push(format!("{} {} {error}", i + 1, row["case"]));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -754,6 +760,53 @@ async fn widget_results(
     .await;
     client.delete_index(&name).await?;
     result
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+async fn structured_request_values_reach_widgets_with_php_normalization()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mapping = json!({
+        "date": {"type": "date"},
+        "product": {"type": "integer"},
+        "amount": {"type": "integer"},
+    });
+    let docs = vec![
+        json!({"date": "2024-01-01", "product": 0, "amount": 10}),
+        json!({"date": "2024-01-01", "product": 1, "amount": 20}),
+        json!({"date": "2024-01-01", "product": 2, "amount": 100}),
+    ];
+    let widgets = vec![
+        json!({
+            "widget": "funnel", "date_field": "date", "from": "2024-01-01", "to": "2024-01-02",
+            "steps": [
+                {"label": " Before ", "filter": "\u{0000}amount>=10\u{000b}"},
+                {"label": "\tAfter\n", "filter": " amount>=20 "},
+            ],
+        }),
+        json!({
+            "widget": "grouped_metrics", "date_field": "date", "from": "2024-01-01", "to": "2024-01-02",
+            "group_by": "product", "bucket_aliases_only": true,
+            "metrics": [{"key": " revenue ", "label": " Revenue ", "metric": " sum ", "field": "\u{0000}amount\u{000b}"}],
+            "bucket_aliases": r#"[{"label":" Combined ","values":[-0.0,1.0]}]"#,
+        }),
+    ];
+    let results = widget_results(mapping, docs, widgets).await?;
+
+    let steps = results[0]["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["label"], "Before");
+    assert_eq!(steps[0]["count"], 3);
+    assert_eq!(steps[1]["label"], "After");
+    assert_eq!(steps[1]["count"], 2);
+
+    let grouped = &results[1];
+    assert_eq!(grouped["bucket_aliases"], json!({"Combined": [0, 1]}));
+    assert_eq!(grouped["rows"][0]["key"], "Combined");
+    assert_eq!(grouped["rows"][0]["value"].as_f64(), Some(30.0));
+    assert_eq!(grouped["metrics"], json!([
+        {"key": "revenue", "label": "Revenue", "metric": "sum", "field": "amount"},
+    ]));
+    Ok(())
 }
 
 #[tokio::test]

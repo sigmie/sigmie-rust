@@ -4,7 +4,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
 use serde_json::{Value, json};
 
-use super::request::csv_values;
+use super::request::{MetricKind, csv_values};
 use super::*;
 use crate::{
     SigmieIndex,
@@ -32,24 +32,24 @@ fn term_field(props: &Properties, name: &str) -> String {
         .unwrap_or_else(|| name.into())
 }
 fn measure<'a>(
-    ty: &str,
+    kind: MetricKind,
     field: &'a str,
     resolved: &'a str,
     date: &'a str,
     props: &Properties,
 ) -> Metric<'a> {
-    match ty {
-        "sum" => Metric::Sum(resolved),
-        "avg" => Metric::Avg(resolved),
-        "min" => Metric::Min(resolved),
-        "max" => Metric::Max(resolved),
-        "median" => Metric::Median(resolved),
-        "unique" => Metric::Unique(resolved),
-        _ if field.is_empty() => Metric::CountDocumentsWith(date),
-        _ if props.resolve(field).is_some_and(|(f, _)| f.ty() == "text") => {
+    match kind {
+        MetricKind::Sum => Metric::Sum(resolved),
+        MetricKind::Avg => Metric::Avg(resolved),
+        MetricKind::Min => Metric::Min(resolved),
+        MetricKind::Max => Metric::Max(resolved),
+        MetricKind::Median => Metric::Median(resolved),
+        MetricKind::Unique => Metric::Unique(resolved),
+        MetricKind::Count if field.is_empty() => Metric::CountDocumentsWith(date),
+        MetricKind::Count if props.resolve(field).is_some_and(|(f, _)| f.ty() == "text") => {
             Metric::CountDocumentsWith(field)
         }
-        _ => Metric::CountValues(field),
+        MetricKind::Count => Metric::CountValues(field),
     }
 }
 fn interval(value: &str) -> Interval<'_> {
@@ -152,7 +152,6 @@ impl AnalyticsRequest {
         let number =
             |key: &str, default: i64| args.get(key).and_then(Value::as_i64).unwrap_or(default);
         let list = |key: &str| csv_values(text(key)).collect::<Vec<_>>();
-        let records = |key: &str| serde_json::from_str::<Vec<Value>>(text(key)).unwrap_or_default();
         let props = index.properties();
         let date = text("date_field");
         let timeline = props.resolve(date);
@@ -175,7 +174,6 @@ impl AnalyticsRequest {
             )));
         }
         let (timeline, _) = timeline.unwrap();
-        let specs = records("metrics");
         let groups = list("group_by_fields");
         for name in [
             "field",
@@ -189,12 +187,7 @@ impl AnalyticsRequest {
         .map(text)
         .into_iter()
         .chain(groups.iter().copied())
-        .chain(
-            specs
-                .iter()
-                .filter_map(|s| s["field"].as_str())
-                .map(str::trim),
-        )
+        .chain(self.metrics.iter().map(|spec| spec.field.as_str()))
         .filter(|s| !s.is_empty())
         {
             let (f, parent) = props
@@ -234,7 +227,7 @@ impl AnalyticsRequest {
         let previous = date_string(previous);
         let field = text("field");
         let resolved = term_field(props, field);
-        let m = measure(text("metric"), field, &resolved, date, props);
+        let m = measure(self.metric, field, &resolved, date, props);
         let limit = NonZeroU32::new(number("limit", 10) as u32).unwrap();
         let width = u32::try_from(number("bucket_size", 1))
             .ok()
@@ -267,34 +260,25 @@ impl AnalyticsRequest {
         let col = term_field(props, text("col_field"));
         let id = term_field(props, text("id_field"));
         let i = interval(text("interval"));
-        let aliases = records("bucket_aliases");
-        let aliases: Vec<_> = aliases
+        let aliases: Vec<_> = self
+            .bucket_aliases
             .iter()
-            .map(|a| {
-                (
-                    a["label"].as_str().unwrap(),
-                    a["values"].as_array().unwrap().as_slice(),
-                )
-            })
+            .map(|alias| (alias.label.as_str(), alias.values.as_slice()))
             .collect();
-        let metrics: Vec<_> = specs
+        let metrics: Vec<_> = self
+            .metrics
             .iter()
-            .map(|s| {
-                let f = s["field"].as_str().unwrap_or("").trim();
-                let ty = s["metric"].as_str().unwrap().trim();
-                GroupedMetric {
-                    key: s["key"].as_str().unwrap().trim(),
-                    label: s["label"].as_str(),
-                    metric: if ty == "count" && f.is_empty() {
-                        None
-                    } else {
-                        Some(measure(ty, f, f, date, props))
-                    },
-                }
+            .map(|spec| GroupedMetric {
+                key: &spec.key,
+                label: Some(&spec.label),
+                metric: if spec.kind == MetricKind::Count && spec.field.is_empty() {
+                    None
+                } else {
+                    Some(measure(spec.kind, &spec.field, &spec.field, date, props))
+                },
             })
             .collect();
         let cuts=percentile_cuts(text("percents"));
-        let steps = records("steps");
         let source = |key: &str| SourceFilter {
             includes: list(key).into_iter().map(str::to_owned).collect(),
             excludes: excluded.to_vec(),
@@ -407,14 +391,10 @@ impl AnalyticsRequest {
                 date_field: date,
                 from: &from_iso,
                 to: &to_iso,
-                steps: steps
+                steps: self
+                    .steps
                     .iter()
-                    .map(|s| {
-                        Ok((
-                            s["label"].as_str().unwrap(),
-                            parse(props, s["filter"].as_str().unwrap())?,
-                        ))
-                    })
+                    .map(|step| Ok((step.label.as_str(), parse(props, &step.filter)?)))
                     .collect::<Result<_, Error>>()?,
             }),
             "heatmap" => Widget::Heatmap(Heatmap {

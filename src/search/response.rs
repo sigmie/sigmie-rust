@@ -1,5 +1,100 @@
 use super::{Field, Properties};
+use crate::engine::{Error, Hit, SearchResponse, SearchTotal};
 use serde_json::{Value, json};
+
+/// Results of a keyword or semantic search, with the original engine response available.
+#[derive(Debug)]
+pub struct SearchResult {
+    hits: Vec<Hit>,
+    diagnostics: Vec<SearchDiagnostic>,
+    output: SearchOutput,
+}
+
+/// A recoverable filter, facet or sort problem reported while building a search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchDiagnostic {
+    pub message: String,
+    pub field: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchPagination {
+    /// One-based page for offset pagination. A cursor has no page number.
+    pub page: Option<usize>,
+    pub per_page: usize,
+    /// Exact page count when available. Collapse, early termination and lower-bound totals
+    /// leave it unknown.
+    pub total_pages: Option<u64>,
+}
+
+#[derive(Debug)]
+pub(crate) struct SearchOutput {
+    pub(super) raw: SearchResponse,
+    pub(super) raw_facets: Option<SearchResponse>,
+    pub(super) formatted: FormattedSearch,
+}
+
+#[derive(Debug)]
+pub(super) struct FormattedSearch {
+    pub(super) php: Value,
+    pub(super) pagination: SearchPagination,
+}
+
+impl SearchOutput {
+    pub(crate) fn typed(self) -> Result<SearchResult, Error> {
+        let hits = self.formatted.php["hits"]
+            .as_array()
+            .expect("formatted search has a hit list")
+            .iter()
+            .map(Hit::from_raw)
+            .collect::<Result<_, _>>()?;
+        let diagnostics = self.formatted.php["errors"]
+            .as_array()
+            .expect("formatted search has diagnostics")
+            .iter()
+            .map(|error| SearchDiagnostic {
+                message: error["message"].as_str().unwrap_or("Invalid expression").into(),
+                field: error["field"].as_str().map(str::to_owned),
+            })
+            .collect();
+        Ok(SearchResult { hits, diagnostics, output: self })
+    }
+}
+
+impl SearchResult {
+    /// Formatted hits with the search's source and highlight settings applied.
+    pub fn hits(&self) -> &[Hit] {
+        &self.hits
+    }
+
+    /// The engine's total, including its relation when reported.
+    pub fn total(&self) -> Option<SearchTotal> {
+        self.output.raw.total()
+    }
+
+    pub fn pagination(&self) -> SearchPagination {
+        self.output.formatted.pagination
+    }
+
+    pub fn diagnostics(&self) -> &[SearchDiagnostic] {
+        &self.diagnostics
+    }
+
+    pub fn raw(&self) -> &SearchResponse {
+        &self.output.raw
+    }
+
+    /// The separate engine response for semantic facet counts, when the search needed one.
+    pub fn raw_facets(&self) -> Option<&SearchResponse> {
+        self.output.raw_facets.as_ref()
+    }
+
+    /// The PHP search response, including formatted facets and full diagnostic details.
+    pub fn php(&self) -> &Value {
+        &self.output.formatted.php
+    }
+}
+
 pub(crate) fn check(v: &Value) -> Result<(), String> {
     let shards = &v["_shards"];
     let clusters = &v["_clusters"];

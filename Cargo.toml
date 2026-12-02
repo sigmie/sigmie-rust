@@ -2,8 +2,10 @@
 name = "sigmie"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 license = "MIT"
 description = "Typed search for Elasticsearch and OpenSearch"
+
 [dependencies]
 tokio = { version = "1", features = ["rt"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
@@ -16,5 +18,6 @@ ring = "0.17"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 icu_casemap = "2.2"
 icu_properties = "2.2"
+
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

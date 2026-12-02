@@ -23,13 +23,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
             Document::new(json!({"title":"Trail backpack","brand":"Summit"})).with_id("pack"),
             Document::new(json!({"title":"Trail boots","brand":"Ridge"})).with_id("boots"),
         ], Refresh::Immediate).await?;
-        let results = catalog.find(|search| {
-            search.query("Trail").filters = "brand:Summit".into();
-        }).await?;
-        if results["total"] != 1 || results["hits"][0]["_id"] != "pack" {
+        let results = catalog.search("Trail").filter("brand:Summit").get().await?;
+        let [hit] = results.hits() else {
+            return Err("Expected only the Summit backpack".into());
+        };
+        if hit.document.id.as_deref() != Some("pack") || results.total().map(|total| total.value) != Some(1) {
             return Err("Expected only the Summit backpack".into());
         }
-        println!("{}", results["hits"][0]["_source"]["title"].as_str().ok_or("Missing product title")?);
+        println!("{}", hit.document.get("title").and_then(|title| title.as_str()).ok_or("Missing product title")?);
         Ok::<(), Box<dyn Error>>(())
     }.await;
     let cleanup = catalog.delete().await;

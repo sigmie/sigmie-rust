@@ -1,3 +1,5 @@
+use crate::json_fixture::{diff, diff_with, php_integral_float, pointer_key};
+use super::parser_parity::{php_empty_array_as_object, php_facet_response};
 use serde_json::{Value, json};
 use sigmie::{
     engine::{BulkOperation, Client, Engine, Refresh},
@@ -127,47 +129,24 @@ fn build<'a>(row: &Value, props: &'a Properties) -> Result<Search<'a>, String> {
     Ok(s)
 }
 
-// PHP diagnostic arrays sometimes encode an empty engine object as an empty list.
-fn diff(expected: &Value, actual: &Value, path: &str) -> Option<String> {
-    if expected == actual {
-        return None;
+fn php_search_response(path: &str, expected: &Value, actual: &Value) -> bool {
+    let Some(path) = path.strip_prefix("/expected") else {
+        return false;
+    };
+    if path == "/facets" || path.starts_with("/facets/") {
+        return php_facet_response(path, expected, actual);
     }
-    if let (Some(a), Some(b)) = (expected.as_f64(), actual.as_f64()) {
-        if (a - b).abs() <= 1e-6 * a.abs().max(1.) {
-            return None;
-        }
+
+    let path: Vec<_> = path.split('/').collect();
+    match path.as_slice() {
+        ["", "hits", _, "_source"] => php_empty_array_as_object(expected, actual),
+        ["", "max_score"]
+        | ["", "hits", _, "_score"]
+        | ["", "hits", _, "inner_hits", _, "hits", "max_score"]
+        | ["", "hits", _, "inner_hits", _, "hits", "hits", _, "_score"]
+        | ["", "autocomplete", _, "options", _, "_score"] => php_integral_float(expected, actual),
+        _ => false,
     }
-    if expected.as_array().is_some_and(|x| x.is_empty())
-        && actual.as_object().is_some_and(|x| x.is_empty())
-    {
-        return None;
-    }
-    if let (Some(a), Some(b)) = (expected.as_array(), actual.as_array()) {
-        if a.len() == b.len() {
-            return a
-                .iter()
-                .zip(b)
-                .enumerate()
-                .find_map(|(i, (l, r))| diff(l, r, &format!("{path}/{i}")));
-        }
-    }
-    if let (Some(a), Some(b)) = (expected.as_object(), actual.as_object()) {
-        let keys = a.keys().chain(b.keys());
-        for k in keys {
-            if !a.contains_key(k) || !b.contains_key(k) {
-                return Some(format!(
-                    "{path}/{k}: expected {:?}, got {:?}",
-                    a.get(k),
-                    b.get(k)
-                ));
-            }
-            if let Some(s) = diff(&a[k], &b[k], &format!("{path}/{k}")) {
-                return Some(s);
-            }
-        }
-        return None;
-    }
-    Some(format!("{path}: expected {expected}, got {actual}"))
 }
 
 fn normalize_runtime(row: &mut Value) {
@@ -195,17 +174,43 @@ fn normalize_runtime(row: &mut Value) {
 }
 
 #[test]
+fn json_fixture_diff_reports_exact_values_and_only_allows_named_php_shapes() {
+    let expected = json!({"facets": [], "hits": [{"_source": {"a/b~c": 9007199254740993_u64}}]});
+    let mut actual = json!({"facets": {}, "hits": [{"_source": {"a/b~c": 9007199254740992_u64}}]});
+
+    assert_eq!(
+        diff(&expected, &actual, "/expected").as_deref(),
+        Some("$/expected/facets: expected [], got {}"),
+    );
+    let integer_error =
+        "$/expected/hits/0/_source/a~1b~0c: expected 9007199254740993, got 9007199254740992";
+    assert_eq!(
+        diff_with(&expected, &actual, "/expected", &php_search_response).as_deref(),
+        Some(integer_error),
+    );
+    actual["hits"][0]["_source"]["a/b~c"] = json!(9007199254740993_u64);
+    assert_eq!(diff_with(&expected, &actual, "/expected", &php_search_response), None);
+
+    let expected = json!({"hits": [{"_score": 9007199254740993_u64}]});
+    let rounded = json!({"hits": [{"_score": 9007199254740992.0}]});
+    assert_eq!(
+        diff_with(&expected, &rounded, "/expected", &php_search_response).as_deref(),
+        Some("$/expected/hits/0/_score: expected 9007199254740993, got 9007199254740992.0"),
+    );
+    assert!(diff_with(&json!({"max_score": 0.0000001}), &json!({"max_score": 0.0000002}),
+        "/expected", &php_search_response).is_some());
+}
+
+#[test]
 fn captured_search_contracts() {
     let mut errors = vec![];
     for (n, row) in rows().enumerate() {
         if let Some(input) = row["parse_input"].as_str() {
             let parsed = sigmie::search::SearchInput::parse(input);
-            assert_eq!(
-                json!({"query_string":parsed.query,"filter_string":parsed.filters,"sort_string":parsed.sort}),
-                row["parts"],
-                "{}",
-                row["case"]
-            );
+            let actual = json!({"query_string":parsed.query,"filter_string":parsed.filters,"sort_string":parsed.sort});
+            if let Some(error) = diff(&row["parts"], &actual, "/parts") {
+                errors.push(format!("{n} {} {error}", row["case"]));
+            }
             continue;
         }
         if row.get("chunk").is_some() || row.get("direct").is_some() {
@@ -232,7 +237,7 @@ fn captured_search_contracts() {
                 &mut hit,
                 &serde_json::from_value(inner["names"].clone()).unwrap(),
             );
-            if let Some(d) = diff(&inner["matches"], &hit["_matches"], "matches") {
+            if let Some(d) = diff(&inner["matches"], &hit["_matches"], "/matches") {
                 errors.push(format!("{n} {} {d}", row["case"]));
             }
             continue;
@@ -242,7 +247,7 @@ fn captured_search_contracts() {
             let search = build(&row, &props)?;
             if let Some(request) = row.get("request") {
                 let actual = search.build(false)?.value;
-                if let Some(d) = diff(request, &actual, "") {
+                if let Some(d) = diff(request, &actual, "/request") {
                     return Err(d);
                 }
             } else {
@@ -252,7 +257,7 @@ fn captured_search_contracts() {
                     row.get("facet_raw").filter(|v| !v.is_null()),
                     expected["code"].as_u64().unwrap_or(200) as u16,
                 )?;
-                if let Some(d) = diff(expected, &actual, "") {
+                if let Some(d) = diff_with(expected, &actual, "/expected", &php_search_response) {
                     return Err(d);
                 }
             }
@@ -354,7 +359,7 @@ async fn search_contracts_on_elasticsearch() {
                     if let Some(diff) = diff(
                         expected.unwrap_or(&Value::Null),
                         actual.unwrap_or(&Value::Null),
-                        agg,
+                        &pointer_key("/raw/aggregations", agg),
                     ) {
                         return Err(diff);
                     }
@@ -402,7 +407,7 @@ async fn search_contracts_on_elasticsearch() {
                 normalize_runtime(&mut actual);
                 normalize_runtime(&mut expected);
             }
-            diff(&expected, &actual, "").map_or(Ok(()), Err)
+            diff_with(&expected, &actual, "/expected", &php_search_response).map_or(Ok(()), Err)
         }
         .await;
         if let Err(e) = check {
@@ -916,12 +921,12 @@ fn editable_requests_grouped_results_and_context() {
         batch.raw(index, group, json!({}));
     }
     let raw = json!({"responses":[{"hits":{"total":5,"hits":[{"_id":"first","_source":{"title":"Atlas","year":2020}}]}},{"hits":{"total":{"value":5,"relation":"eq"},"hits":[{"_id":"second"}]}},{"hits":{"hits":[{"_id":"third"}]}}]});
-    let result = batch.format_response(Engine::Elasticsearch, &raw).unwrap();
-    assert_eq!(result.results[0].1["total"], 5);
-    assert_eq!(result.results[1].1["total"], 5);
-    assert_eq!(result.results[2].1["total"], Value::Null);
+    let result = batch.format_php_response(Engine::Elasticsearch, &raw).unwrap();
+    assert_eq!(result.entries()[0].value()["total"], 5);
+    assert_eq!(result.entries()[1].value()["total"], 5);
+    assert_eq!(result.entries()[2].value()["total"], Value::Null);
     assert_eq!(
-        response_value(&result.results[0].1, "hits.0._id"),
+        response_value(result.entries()[0].value(), "hits.0._id"),
         Some(&json!("first"))
     );
     let groups = result.grouped_hits();

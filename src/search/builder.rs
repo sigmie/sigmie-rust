@@ -1,7 +1,8 @@
 use super::{
     Field, InnerHits, Parsed, Properties, parse_facets, parse_filter, parse_sort, query::*,
+    response::{FormattedSearch, SearchOutput, SearchPagination},
 };
-use crate::engine::Engine;
+use crate::engine::{Client, Engine, Error, SearchResponse};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 #[derive(Clone, Debug)]
@@ -178,7 +179,7 @@ impl<'a> Search<'a> {
     pub fn build(&self, facet_only: bool) -> Result<Parsed, String> {
         Ok(self.compile(facet_only)?.request)
     }
-    pub(super) fn bound_to(&self, engine: Engine) -> Self {
+    pub(crate) fn bound_to(&self, engine: Engine) -> Self {
         let mut bound = self.clone();
         bound.engine = engine;
         if let Some(options) = bound.highlight.as_mut().and_then(Value::as_object_mut) {
@@ -203,14 +204,19 @@ impl<'a> Search<'a> {
 
     /// Retain the engine response for custom aggregations alongside the formatted hits.
     pub async fn execute_with_raw(
-        &self, client: &crate::engine::Client, index: &str,
-    ) -> Result<(crate::engine::SearchResponse, Value), crate::engine::Error> {
+        &self, client: &Client, index: &str,
+    ) -> Result<(SearchResponse, Value), Error> {
+        let output = self.run(client, index).await?;
+        Ok((output.raw, output.formatted.php))
+    }
+
+    pub(crate) async fn run(&self, client: &Client, index: &str) -> Result<SearchOutput, Error> {
         let bound = self.bound_to(client.engine());
-        let plan = bound.compile(false).map_err(crate::engine::Error::Validation)?;
-        let result = client.search(index, &plan.request.value).await?;
-        let formatted = bound.format_compiled_response(result.raw(), None, result.status(), &plan)
-            .map_err(crate::engine::Error::Validation)?;
-        Ok((result, formatted))
+        let plan = bound.compile(false).map_err(Error::Validation)?;
+        let raw = client.search(index, &plan.request.value).await?;
+        let formatted = bound.format_compiled_response(raw.raw(), None, raw.status(), &plan)
+            .map_err(Error::Validation)?;
+        Ok(SearchOutput { raw, raw_facets: None, formatted })
     }
 
     /// Fetch and validate the engine response, then pass it to a custom formatter.
@@ -269,7 +275,7 @@ impl<'a> Search<'a> {
         facet_response: Option<&Value>,
         status: u16,
     ) -> Result<Value, String> {
-        self.format_compiled_response(hits, facet_response, status, &self.compile(false)?)
+        Ok(self.format_compiled_response(hits, facet_response, status, &self.compile(false)?)?.php)
     }
     pub(super) fn format_compiled_response(
         &self,
@@ -277,7 +283,7 @@ impl<'a> Search<'a> {
         facet_response: Option<&Value>,
         status: u16,
         plan: &Compiled,
-    ) -> Result<Value, String> {
+    ) -> Result<FormattedSearch, String> {
         super::response::check(hits)?;
         let facet_response = facet_response.unwrap_or(hits);
         super::response::check(facet_response)?;
@@ -302,7 +308,7 @@ impl<'a> Search<'a> {
         }
         let count = out["total"].as_u64();
         let size = self.size as u64;
-        let pages = if self.collapse.is_some()
+        let total_pages = if self.collapse.is_some()
             || out["total_relation"] == "gte"
             || hits["terminated_early"] == true
         {
@@ -310,20 +316,25 @@ impl<'a> Search<'a> {
         } else {
             count.map(|n| if size == 0 { 1 } else { n.div_ceil(size) })
         };
+        let pagination = SearchPagination {
+            page: self.search_after.is_none().then(|| self.from.checked_div(self.size).unwrap_or(0).saturating_add(1)),
+            per_page: self.size,
+            total_pages,
+        };
         out["code"] = json!(status);
         out["semantic"] = json!(false);
         out["query_strings"] = self.inputs.iter().map(|q| json!(q.text)).collect();
         out["filter_string"] = json!(self.filters);
         out["facets_string"] = json!(self.facets);
         out["sort_string"] = json!(self.sort);
-        out["page"] = json!(self.search_after.is_none().then(|| self.from.checked_div(self.size).unwrap_or(0) + 1));
-        out["per_page"] = json!(self.size);
-        out["total_pages"] = json!(pages);
+        out["page"] = json!(pagination.page);
+        out["per_page"] = json!(pagination.per_page);
+        out["total_pages"] = json!(pagination.total_pages);
         out["errors"] = json!(plan.request.errors);
         out["autocomplete"] = hits["suggest"].get("autocompletion").cloned().unwrap_or_else(||json!([]));
         out["facets"] = super::response::facets(self.properties, &plan.facet_fields,
             &facet_response["aggregations"], &plan.aliases)?;
-        Ok(out)
+        Ok(FormattedSearch { php: out, pagination })
     }
     pub(super) fn field_queries(
         &self,

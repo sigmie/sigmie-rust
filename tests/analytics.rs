@@ -1,3 +1,6 @@
+#[path = "support/json_fixture.rs"]
+mod json_fixture;
+
 use sigmie::analytics::{Kpi, Metric, NumericSummary, SummaryKind, Histogram, Trend, Interval};
 use serde_json::{Value, json};
 
@@ -418,7 +421,7 @@ async fn dashboard_and_rows_share_a_multi_search() -> Result<(),Box<dyn std::err
         let mut batch = MultiSearch::new();
         batch.raw(&index,"unformatted",dashboard.request()?).raw(&index,"rows",json!({"size":2}));
         let raw = batch.execute(&client).await?;
-        let expected = dashboard.format_response(&raw.results[0].1)?;
+        let expected = dashboard.format_response(raw.entries()[0].value())?;
         assert_eq!(expected["revenue"]["value"],450.0);
         assert_eq!(expected["pairs"]["type"],"multi_breakdown");
         let pairs = expected["pairs"]["rows"].as_array().unwrap();
@@ -442,11 +445,11 @@ async fn dashboard_and_rows_share_a_multi_search() -> Result<(),Box<dyn std::err
         let counts = &expected["count_products"]["rows"][0]["population"];
         assert_eq!(counts["document_count"],3);
         assert_eq!(counts["value_count"],3);
-        assert_eq!(raw.results[1].1["hits"]["hits"].as_array().unwrap().len(),2);
+        assert_eq!(raw.entries()[1].hits().len(), 2);
         let mut mixed = MultiSearch::new();
         mixed.new_analytics(&index,"metrics",configure).raw(&index,"rows",json!({"size":2}));
         let formatted = mixed.execute(&client).await?;
-        assert_eq!(formatted.results[0].1, expected);
+        assert_eq!(formatted.entries()[0].value(), &expected);
         assert_eq!(formatted.hits().len(),2);
         let mut count = 0;
         mixed.each(&client, |_| count += 1).await?;

@@ -1,3 +1,6 @@
+#[path = "support/json_fixture.rs"]
+mod json_fixture;
+
 #[path = "search/queries.rs"]
 mod query_cases;
 
@@ -146,39 +149,30 @@ fn upstream_offline_parser_calls() {
                 Ok(json!({"value":p.value,"errors":p.errors}))
             }
         });
-        let ok = if row["rejected"] == true {
-            got.is_err()
-        } else {
-            got.as_ref().is_ok_and(|v| {
-                equivalent(&v["value"], &row["value"]) && v["errors"] == row["errors"]
-            })
+        let error = match got {
+            Err(_) if row["rejected"] == true => None,
+            Err(error) => Some(format!("$/value: parser rejected the input: {error}")),
+            Ok(got) if row["rejected"] == true => {
+                Some(format!("$/rejected: expected parser rejection, got {got}"))
+            }
+            Ok(got) => {
+                let difference = if row["action"] == "sort" {
+                    json_fixture::diff_with(
+                        &row["value"], &got["value"], "/value", &parser_parity::php_sort_number,
+                    )
+                } else {
+                    json_fixture::diff(&row["value"], &got["value"], "/value")
+                };
+                difference.or_else(|| json_fixture::diff(&row["errors"], &got["errors"], "/errors"))
+            }
         };
-        if !ok {
-            failures.push(format!(
-                "{} {} expected {}, got {:?}",
-                row["case"], input, row, got
-            ));
+        if let Some(error) = error {
+            failures.push(format!("{} {input:?} {error}", row["case"]));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-fn equivalent(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Number(a), Value::Number(b)) if a.is_f64() || b.is_f64() => {
-            a.as_f64() == b.as_f64()
-        }
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .all(|(k, v)| b.get(k).is_some_and(|o| equivalent(v, o)))
-        }
-        (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| equivalent(a, b))
-        }
-        _ => left == right,
-    }
-}
 #[test]
 fn specialized_field_queries_and_mappings() {
     let oracle: Value =
@@ -885,9 +879,9 @@ fn formats_mixed_multi_search_responses_and_rejects_failed_slots() {
             "comments":{"hits":{"hits":[{"_source":[],"highlight":[]}]}}
         }}],"total":2},"took":3,"_shards":{"successful":1,"total":1},"terminated_early":false}
     ]});
-    let results = batch.format_response(Engine::Elasticsearch, &raw).unwrap();
-    let second = &results.results[1].1;
-    assert_eq!(results.results[0].1["hits"][0]["_source"]["name"], "Mickey");
+    let results = batch.format_php_response(Engine::Elasticsearch, &raw).unwrap();
+    let second = results.entries()[1].value();
+    assert_eq!(results.entries()[0].value()["hits"][0]["_source"]["name"], "Mickey");
     assert_eq!(second["total"], 2);
     assert_eq!(second["processing_time_ms"],3);
     assert_eq!(second["_shards"],raw["responses"][1]["_shards"]);
@@ -896,7 +890,7 @@ fn formats_mixed_multi_search_responses_and_rejects_failed_slots() {
     assert_eq!(second["hits"][1]["fields"],json!({}));
     assert_eq!(second["hits"][1]["inner_hits"]["comments"]["hits"]["hits"][0],
         json!({"_source":{},"highlight":{}}));
-    assert!(results.results.get(2).is_none());
+    assert!(results.entries().get(2).is_none());
     for failure in [json!({"timed_out":true}),json!({"status":404}),json!({"error":{"type":"missing"}})] {
         let mut failed = raw.clone();
         failed["responses"][1] = failure;

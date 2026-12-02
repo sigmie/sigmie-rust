@@ -392,14 +392,15 @@ async fn lazy_multi_search_visits_each_entry_in_order() -> Result<(), Box<dyn st
         gamma.query("Gamma");
         mixed.add(&first,"filtered",params.search(&props)).add(&second,"keyword",gamma)
             .query(&first,"all",&by_name).raw(&first,"none",json!({"query":{"match_none":{}}}));
-        let results = mixed.execute(&client).await?.results;
+        let batch_results = mixed.execute(&client).await?;
+        let results = batch_results.entries();
         assert_eq!(params.to_raw()["meta"],json!({"scenario":"formatter-parameters"}));
-        assert_eq!(results[0].1["hits"][0]["_id"],"Alice");
-        assert_eq!(results[0].1["total"],1);
-        assert!(results[0].1["facets"]["name"].as_object().is_some_and(|counts|counts.values().any(|count|count==1)));
-        assert_eq!(results[1].1["hits"][0]["_id"],"Gamma");
-        assert_eq!(results[2].1["hits"]["total"]["value"],3);
-        assert_eq!(results[3].1["hits"]["total"]["value"],0);
+        assert_eq!(results[0].value()["hits"][0]["_id"],"Alice");
+        assert_eq!(results[0].value()["total"],1);
+        assert!(results[0].value()["facets"]["name"].as_object().is_some_and(|counts|counts.values().any(|count|count==1)));
+        assert_eq!(results[1].value()["hits"][0]["_id"],"Gamma");
+        assert_eq!(results[2].value()["hits"]["total"]["value"],3);
+        assert_eq!(results[3].value()["hits"]["total"]["value"],0);
 
         let mut batch = MultiSearch::new();
         batch.add(&second,"second",Search::new(&props)).add(&first,"first",keywords)
@@ -470,13 +471,13 @@ async fn formats_existing_multi_search_engine_response() -> Result<(), Box<dyn s
         let responses: Vec<_> = client.multi_search(&bodies).await?.into_iter().map(|r| r.into_raw()).collect();
         let mut batch = MultiSearch::new();
         batch.add(&index,"keyword",search).raw(&index,"all",query);
-        let formatted = batch.format_response(engine,&json!({"responses":responses}))?;
-        let all = &formatted.results[1].1;
-        assert_eq!(formatted.results[0].1["hits"][0]["_source"]["name"],"Mickey");
+        let formatted = batch.format_php_response(engine,&json!({"responses":responses}))?;
+        let all = formatted.entries()[1].value();
+        assert_eq!(formatted.entries()[0].value()["hits"][0]["_source"]["name"],"Mickey");
         assert_eq!(all["total"],2);
         assert_eq!(all["timed_out"],false);
         assert_eq!(all["hits"].as_array().unwrap().len(),2);
-        assert!(formatted.results.get(2).is_none());
+        assert!(formatted.entries().get(2).is_none());
         Ok::<(),Box<dyn std::error::Error>>(())
     }.await;
     client.delete_index(&index).await?;

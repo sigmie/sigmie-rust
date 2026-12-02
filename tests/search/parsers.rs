@@ -1,3 +1,6 @@
+use crate::json_fixture::{
+    diff, diff_with, php_integral_float, pointer_key,
+};
 use std::{
     collections::HashMap,
     time::{SystemTime, UNIX_EPOCH},
@@ -70,30 +73,31 @@ fn properties(row: &Value) -> Properties {
     properties
 }
 
-fn values_match(expected: &Value, actual: &Value) -> bool {
-    match (expected, actual) {
-        (Value::Number(expected), Value::Number(actual)) => {
-            expected == actual || expected.as_f64() == actual.as_f64()
-        }
-        (Value::Object(expected), Value::Object(actual)) => {
-            expected.len() == actual.len()
-                && expected
-                    .iter()
-                    .all(|(key, value)| actual.get(key).is_some_and(|got| values_match(value, got)))
-        }
-        (Value::Array(expected), Value::Array(actual)) => {
-            expected.len() == actual.len()
-                && expected.iter().zip(actual).all(|(a, b)| values_match(a, b))
-        }
-        (Value::Array(expected), Value::Object(actual)) => {
-            expected.len() == actual.len()
-                && expected.iter().enumerate().all(|(index, value)| {
-                    actual
-                        .get(&index.to_string())
-                        .is_some_and(|got| values_match(value, got))
-                })
-        }
-        _ => expected == actual,
+pub(super) fn php_sort_number(path: &str, expected: &Value, actual: &Value) -> bool {
+    let path: Vec<_> = path.split('/').collect();
+    let geo_parameter = matches!(
+        path.as_slice(),
+        ["", "value", _, "_geo_distance", _, "lat" | "lon" | "0" | "1"]
+            | ["", "value", _, "_script", "script", "params", "lat" | "lon" | "meters"]
+    );
+    geo_parameter && php_integral_float(expected, actual)
+}
+
+fn php_histogram_interval(path: &str, expected: &Value, actual: &Value) -> bool {
+    (path.ends_with("/histogram/interval") || path.ends_with("/meta/interval"))
+        && php_integral_float(expected, actual)
+}
+
+pub(super) fn php_empty_array_as_object(expected: &Value, actual: &Value) -> bool {
+    matches!((expected, actual), (Value::Array(a), Value::Object(b)) if a.is_empty() && b.is_empty())
+}
+
+pub(super) fn php_facet_response(path: &str, expected: &Value, actual: &Value) -> bool {
+    let path: Vec<_> = path.split('/').collect();
+    match path.as_slice() {
+        ["", "facets"] | ["", "facets", _] => php_empty_array_as_object(expected, actual),
+        ["", "facets", _, "avg" | "min" | "max" | "sum"] => php_integral_float(expected, actual),
+        _ => false,
     }
 }
 
@@ -211,17 +215,11 @@ async fn php_parser_searches_replay_the_same_hits_and_facets() {
             got.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
             expected.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
         }
-        if got != expected {
-            errors.push(format!(
-                "{} hits {}: expected {expected:?}, got {got:?}",
-                row["case"], row["input"]
-            ));
+        if let Some(error) = diff(&json!(expected), &json!(got), "/hits") {
+            errors.push(format!("{} {} {error}", row["case"], row["input"]));
         }
-        if !values_match(&row["total"], &actual["total"]) {
-            errors.push(format!(
-                "{} total {}: expected {}, got {}",
-                row["case"], row["input"], row["total"], actual["total"]
-            ));
+        if let Some(error) = diff(&row["total"], &actual["total"], "/total") {
+            errors.push(format!("{} {} {error}", row["case"], row["input"]));
         }
         for (field, expected) in row["histogram_digest"].as_object().into_iter().flatten() {
             let histogram = actual["facets"][field]
@@ -237,18 +235,16 @@ async fn php_parser_searches_replay_the_same_hits_and_facets() {
                 .collect::<String>();
             if expected != &hash {
                 errors.push(format!(
-                    "{} histogram {field}: expected digest {expected}, got {hash}",
-                    row["case"]
+                    "{} ${}/histogram: expected digest {expected}, got {hash}",
+                    row["case"],
+                    pointer_key("/facets", field),
                 ));
             }
         }
-        for key in ["facets", "errors"] {
-            if !values_match(&row[key], &actual[key]) {
-                errors.push(format!(
-                    "{} {key} {}: expected {}, got {}",
-                    row["case"], row["input"], row[key], actual[key]
-                ));
-            }
+        if let Some(error) = diff_with(&row["facets"], &actual["facets"], "/facets", &php_facet_response)
+            .or_else(|| diff(&row["errors"], &actual["errors"], "/errors"))
+        {
+            errors.push(format!("{} {} {error}", row["case"], row["input"]));
         }
     }
     assert!(
@@ -325,10 +321,13 @@ fn check_parser_calls(capture: &Value) {
                 Ok(json!({"value":parsed.value,"errors":parsed.errors}))
             }
         });
-        let good = if row.get("rejected").is_some() {
-            got.is_err()
-        } else {
-            got.as_ref().is_ok_and(|got| {
+        let error = match got {
+            Err(_) if row.get("rejected").is_some() => None,
+            Err(error) => Some(format!("$/value: parser rejected the input: {error}")),
+            Ok(got) if row.get("rejected").is_some() => {
+                Some(format!("$/rejected: expected parser rejection, got {got}"))
+            }
+            Ok(got) => {
                 let mut expected = row["value"].clone();
                 let mut actual = got["value"].clone();
                 if action == "facet" {
@@ -337,15 +336,16 @@ fn check_parser_calls(capture: &Value) {
                     remove_redundant_required_matches(&mut expected);
                     remove_redundant_required_matches(&mut actual);
                 }
-                values_match(&expected, &actual) && values_match(&row["errors"], &got["errors"])
-            })
+                let difference = match action {
+                    "sort" => diff_with(&expected, &actual, "/value", &php_sort_number),
+                    "facet" => diff_with(&expected, &actual, "/value", &php_histogram_interval),
+                    _ => diff(&expected, &actual, "/value"),
+                };
+                difference.or_else(|| diff(&row["errors"], &got["errors"], "/errors"))
+            }
         };
-        if !good {
-            failures.push(format!(
-                "{} {action} {input:?}: expected {}, got {got:?}",
-                row["case"],
-                json!({"value":row["value"], "errors":row["errors"], "rejected":row["rejected"]})
-            ));
+        if let Some(error) = error {
+            failures.push(format!("{} {action} {input:?} {error}", row["case"]));
         }
     }
     assert!(

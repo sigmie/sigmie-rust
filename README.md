@@ -2,7 +2,7 @@
 
 Sigmie builds Elasticsearch and OpenSearch requests from field definitions, keyword queries, filters, and facets. The Rust port follows the behavior of the [Sigmie PHP library](https://github.com/sigmie/sigmie). The public API is a native Rust crate.
 
-Use Cargo to add the local crate to a Rust application. This command assumes the two repositories share a parent directory.
+Use Rust 1.88 or later. To add the local crate to an application in a sibling directory, run:
 
 ```sh
 cargo add sigmie --path ../sigmie-rust
@@ -20,20 +20,34 @@ The example requires permission to create, write, search, and delete an index on
 
 ## Use an index
 
-`SigmieIndex` binds a name and a field blueprint to a client. Its collection validates writes against that blueprint. Its search builder uses the same fields for filtering, sorting and facets. The catalog example runs this query against the documents it just indexed.
+`Sigmie::index` binds a name and field definitions to a client. The catalog example writes products with those fields and then reads a typed hit:
 
 ```rust
-let hits = catalog.find(|search| {
-    search.query("Trail");
-    search.filters = "brand:Summit".into();
-}).await?;
+let search = catalog.search("Trail").filter("brand:Summit");
+let results = search.get().await?;
+let backpack = &results.hits()[0];
+assert_eq!(backpack.document.id.as_deref(), Some("pack"));
 ```
 
-For semantic search, register the vector definitions and embedding providers on the index before calling `create`. The same configuration is available to `collect` and `prepare_semantic_search`. The crate also exposes stored search templates, batched search, analytics dashboards, and AI search tools.
+For a keyword search, `search.request().await?` builds the request locally. On a completed search, `results.raw()` exposes the engine response and `results.php()` exposes the PHP-compatible result. The [crate example](src/lib.rs) builds a request, and the [catalog](examples/catalog.rs) executes one.
+
+A recoverable parser error, such as a filter on an unknown field, accompanies the hits in `results.diagnostics()`. Call `search.request().await?.strict()?` to reject these errors before sending a query. Transport and engine failures return `Err` from `get()`.
+
+| To | Start with |
+| --- | --- |
+| Write indexed documents | [`catalog.collect()`](src/engine/collection.rs). [Collection tests](tests/collection.rs) |
+| Group values in memory | [`collection::Collection`](src/collection.rs). [Collection tests](tests/collection_memory.rs) |
+| Run a semantic search | Configure [embedding providers and vectors](src/semantic/mod.rs) before creating the index, then call `catalog.search("Trail").semantic(&queries).get().await?`. [Semantic tests](tests/semantic.rs) |
+| Build a dashboard | [`catalog.analytics()`](src/analytics/dashboard.rs). [Analytics tests](tests/analytics.rs) |
+| Expose search to an AI tool | [`catalog.tools()`](src/ai.rs). [Tool tests](tests/ai.rs) |
+
+The crate includes image codecs because the embedding adapters accept text, image files and encoded images through the same provider interface.
 
 ## Verify the port
 
-Run the offline suite with `cargo test --locked --all-targets`. To include tests that exercise actual writes, index rebuilds and stored scripts, set both disposable engine endpoints. The analytics tests use `SIGMIE_TEST_URL` for Elasticsearch.
+Run `cargo test --locked --all-targets` for the offline suite and `cargo test --locked --doc` for the crate example.
+
+The full suite creates and deletes indexes and stored scripts. Use disposable Elasticsearch and OpenSearch endpoints. Elasticsearch must provide the `first_line_with_letters` character filter. The provider TLS test starts the `openssl` command locally. Analytics uses `SIGMIE_TEST_URL` for Elasticsearch.
 
 ```sh
 SIGMIE_TEST_URL=http://127.0.0.1:9200 \
@@ -42,7 +56,19 @@ SIGMIE_TEST_OPENSEARCH=http://127.0.0.1:9201 \
 cargo test --locked --all-targets -- --include-ignored
 ```
 
+The shared `search_live` target uses OpenSearch when both endpoints are set. To exercise it on each engine explicitly:
+
+```sh
+env -u SIGMIE_TEST_OPENSEARCH SIGMIE_TEST_ELASTICSEARCH=http://127.0.0.1:9200 \
+  cargo test --locked --test search_live -- --ignored
+env -u SIGMIE_TEST_ELASTICSEARCH SIGMIE_TEST_OPENSEARCH=http://127.0.0.1:9201 \
+  cargo test --locked --test search_live -- --ignored
+```
+
+The shared analysis fixtures use Elasticsearch when both endpoints are set, including the character-filter check above.
+
 The [PHPUnit inventory](parity/phpunit-cases.txt) pins the upstream cases. Run `php parity/status.php` for counts by suite, or `php parity/status.php --open` for individual cases. A mapping identifies the Rust check and its exercised behavior. The [search](parity/search/README.md), [engine](parity/engine/README.md), [semantic](parity/semantic/README.md), [collection](parity/collection/README.md), and [analytics](parity/analytics/cases.tsv) records provide the fixtures and verification details.
 
+Use the [capture and replay guide](parity/README.md) to verify the PHP source snapshot and reproduce the fixtures. `php parity/status.php --check` validates the ledger references against Cargo's test list.
 
 The reference run used the local Sigmie PHP checkout based on `f2b6538c38fa`, including its working-tree changes, with PHPUnit 9.6.39. Elasticsearch 9.1.3 passed all 2,997 upstream executions (9,960 assertions). OpenSearch 3.2.0 completed with 9,926 assertions, ten upstream skips and zero failures. The inventory contains 2,876 distinct PHPUnit IDs because the upstream discovery list repeats some cases.

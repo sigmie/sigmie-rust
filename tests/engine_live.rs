@@ -12,8 +12,8 @@ fn named_index_shares_the_mapping_with_reads_writes_and_analytics() {
     ]))]);
     let index = SigmieIndex::new(client, "catalog", props).unwrap();
     assert_eq!(index.name(), "catalog");
-    assert_eq!(index.search().engine, Engine::OpenSearch);
-    assert!(std::ptr::eq(index.properties(), index.search().properties));
+    assert_eq!(index.search_request().engine, Engine::OpenSearch);
+    assert!(std::ptr::eq(index.properties(), index.search_request().properties));
     assert_eq!(index.analytics().scopes.nested, ["orders"]);
     assert_eq!(index.definition().unwrap().mappings()["properties"]["orders"]["type"], "nested");
     assert!(SigmieIndex::new(index.client().clone(), "*", Properties::default()).is_err());
@@ -37,7 +37,7 @@ async fn named_index_uses_the_blueprint_through_its_lifecycle() -> Result<(), Bo
             Document::new(json!({"title":"Alpha Guide","category":"Fresh Fruit"})).with_id("alpha"),
             Document::new(json!({"title":"Beta Notes","category":"Notes"})).with_id("beta"),
         ], Refresh::Immediate).await?;
-        let hits = index.find(|search| { search.query("alpha"); }).await?;
+        let hits = index.search("alpha").get().await?;
         let fruit = index.filter(r#"category:"Fresh Fruit""#).await?.hits()?;
         client.create_index(&write_name, &json!({"number_of_replicas":0}), &json!({})).await?;
         let rerouted = index.clone().with_write_collection(client.collection(&write_name));
@@ -57,7 +57,7 @@ async fn named_index_uses_the_blueprint_through_its_lifecycle() -> Result<(), Bo
     index.delete().await?;
     let (category, hits, fruit, has, grouped) = work?;
     assert_eq!(category, "keyword");
-    assert_eq!(hits["hits"][0]["_source"]["title"], "Alpha Guide");
+    assert_eq!(hits.hits()[0].document.source["title"], "Alpha Guide");
     assert_eq!(fruit.len(), 1);
     assert_eq!(fruit[0].document.id.as_deref(), Some("alpha"));
     assert_eq!(has, (true, false));
@@ -1137,7 +1137,7 @@ async fn sigmie_application_registry_and_utility_endpoints_on_engine() -> Result
         let work = async {
             index.merge(&[Document::new(json!({"title":"Utility coverage"})).with_id("matching")],
                 Refresh::Immediate).await?;
-            let hits = index.find(|search| { search.query("Utility"); }).await?;
+            let hits = index.search("Utility").get().await?;
             let mut query = sigmie::search::query::Request::new();
             query.set("size", json!(1));
             let mut ids = Vec::new();
@@ -1153,7 +1153,7 @@ async fn sigmie_application_registry_and_utility_endpoints_on_engine() -> Result
         }.await;
         index.delete().await?;
         let (hits, ids, explain, stats, updated, document, error) = work?;
-        assert_eq!(hits["hits"][0]["_id"], "matching");
+        assert_eq!(hits.hits()[0].document.id.as_deref(), Some("matching"));
         assert_eq!(ids, ["matching"]);
         assert_eq!(explain["matched"], true);
         assert!(stats["indices"].as_object().unwrap().keys().all(|index| index.starts_with(&name)));
@@ -1184,12 +1184,12 @@ async fn named_index_document_sources_alias_existence_and_filtered_batches() -> 
         let docs=[json!({"title":"Alpha Guide","category":"docs"}),json!({"title":"Beta Search Notes","category":"notes"})].map(Document::new);
         catalog.collect().with_refresh(Refresh::Immediate).merge(&docs).await?;
         catalog.refresh().await?;
-        let hits=catalog.find(|search|{search.query("Alpha");}).await?;
+        let hits=catalog.search("Alpha").get().await?;
         let notes=catalog.query(&json!({"query":query::term("category","notes")})).await?;
         let mut batch=MultiSearch::new();
         catalog.add_search(&mut batch,"notes",|s|{s.query("Search");});
         catalog.add_filter(&mut batch,"docs","category:'docs'")?;
-        let results=batch.execute(&client).await?.results;
+        let results=batch.execute(&client).await?;
         let listed=client.listed_indices(&format!("*{name}*")).await?;
         client.create_index(&other,&json!({"number_of_replicas":0}),&json!({})).await?;
         client.update_aliases(&[AliasAction::Add{index:other.clone(),alias:name.clone(),options:json!({"is_write_index":false})}]).await?;
@@ -1201,11 +1201,11 @@ async fn named_index_document_sources_alias_existence_and_filtered_batches() -> 
     catalog.delete().await?;
     let (hits,notes,results,listed,found)=work?;
     assert!(found);
-    assert_eq!(hits["hits"][0]["_source"]["title"],"Alpha Guide");
+    assert_eq!(hits.hits()[0].document.source["title"],"Alpha Guide");
     assert_eq!(notes.hits()?[0].document.source["title"],"Beta Search Notes");
-    assert_eq!(results[0].1["total"],1);
-    assert_eq!(results[1].1["hits"]["total"]["value"],1);
-    assert_eq!(results[1].1["hits"]["hits"][0]["_source"]["category"],"docs");
+    assert_eq!(results.entries()[0].value()["total"],1);
+    assert_eq!(results.entries()[1].value()["hits"]["total"]["value"],1);
+    assert_eq!(results.entries()[1].value()["hits"]["hits"][0]["_source"]["category"],"docs");
     assert!(listed.iter().any(|entry|entry.aliases.contains(&name) && entry.documents_count==2));
     Ok(())
 }

@@ -250,8 +250,7 @@ impl<'a> IndexTools<'a> {
     }
 
     fn scoped_search(&self, args: &Value) -> Search<'_> {
-        let mut search = self.index.search();
-        search.engine = self.index.client().engine();
+        let mut search = self.index.search_request();
         search.filter_clauses.extend(self.scope.clone());
         search.retrieve = Some(self.output_fields(args));
         search.except = self.private_fields.clone();

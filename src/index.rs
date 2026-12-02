@@ -6,7 +6,8 @@ use crate::engine::{
     SearchResponse,
 };
 use crate::search::{
-    MultiSearch, PreparedSemanticSearch, Properties, Search, analysis::Analysis, parse_filter,
+    MultiSearch, Parsed, PreparedSemanticSearch, Properties, Search, SearchResult,
+    analysis::Analysis, parse_filter,
 };
 use crate::semantic::{
     EmbeddingProvider, FieldKind, RerankProvider, SemanticField, SemanticQuery, SemanticSearch,
@@ -104,6 +105,96 @@ pub struct SigmieIndex {
     pub replicas: u32,
 }
 
+/// An index-bound search for text, semantic inputs or both.
+pub struct IndexSearch<'a> {
+    index: &'a SigmieIndex,
+    search: Search<'a>,
+    semantic: Option<(&'a [SemanticQuery], SemanticSearch)>,
+}
+
+impl<'a> IndexSearch<'a> {
+    pub fn filter(mut self, expression: impl Into<String>) -> Self {
+        self.search.filters = expression.into();
+        self
+    }
+
+    pub fn sort(mut self, expression: impl Into<String>) -> Self {
+        self.search.sort = expression.into();
+        self
+    }
+
+    pub fn facets(mut self, expression: impl Into<String>) -> Self {
+        self.search.facets = expression.into();
+        self
+    }
+
+    pub fn size(mut self, size: usize) -> Self {
+        self.search.size = size;
+        self
+    }
+
+    /// Start at a zero-based offset and clear any cursor.
+    pub fn offset(mut self, offset: usize) -> Self {
+        self.search.offset(offset);
+        self
+    }
+
+    /// Continue after the previous hit's sort values and reset the offset.
+    pub fn after(mut self, sort: Vec<Value>) -> Self {
+        self.search.after(sort);
+        self
+    }
+
+    /// Configure keyword search options beyond the common builder methods.
+    pub fn configure(mut self, configure: impl FnOnce(&mut Search<'a>)) -> Self {
+        configure(&mut self.search);
+        self
+    }
+
+    /// Combine the text query with semantic inputs. Use empty text for semantic-only search.
+    pub fn semantic(self, inputs: &'a [SemanticQuery]) -> Self {
+        self.semantic_with(inputs, |_| {})
+    }
+
+    pub fn semantic_with(
+        mut self,
+        inputs: &'a [SemanticQuery],
+        configure: impl FnOnce(&mut SemanticSearch),
+    ) -> Self {
+        let mut settings = SemanticSearch {
+            engine: self.index.client.engine(),
+            ..Default::default()
+        };
+        configure(&mut settings);
+        self.semantic = Some((inputs, settings));
+        self
+    }
+
+    /// Build the hit request and its diagnostics without querying the search engine.
+    /// Semantic inputs may call an embedding provider.
+    pub async fn request(&self) -> Result<Parsed, Error> {
+        if let Some((inputs, settings)) = &self.semantic {
+            let prepared = self.index.prepare_semantic(&self.search, inputs, settings.clone()).await?;
+            return Ok(prepared.into_request());
+        }
+        self.search.bound_to(self.index.client.engine()).build(false).map_err(Error::Validation)
+    }
+
+    pub async fn get(&self) -> Result<SearchResult, Error> {
+        let client = &self.index.client;
+        let name = &self.index.name;
+        let output = if let Some((inputs, settings)) = &self.semantic {
+            self.index.prepare_semantic(&self.search, inputs, settings.clone())
+                .await?
+                .run(client, name)
+                .await?
+        } else {
+            self.search.run(client, name).await?
+        };
+        output.typed()
+    }
+}
+
 impl SigmieIndex {
     pub fn new(
         client: Client,
@@ -196,29 +287,42 @@ impl SigmieIndex {
         self.collect().with_refresh(refresh).merge(documents).await
     }
 
-    pub fn search(&self) -> Search<'_> {
+    pub fn search(&self, text: &str) -> IndexSearch<'_> {
+        let mut search = self.search_request();
+        if !text.is_empty() {
+            search.query(text);
+        }
+        IndexSearch { index: self, search, semantic: None }
+    }
+
+    /// Start a low-level search request with this index's schema and engine.
+    pub fn search_request(&self) -> Search<'_> {
         let mut search = Search::new(&self.properties);
         search.engine = self.client.engine();
         search
     }
 
-    pub async fn find(&self, configure: impl FnOnce(&mut Search<'_>)) -> Result<Value, Error> {
-        let mut search = self.search();
-        configure(&mut search);
-        search.execute(&self.client, &self.name).await
-    }
-
+    /// Prepare a semantic request for batch execution or cursor iteration.
     pub async fn prepare_semantic_search(
         &self,
         inputs: &[SemanticQuery],
         configure: impl FnOnce(&mut Search<'_>, &mut SemanticSearch),
     ) -> Result<PreparedSemanticSearch<'_>, Error> {
-        let mut search = self.search();
+        let mut search = self.search_request();
         let mut semantic = SemanticSearch {
             engine: self.client.engine(),
             ..Default::default()
         };
         configure(&mut search, &mut semantic);
+        self.prepare_semantic(&search, inputs, semantic).await
+    }
+
+    async fn prepare_semantic<'a>(
+        &self,
+        search: &Search<'a>,
+        inputs: &[SemanticQuery],
+        mut semantic: SemanticSearch,
+    ) -> Result<PreparedSemanticSearch<'a>, Error> {
         semantic.engine = self.client.engine();
         let providers = self
             .embedding_providers
@@ -227,7 +331,7 @@ impl SigmieIndex {
             .collect();
         semantic
             .prepare_search(
-                &search,
+                search,
                 self.semantic_fields.as_deref().unwrap_or_default(),
                 inputs,
                 &providers,
@@ -235,17 +339,6 @@ impl SigmieIndex {
             )
             .await
             .map_err(|error| Error::Embedding(Box::new(error)))
-    }
-
-    pub async fn find_semantic(
-        &self,
-        inputs: &[SemanticQuery],
-        configure: impl FnOnce(&mut Search<'_>, &mut SemanticSearch),
-    ) -> Result<Value, Error> {
-        self.prepare_semantic_search(inputs, configure)
-            .await?
-            .execute(&self.client, &self.name)
-            .await
     }
 
     pub async fn query(&self, body: &Value) -> Result<SearchResponse, Error> {
@@ -269,7 +362,7 @@ impl SigmieIndex {
         name: &str,
         configure: impl FnOnce(&mut Search<'a>),
     ) {
-        let mut search = self.search();
+        let mut search = self.search_request();
         configure(&mut search);
         batch.add(self.name(), name, search);
     }

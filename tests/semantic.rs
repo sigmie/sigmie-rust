@@ -1,3 +1,10 @@
+#[path = "support/loopback.rs"]
+#[allow(dead_code)]
+mod loopback;
+
+#[path = "support/json_fixture.rs"]
+mod json_fixture;
+
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -33,22 +40,29 @@ fn embeddings(limit: usize, items: &[(&str, &[f64])]) -> Embeddings {
     }
 }
 
-fn assert_json(actual: &Value, expected: &Value) {
-    match (actual, expected) {
-        (Value::Number(a), Value::Number(b)) => assert_eq!(a.as_f64(), b.as_f64()),
-        (Value::Object(a), Value::Object(b)) => {
-            assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>(), "{actual} != {expected}");
-            for (key, value) in a {
-                assert_json(value, &b[key]);
-            }
-        }
-        (Value::Array(a), Value::Array(b)) => {
-            assert_eq!(a.len(), b.len(), "{actual} != {expected}");
-            for (value, expected) in a.iter().zip(b) {
-                assert_json(value, expected);
-            }
-        }
-        _ => assert_eq!(actual, expected),
+fn php_vector_number(path: &str, expected: &Value, actual: &Value) -> bool {
+    let Some((parent, key)) = path.rsplit_once('/') else {
+        return false;
+    };
+    let vector_component = key.parse::<usize>().is_ok()
+        && (parent.ends_with("/query_vector") || parent.ends_with("/vector"));
+    let knn_boost = key == "boost"
+        && parent.strip_prefix("/knn/").is_some_and(|index| index.parse::<usize>().is_ok());
+    (vector_component || knn_boost) && json_fixture::php_integral_float(expected, actual)
+}
+
+fn assert_query_fixture(case: &str, expected: &Value, actual: &Value) {
+    // The Rust writer handles query and kNN clauses. The other fields in the
+    // capture belong to the outer PHP search builder.
+    let clauses = |body: &Value| {
+        Value::Object(["query", "knn"].into_iter().filter_map(|key| {
+            body.get(key).map(|value| (key.into(), value.clone()))
+        }).collect())
+    };
+    if let Some(error) = json_fixture::diff_with(
+        &clauses(expected), &clauses(actual), "", &php_vector_number,
+    ) {
+        panic!("{case} {error}");
     }
 }
 
@@ -83,9 +97,11 @@ fn vector_query_and_mapping_match_php_for_both_engines() {
         let clauses = search.clauses(&fields, &[input], &HashMap::new()).unwrap();
         let mut body = json!({});
         search.write_body(&mut body, vec![], clauses, true);
-        assert_json(&body["query"], &expected[request]["query"]);
-        assert_json(&body["knn"], &expected[request]["knn"]);
-        assert_json(&embedding_mapping(&fields, engine).unwrap(), &expected[mapping]["_embeddings"]);
+        assert_query_fixture(request, &expected[request], &body);
+        let actual_mapping = embedding_mapping(&fields, engine).unwrap();
+        if let Some(error) = json_fixture::diff(&expected[mapping]["_embeddings"], &actual_mapping, "/_embeddings") {
+            panic!("{mapping} {error}");
+        }
     }
 }
 
@@ -103,8 +119,7 @@ fn image_vector_and_wrong_dimensions_match_php() {
         let mut body = json!({});
         let clauses = search.clauses(&fields, &[input], &HashMap::new()).unwrap();
         search.write_body(&mut body, vec![], clauses, true);
-        assert_json(&body["query"], &expected[name]["query"]);
-        assert_json(&body["knn"], &expected[name]["knn"]);
+        assert_query_fixture(name, &expected[name], &body);
     }
 }
 
@@ -583,10 +598,10 @@ async fn vector_pages_batch_facet_counts_and_score_all_fields_before_limiting() 
         assert_eq!(selected["semantic"], true);
         assert_eq!(selected["hits"].as_array().unwrap().len(), 2);
         for hit in selected["hits"].as_array().unwrap() { assert_eq!(hit["_source"]["brand"], "dell"); }
-        assert_eq!(batched.results[0].1["facets"], selected["facets"]);
-        assert_eq!(batched.results[0].1["semantic"], true);
-        assert_eq!(batched.results[1].1["semantic"], false);
-        assert_eq!(batched.results[1].1["hits"][0]["_id"], "both");
+        assert_eq!(batched.entries()[0].value()["facets"], selected["facets"]);
+        assert_eq!(batched.entries()[0].value()["semantic"], true);
+        assert_eq!(batched.entries()[1].value()["semantic"], false);
+        assert_eq!(batched.entries()[1].value()["hits"][0]["_id"], "both");
     }
 }
 
@@ -661,8 +676,26 @@ async fn vector_contract(engine: SemanticEngine, endpoint_var: &str) {
     assert!(recommended[0]["_source"].get("_embeddings").is_none());
 }
 
-#[path = "semantic/providers_cases.rs"]
-mod provider_cases;
+#[path = "semantic/fakes.rs"]
+mod fakes;
+
+#[path = "semantic/classification.rs"]
+mod classification;
+
+#[path = "semantic/image.rs"]
+mod image;
+
+#[path = "semantic/providers.rs"]
+mod providers;
+
+#[path = "semantic/recommendation.rs"]
+mod recommendation;
+
+#[path = "semantic/rerank.rs"]
+mod rerank;
+
+#[path = "semantic/vector.rs"]
+mod vector;
 
 #[tokio::test]
 async fn prepared_vectors_respect_scoped_fields_weights_pagination_and_highlighting() {
@@ -1064,7 +1097,8 @@ async fn mapped_collections_rank_deep_fields_and_recompute_only_changed_embeddin
                 if is_exact { assert!(prepared.body()["query"].to_string().contains("cosineSimilarity")); }
                 let mut multi = MultiSearch::new();
                 multi.semantic(handle.name(),"characters",prepared);
-                let result = &multi.execute(client).await?.results[0].1;
+                let batch = multi.execute(client).await?;
+                let result = batch.entries()[0].value();
                 assert_eq!(result["total"],2);
                 assert_eq!(result["hits"][0]["_source"]["cast"][0]["details"][0]["meta"][0]["extra"][0]["deep"][0]["note"][0],"Queen");
                 assert_eq!(result["hits"][1]["_id"],"King");

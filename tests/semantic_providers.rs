@@ -1,10 +1,14 @@
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+#[path = "support/loopback.rs"]
+#[allow(dead_code)]
+mod loopback;
+
 use std::sync::{Arc, Mutex};
 
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use serde_json::{Value, json};
 use sigmie::semantic::*;
+
+use loopback::{serve, serve_requests};
 
 type Recorded = Arc<Mutex<Vec<(String, Value)>>>;
 
@@ -294,76 +298,45 @@ async fn voyage_rerank_budget_counts_the_query_for_each_document() {
 
 #[tokio::test]
 async fn provider_http_error_keeps_status_retry_header_and_original_body() {
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("http://{}/gateway/", server.local_addr().unwrap());
-    let thread = std::thread::spawn(move || {
-        let (mut stream, _) = server.accept().unwrap();
-        let (first, request) = read_request(&stream);
-        assert_eq!(first, "POST /gateway/embeddings HTTP/1.1\r\n");
-        assert_eq!(serde_json::from_slice::<Value>(&request).unwrap()["input"], "book");
-        let body = "{\"message\":\"rate limit exceeded\"}";
-        write!(&mut stream, "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-    });
+    let (endpoint, server) = serve(vec![(
+        429,
+        "Retry-After: 2\r\n",
+        br#"{"message":"rate limit exceeded"}"#.to_vec(),
+    )]);
+    let endpoint = format!("{endpoint}/gateway/");
     let api = HttpEmbeddings::new(EmbeddingService::Infinity, Some(&endpoint), None, None).unwrap();
     let result = api.embed(&EmbedInput::new("book", Some(1)), EmbeddingMode::Document).await;
-    thread.join().unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].line, "POST /gateway/embeddings HTTP/1.1");
+    assert_eq!(requests[0].json()["input"], "book");
     let Err(SemanticError::ProviderHttp(error)) = result else { panic!("unexpected response: {result:?}") };
     assert_eq!(error.status, 429);
     assert_eq!(error.headers["retry-after"], "2");
     assert_eq!(error.body, b"{\"message\":\"rate limit exceeded\"}");
 }
 
-fn read_request(stream: &std::net::TcpStream) -> (String, Vec<u8>) {
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
-    let mut reader = BufReader::new(stream);
-    let mut first = String::new();
-    reader.read_line(&mut first).unwrap();
-    let mut length = 0;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        if line == "\r\n" || line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("content-length") {
-                length = value.trim().parse().unwrap();
-            }
-        }
-    }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).unwrap();
-    (first, body)
-}
-
 #[tokio::test]
 async fn recommendation_hits_fetches_seeds_runs_multisearch_and_hides_embeddings() {
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("http://{}", server.local_addr().unwrap());
-    let thread = std::thread::spawn(move || {
-        for step in 0..2 {
-            let (mut stream, _) = server.accept().unwrap();
-            let (first, request) = read_request(&stream);
-            let response = if step == 0 {
-                assert_eq!(first, "POST /products/_mget HTTP/1.1\r\n");
-                let request = serde_json::from_slice::<Value>(&request).unwrap();
-                assert_eq!(request["docs"][0]["_id"], "seed");
-                json!({"docs": [{"_id": "seed", "_index": "products", "found": true,
-                    "_source": {"_embeddings": {"title": {"v": [1, 0]}}}}]})
-            } else {
-                assert_eq!(first, "POST /_msearch HTTP/1.1\r\n");
-                let request = std::str::from_utf8(&request).unwrap();
-                let mut lines = request.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
-                assert_eq!(lines.next().unwrap()["index"], "products");
-                let body = lines.next().unwrap();
-                assert_eq!(body["size"], 10);
-                assert_eq!(body["knn"][0]["query_vector"], json!([1.0, 0.0]));
-                assert_eq!(body["knn"][0]["filter"]["bool"]["filter"][1]["bool"]["must_not"][0]["ids"]["values"], json!(["seed"]));
-                json!({"responses": [{"status": 200, "hits": {"hits": [{"_id": "same topic", "_index": "products",
-                    "_source": {"title": "Good book", "_embeddings": {"title": {"v": [1, 0]}}}}]}}]})
-            }.to_string();
-            write!(&mut stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
-        }
+    let mut step = 0;
+    let (endpoint, server) = serve_requests(2, move |request| {
+        let response = if step == 0 {
+            assert_eq!(request.line, "POST /products/_mget HTTP/1.1");
+            assert_eq!(request.json()["docs"][0]["_id"], "seed");
+            json!({"docs": [{"_id": "seed", "_index": "products", "found": true,
+                "_source": {"_embeddings": {"title": {"v": [1, 0]}}}}]})
+        } else {
+            assert_eq!(request.line, "POST /_msearch HTTP/1.1");
+            let lines = request.ndjson();
+            assert_eq!(lines[0]["index"], "products");
+            let body = &lines[1];
+            assert_eq!(body["size"], 10);
+            assert_eq!(body["knn"][0]["query_vector"], json!([1.0, 0.0]));
+            assert_eq!(body["knn"][0]["filter"]["bool"]["filter"][1]["bool"]["must_not"][0]["ids"]["values"], json!(["seed"]));
+            json!({"responses": [{"status": 200, "hits": {"hits": [{"_id": "same topic", "_index": "products",
+                "_source": {"title": "Good book", "_embeddings": {"title": {"v": [1, 0]}}}}]}}]})
+        };
+        step += 1;
+        (200, "", response.to_string().into_bytes())
     });
     let client = sigmie::engine::Client::new(&endpoint, SemanticEngine::Elasticsearch).unwrap();
     let recommendation = Recommendation {
@@ -375,7 +348,7 @@ async fn recommendation_hits_fetches_seeds_runs_multisearch_and_hides_embeddings
     };
     let fields = [SemanticField::new("title", [VectorField::accuracy(1, 2).unwrap()])];
     let hits = recommendation.hits(&client, "products", &fields).await.unwrap();
-    thread.join().unwrap();
+    server.join().unwrap();
     assert_eq!(hits[0]["_id"], "same topic");
     assert_eq!(hits[0]["_source"], json!({"title": "Good book"}));
     assert_eq!(hits[0]["_score"], json!(1.0 / 61.0));
@@ -435,22 +408,12 @@ async fn image_adapters_preserve_payload_width_and_local_bytes() {
 // PHP AiApisTest::test_provider_malformed_json_raises_decode_error
 // PHP AiApisTest::test_provider_rate_limit_errors_preserve_the_provider_response
 async fn native_http_adapters_preserve_mount_path_and_failure_details() {
-    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
-    let base=format!("http://{}/gateway/models/",listener.local_addr().unwrap());
-    let thread=std::thread::spawn(move || {
-        let mut requests=vec![];
-        for (status,headers,body) in [
-            ("200 OK","",r#"{"data":[{"index":0,"embedding":[1,0]}]}"#),
-            ("200 OK","",r#"{"results":"#),
-            ("429 Too Many Requests","Retry-After: 2\r\n","service is busy"),
-        ] {
-            let (mut socket,_)=listener.accept().unwrap();
-            let (line,body_written)=read_request(&socket);
-            requests.push((line,serde_json::from_slice::<Value>(&body_written).unwrap()));
-            write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
-        }
-        requests
-    });
+    let (endpoint, server) = serve(vec![
+        (200, "", br#"{"data":[{"index":0,"embedding":[1,0]}]}"#.to_vec()),
+        (200, "", br#"{"results":"#.to_vec()),
+        (429, "Retry-After: 2\r\n", b"service is busy".to_vec()),
+    ]);
+    let base = format!("{endpoint}/gateway/models/");
     let embeddings=HttpEmbeddings::new(EmbeddingService::Infinity,Some(&base),Some("local"),None).unwrap();
     assert_eq!(embeddings.embed(&EmbedInput::new("first",None),EmbeddingMode::Query).await.unwrap(),vec![1.,0.]);
     let reranker=HttpReranker::new(RerankService::Infinity,Some(&base),Some("local"),None).unwrap();
@@ -462,10 +425,10 @@ async fn native_http_adapters_preserve_mount_path_and_failure_details() {
     assert_eq!(limited.status.as_u16(),429);
     assert_eq!(limited.headers["retry-after"],"2");
     assert_eq!(limited.body,b"service is busy");
-    let requests=thread.join().unwrap();
-    assert_eq!(requests[0].0,"POST /gateway/models/embeddings HTTP/1.1\r\n");
-    assert_eq!(requests[1].0,"POST /gateway/models/rerank HTTP/1.1\r\n");
-    assert_eq!(requests[1].1["documents"],json!(["book"]));
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].line, "POST /gateway/models/embeddings HTTP/1.1");
+    assert_eq!(requests[1].line, "POST /gateway/models/rerank HTTP/1.1");
+    assert_eq!(requests[1].json()["documents"], json!(["book"]));
 }
 
 #[tokio::test]
@@ -551,15 +514,7 @@ async fn packed_float_embeddings_are_decoded_in_native_adapter_outputs() {
 // PHP AiApisTest::test_provider_errors_keep_the_original_response"Cohere rerank"
 // PHP AiApisTest::test_provider_errors_keep_the_original_response"Infinity rerank"
 async fn every_native_provider_preserves_the_original_failure_response() {
-    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint=format!("http://{}",listener.local_addr().unwrap());
-    let thread=std::thread::spawn(move || {
-        for _ in 0..9 {
-            let (mut socket,_)=listener.accept().unwrap();
-            let _=read_request(&socket);
-            write!(socket,"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 19\r\nConnection: close\r\n\r\nService unavailable").unwrap();
-        }
-    });
+    let (endpoint, server) = serve(vec![(503, "", b"Service unavailable".to_vec()); 9]);
     let assert_response=|error| {
         let SemanticError::ProviderHttp(error)=error else{panic!("{error:?}")};
         assert_eq!(error.status.as_u16(),503);
@@ -575,7 +530,7 @@ async fn every_native_provider_preserves_the_original_failure_response() {
         let adapter=HttpReranker::new(service,Some(&endpoint),None,None).unwrap();
         assert_response(adapter.rerank(&["book".into()],"book",None).await.unwrap_err());
     }
-    thread.join().unwrap();
+    server.join().unwrap();
 }
 
 #[tokio::test]
@@ -754,9 +709,9 @@ async fn configured_embedding_adapters_index_and_search_documents() {
                 let stored = index.client().get_document(index.name(), &good).await.unwrap().unwrap();
                 assert_eq!(stored.source["_embeddings"]["title"][vector_name].as_array().unwrap().len(), 384);
                 let query = SemanticQuery::new(SemanticInput::Text("accounting audit".into()));
-                let response = index.find_semantic(&[query], |search, _| { search.no_keyword_search = true; }).await.unwrap();
-                assert_eq!(response["hits"][0]["_id"], good);
-                assert_eq!(response["hits"][0]["_source"]["title"], "Accounting ledger reconciliation");
+                let response = index.search("").semantic(&[query]).get().await.unwrap();
+                assert_eq!(response.hits()[0].document.id.as_deref(), Some(good.as_str()));
+                assert_eq!(response.hits()[0].document.source["title"], "Accounting ledger reconciliation");
                 let requests = wire.requests();
                 assert!(requests.iter().any(|(_, body)| body.to_string().contains("Accounting ledger reconciliation")));
                 if service == EmbeddingService::Voyage {
@@ -813,13 +768,10 @@ async fn configured_clip_adapters_index_images_and_match_text() {
                 assert_eq!(stored.source["_embeddings"]["image"][vector_name].as_array().unwrap().len(), 512);
                 let mut query = SemanticQuery::new(SemanticInput::Text("red car".into()));
                 query.fields = Some(vec!["image".into()]);
-                let hits = index.find_semantic(&[query], |search, _| {
-                    search.no_keyword_search = true;
-                    search.size = 1;
-                }).await.unwrap();
-                assert_eq!(hits["hits"].as_array().unwrap().len(), 1);
-                assert_eq!(hits["hits"][0]["_id"], good);
-                assert_eq!(hits["hits"][0]["_source"]["image"], red);
+                let hits = index.search("").semantic(&[query]).size(1).get().await.unwrap();
+                assert_eq!(hits.hits().len(), 1);
+                assert_eq!(hits.hits()[0].document.id.as_deref(), Some(good.as_str()));
+                assert_eq!(hits.hits()[0].document.source["image"], red);
                 let requests = wire.requests();
                 assert!(requests.iter().any(|(_, body)| body.to_string().contains(pirate)));
                 assert!(requests.last().unwrap().1.to_string().contains("red car"));
@@ -879,14 +831,11 @@ async fn configured_rerank_adapters_reorder_semantic_engine_hits() {
                 let fields = vec!["title".into(),"description".into()];
                 let mut query = SemanticQuery::new(SemanticInput::Text("framework".into()));
                 query.fields = Some(fields.clone());
-                let response = index.find_semantic(&[query], |search, _| {
-                    search.size = 3;
-                    search.sort = "_id:desc".into();
-                }).await.unwrap();
-                assert!(response["total"].as_u64().unwrap() >= 2);
-                assert_ne!(response["hits"][0]["_id"], format!("{name}-django"));
+                let response = index.search("").semantic(&[query]).size(3).sort("_id:desc").get().await.unwrap();
+                assert!(response.total().unwrap().value >= 2);
+                assert_ne!(response.hits()[0].document.id.as_deref(), Some(format!("{name}-django").as_str()));
                 let ranked = Rerank { query: Some("best framework".into()), fields, top_k: 2 }
-                    .run_formatted(&response, &adapter).await.unwrap();
+                    .run_formatted(response.php(), &adapter).await.unwrap();
                 assert_eq!(ranked.len(), 2);
                 assert_eq!(ranked[0]["_id"], format!("{name}-django"));
                 assert_eq!(ranked[0]["_source"]["title"], "Django");

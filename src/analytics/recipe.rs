@@ -107,65 +107,148 @@ impl QueryRecipe {
         if !dataset.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) || !dataset.bytes().all(|c|c.is_ascii_alphanumeric() || b"_.-".contains(&c)) {
             return Err(format!("Invalid query recipe dataset [{dataset}]."));
         }
-        let mut names=BTreeSet::new();
-        let mut targets=BTreeSet::new();
+        let mut names = BTreeSet::new();
+        let mut targets = BTreeSet::new();
         for slot in &slots {
-            let (name,ty)=(text(slot,"name"),text(slot,"type"));
-            if !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase) || !name.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||c==b'_') {return Err(format!("Invalid query recipe slot name [{name}]."))}
-            if !TYPES.contains(&ty) {return Err(format!("Unsupported query recipe slot type [{ty}]."))}
-            if ty=="timezone_offset" && (slot["minimum"].as_i64().is_some_and(|v|v < -840) ||slot["maximum"].as_i64().is_some_and(|v|v>840)) {return Err(format!("Query recipe slot [{name}] timezone bounds must stay between -840 and 840."))}
-            if let Some(target)=slot["target"].as_str() {
-                let expected=match target {"limit"|"min_count"|"bucket_size"|"precision"=>"integer","range"=>"period","from"|"to"=>"date","timezone_offset"=>"timezone_offset","interval"|"percents"=>"string", _=>return Err(format!("Unsupported query recipe slot target [{target}]."))};
-                if ty!=expected {return Err(format!("Query recipe slot [{name}] type [{ty}] is incompatible with target [{target}]."))}
-                if !targets.insert(target) {return Err(format!("Duplicate query recipe slot target [{target}]."))}
+            let name = text(slot, "name");
+            let ty = text(slot, "type");
+            if !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            {
+                return Err(format!("Invalid query recipe slot name [{name}]."));
             }
-            if !names.insert(name) {return Err(format!("Duplicate query recipe slot [{name}]."))}
-            if exceeds(&slot["minimum"],&slot["maximum"]) {return Err(format!("Query recipe slot [{name}] minimum cannot exceed its maximum."))}
+            if !TYPES.contains(&ty) {
+                return Err(format!("Unsupported query recipe slot type [{ty}]."));
+            }
+
+            let minimum = &slot["minimum"];
+            let maximum = &slot["maximum"];
+            if ty == "timezone_offset"
+                && (minimum.as_i64().is_some_and(|value| value < -840)
+                    || maximum.as_i64().is_some_and(|value| value > 840))
+            {
+                return Err(format!(
+                    "Query recipe slot [{name}] timezone bounds must stay between -840 and 840."
+                ));
+            }
+            if let Some(target) = slot["target"].as_str() {
+                let expected = match target {
+                    "limit" | "min_count" | "bucket_size" | "precision" => "integer",
+                    "range" => "period",
+                    "from" | "to" => "date",
+                    "timezone_offset" => "timezone_offset",
+                    "interval" | "percents" => "string",
+                    _ => return Err(format!("Unsupported query recipe slot target [{target}].")),
+                };
+                if ty != expected {
+                    return Err(format!(
+                        "Query recipe slot [{name}] type [{ty}] is incompatible with target [{target}]."
+                    ));
+                }
+                if !targets.insert(target) {
+                    return Err(format!("Duplicate query recipe slot target [{target}]."));
+                }
+            }
+            if !names.insert(name) {
+                return Err(format!("Duplicate query recipe slot [{name}]."));
+            }
+            if exceeds(minimum, maximum) {
+                return Err(format!("Query recipe slot [{name}] minimum cannot exceed its maximum."));
+            }
         }
-        for f in &filters {
-            let (field,op,slot)=(text(f,"field"),text(f,"operator"),text(f,"slot"));
-            if field.is_empty() {return Err("Query recipe filter field is required.".into())}
-            if !matches!(op,"equals"|"not_equals"|"gt"|"gte"|"lt"|"lte") {return Err(format!("Unsupported query recipe filter operator [{op}]."))}
-            if !names.contains(slot) {return Err(format!("Query recipe filter references unknown slot [{slot}]."))}
+        for filter in &filters {
+            if text(filter, "field").is_empty() {
+                return Err("Query recipe filter field is required.".into());
+            }
+            filter_operator(text(filter, "operator"))?;
+            let slot = text(filter, "slot");
+            if !names.contains(slot) {
+                return Err(format!("Query recipe filter references unknown slot [{slot}]."));
+            }
         }
-        Ok(Self{definition:json!({"version":1,"dataset":dataset,"template":template,"slots":slots,"filter_templates":filters})})
+        Ok(Self {
+            definition: json!({
+                "version": 1,
+                "dataset": dataset,
+                "template": template,
+                "slots": slots,
+                "filter_templates": filters,
+            }),
+        })
     }
-    pub fn to_array(&self) -> &Value {&self.definition}
+
+    pub fn to_array(&self) -> &Value {
+        &self.definition
+    }
+
     /// Apply provided values or defaults, then validate the resulting analytics request.
     pub fn bind(&self, bindings: &Object) -> Result<AnalyticsRequest> {
-        let slots=self.definition["slots"].as_array().unwrap();
-        let extra:Vec<_>=bindings.keys().filter(|k|!slots.iter().any(|s|s["name"]==k.as_str())).map(String::as_str).collect();
-        if !extra.is_empty() {return Err(format!("Unknown query recipe bindings: {}.",extra.join(", ")))}
-        let mut template=self.definition["template"].as_object().unwrap().clone();
-        let mut resolved=Object::new();
+        let slots = self.definition["slots"].as_array().unwrap();
+        let unknown_bindings: Vec<_> = bindings
+            .keys()
+            .map(String::as_str)
+            .filter(|name| !slots.iter().any(|slot| slot["name"] == *name))
+            .collect();
+        if !unknown_bindings.is_empty() {
+            return Err(format!("Unknown query recipe bindings: {}.", unknown_bindings.join(", ")));
+        }
+
+        let mut template = self.definition["template"].as_object().unwrap().clone();
+        let mut resolved = Object::new();
         for slot in slots {
-            let name=text(slot,"name");
-            let value=bindings.get(name).unwrap_or(&slot["default"]);
+            let name = text(slot, "name");
+            let value = bindings.get(name).unwrap_or(&slot["default"]);
             if !present(value) {
-                if slot["required"]==true {return Err(format!("Query recipe binding [{name}] is required."))}
+                if slot["required"] == true {
+                    return Err(format!("Query recipe binding [{name}] is required."));
+                }
                 continue;
             }
-            let v=slot_value(slot,value)?;
-            if let Some(target)=slot["target"].as_str() {template.insert(target.into(),v.clone());}
-            resolved.insert(name.into(),v);
+            let value = slot_value(slot, value)?;
+            if let Some(target) = slot["target"].as_str() {
+                template.insert(target.into(), value.clone());
+            }
+            resolved.insert(name.into(), value);
         }
-        let mut filters=Vec::new();
-        for f in self.definition["filter_templates"].as_array().unwrap() {
-            let Some(v)=resolved.get(text(f,"slot")) else {continue};
-            let field=text(f,"field");
-            let v=match v.as_str() {
-                Some(v)=>format!("'{}'",v.replace('\\',"\\\\").replace('\'',"\\'").replace('*',"\\*")),None=>php_json(v)
+
+        let mut filters = Vec::new();
+        for filter in self.definition["filter_templates"].as_array().unwrap() {
+            let Some(value) = resolved.get(text(filter, "slot")) else {
+                continue;
             };
-            let op=match text(f,"operator") {"equals"=>":","not_equals"=>{filters.push(format!("NOT {field}:{v}"));continue},"gt"=>">","gte"=>">=","lt"=>"<","lte"=>"<=", _=>unreachable!()};
-            filters.push(format!("{field}{op}{v}"));
+            let field = text(filter, "field");
+            let value = match value.as_str() {
+                Some(string) => {
+                    let escaped = string.replace('\\', "\\\\").replace('\'', "\\'").replace('*', "\\*");
+                    format!("'{escaped}'")
+                }
+                None => php_json(value),
+            };
+            let (prefix, comparison) = filter_operator(text(filter, "operator"))?;
+            filters.push(format!("{prefix}{field}{comparison}{value}"));
         }
         if !filters.is_empty() {
-            let mut bound=filters.join(" AND ");
-            if let Some(fixed)=template.get("filters").and_then(Value::as_str).map(trim).filter(|s|!s.is_empty()) {bound=format!("({fixed}) AND ({bound})")}
-            template.insert("filters".into(),json!(bound));
+            let bound = filters.join(" AND ");
+            let filters = match template.get("filters").and_then(Value::as_str).map(trim) {
+                Some(fixed) if !fixed.is_empty() => format!("({fixed}) AND ({bound})"),
+                _ => bound,
+            };
+            template.insert("filters".into(), json!(filters));
         }
         request(template)
     }
+}
+
+fn filter_operator(operator: &str) -> Result<(&'static str, &'static str)> {
+    Ok(match operator {
+        "equals" => ("", ":"),
+        "not_equals" => ("NOT ", ":"),
+        "gt" => ("", ">"),
+        "gte" => ("", ">="),
+        "lt" => ("", "<"),
+        "lte" => ("", "<="),
+        _ => return Err(format!("Unsupported query recipe filter operator [{operator}].")),
+    })
 }
 
 fn placeholder(slot:&Value,target:&str) -> Result<Value> {

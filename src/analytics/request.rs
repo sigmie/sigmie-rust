@@ -10,7 +10,58 @@ use serde_json::{Map, Value, value::RawValue};
 /// A validated analytics argument map with canonical values and a stable fingerprint.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnalyticsRequest {
+    // Keep PHP's canonical strings for export and fingerprinting.
     arguments: Map<String, Value>,
+    pub(super) metric: MetricKind,
+    pub(super) steps: Vec<FunnelStep>,
+    pub(super) metrics: Vec<GroupedMetricSpec>,
+    pub(super) bucket_aliases: Vec<BucketAlias>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum MetricKind {
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+    Unique,
+    Median,
+}
+
+impl MetricKind {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "count" => Self::Count,
+            "sum" => Self::Sum,
+            "avg" => Self::Avg,
+            "min" => Self::Min,
+            "max" => Self::Max,
+            "unique" => Self::Unique,
+            "median" => Self::Median,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct FunnelStep {
+    pub(super) label: String,
+    pub(super) filter: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct GroupedMetricSpec {
+    pub(super) key: String,
+    pub(super) label: String,
+    pub(super) kind: MetricKind,
+    pub(super) field: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct BucketAlias {
+    pub(super) label: String,
+    pub(super) values: Vec<Value>,
 }
 
 /// The request argument or widget constraint that rejected the input.
@@ -73,18 +124,7 @@ impl AnalyticsRequest {
             arguments.remove("from");
             arguments.remove("to");
         }
-        validate(&arguments)?;
-
-        Ok(Self {
-            arguments: arguments.into_iter().map(|(key, value)| {
-                let value = match value {
-                    Argument::Text(value) => Value::String(value),
-                    Argument::Integer(value) => Value::from(value),
-                    Argument::List(items) => Value::String(php_json(&Value::Array(items))),
-                };
-                (key, value)
-            }).collect(),
-        })
+        validated_request(arguments)
     }
 
     /// The canonical request, with alphabetically ordered keys and string or integer values.
@@ -313,23 +353,19 @@ fn required(arguments: &Arguments, key: &str) -> Result<()> {
     }
 }
 
-fn is_metric(metric: &str) -> bool {
-    matches!(metric, "count" | "sum" | "avg" | "min" | "max" | "unique" | "median")
-}
-
-fn validate_metric(arguments: &Arguments) -> Result<()> {
+fn validate_metric(arguments: &Arguments) -> Result<MetricKind> {
     required(arguments, "metric")?;
-    let metric = text(arguments, "metric");
-    if !is_metric(metric) {
-        return Err(error(format!("Unsupported analytics metric [{metric}].")));
-    }
-    if metric != "count" {
+    let name = text(arguments, "metric");
+    let metric = MetricKind::from_name(name)
+        .ok_or_else(|| error(format!("Unsupported analytics metric [{name}].")))?;
+    if metric != MetricKind::Count {
         required(arguments, "field")?;
     }
-    Ok(())
+    Ok(metric)
 }
 
-fn validate(arguments: &Arguments) -> Result<()> {
+fn validated_request(normalized: Arguments) -> Result<AnalyticsRequest> {
+    let arguments = &normalized;
     required(arguments, "widget")?;
     let widget = text(arguments, "widget");
     if !AnalyticsRequest::WIDGETS.contains(&widget) {
@@ -337,9 +373,10 @@ fn validate(arguments: &Arguments) -> Result<()> {
     }
 
     required(arguments, "date_field")?;
+    let mut metric = MetricKind::Count;
     if matches!(widget, "kpi" | "kpi_delta" | "trend" | "cumulative" | "grouped_trend" |
         "breakdown" | "multi_breakdown" | "union_breakdown" | "histogram_metric") {
-        validate_metric(arguments)?;
+        metric = validate_metric(arguments)?;
     }
 
     if widget == "funnel" && !arguments.contains_key("steps") {
@@ -363,7 +400,7 @@ fn validate(arguments: &Arguments) -> Result<()> {
         required(arguments, key)?;
     }
     if widget == "heatmap" && arguments.contains_key("metric") {
-        validate_metric(arguments)?;
+        metric = validate_metric(arguments)?;
     }
 
     let interval = text(arguments, "interval");
@@ -371,7 +408,22 @@ fn validate(arguments: &Arguments) -> Result<()> {
         return Err(error(format!("Unsupported analytics interval [{interval}].")));
     }
 
-    validate_structured(arguments, widget)?;
+    validate_csv(arguments, widget)?;
+    let steps = list(arguments, "steps")
+        .map(validate_steps)
+        .transpose()?
+        .unwrap_or_default();
+    let metrics = list(arguments, "metrics")
+        .map(|metrics| validate_metrics(metrics, text(arguments, "sort_metric")))
+        .transpose()?
+        .unwrap_or_default();
+    let bucket_aliases = list(arguments, "bucket_aliases")
+        .map(validate_aliases)
+        .transpose()?
+        .unwrap_or_default();
+    if number(arguments, "bucket_aliases_only") == Some(1) && widget != "grouped_metrics" {
+        return Err(error("Analytics bucket_aliases_only is supported only by grouped_metrics."));
+    }
 
     let range = text(arguments, "range");
     if !range.is_empty() && !valid_period(range) {
@@ -395,10 +447,27 @@ fn validate(arguments: &Arguments) -> Result<()> {
             return Err(error(format!("Analytics {key} {detail}.")));
         }
     }
-    Ok(())
+    let arguments = normalized
+        .into_iter()
+        .map(|(key, value)| {
+            let value = match value {
+                Argument::Text(value) => Value::String(value),
+                Argument::Integer(value) => Value::from(value),
+                Argument::List(items) => Value::String(php_json(&Value::Array(items))),
+            };
+            (key, value)
+        })
+        .collect();
+    Ok(AnalyticsRequest {
+        arguments,
+        metric,
+        steps,
+        metrics,
+        bucket_aliases,
+    })
 }
 
-fn validate_structured(arguments: &Arguments, widget: &str) -> Result<()> {
+fn validate_csv(arguments: &Arguments, widget: &str) -> Result<()> {
     if arguments.contains_key("group_by_fields") {
         let fields: Vec<_> = csv_values(text(arguments, "group_by_fields")).collect();
         if fields.len() < 2 {
@@ -417,18 +486,6 @@ fn validate_structured(arguments: &Arguments, widget: &str) -> Result<()> {
         }
     }
 
-    if let Some(steps) = list(arguments, "steps") {
-        validate_steps(steps)?;
-    }
-    if let Some(metrics) = list(arguments, "metrics") {
-        validate_metrics(metrics, text(arguments, "sort_metric"))?;
-    }
-    if let Some(aliases) = list(arguments, "bucket_aliases") {
-        validate_aliases(aliases)?;
-    }
-    if number(arguments, "bucket_aliases_only") == Some(1) && widget != "grouped_metrics" {
-        return Err(error("Analytics bucket_aliases_only is supported only by grouped_metrics."));
-    }
     Ok(())
 }
 
@@ -448,75 +505,119 @@ fn member_text<'a>(object: &'a Map<String, Value>, key: &str) -> &'a str {
     object.get(key).and_then(Value::as_str).map_or("", trim)
 }
 
-fn validate_steps(steps: &[Value]) -> Result<()> {
+fn validate_steps(steps: &[Value]) -> Result<Vec<FunnelStep>> {
     if steps.is_empty() {
         return Err(error("The funnel widget requires at least one step."));
     }
     let mut labels = BTreeSet::new();
+    let mut validated = Vec::with_capacity(steps.len());
     for step in steps {
-        let step = checked_object(step, &["label", "filter"], "funnel step",
-            "Each funnel step must be an object with label and filter.")?;
+        let step = checked_object(
+            step,
+            &["label", "filter"],
+            "funnel step",
+            "Each funnel step must be an object with label and filter.",
+        )?;
         let label = member_text(step, "label");
-        if label.is_empty() || member_text(step, "filter").is_empty() {
+        let filter = member_text(step, "filter");
+        if label.is_empty() || filter.is_empty() {
             return Err(error("Each funnel step needs a non-empty label and filter."));
         }
         if !labels.insert(label) {
             return Err(error(format!("Duplicate funnel step label [{label}].")));
         }
+        validated.push(FunnelStep {
+            label: label.to_owned(),
+            filter: filter.to_owned(),
+        });
     }
-    Ok(())
+    Ok(validated)
 }
 
-fn validate_metrics(metrics: &[Value], sort_metric: &str) -> Result<()> {
+fn validate_metrics(metrics: &[Value], sort_metric: &str) -> Result<Vec<GroupedMetricSpec>> {
     if metrics.is_empty() {
         return Err(error("The grouped_metrics widget requires at least one metric."));
     }
     let mut keys = BTreeSet::new();
     let mut has_count = false;
+    let mut validated = Vec::with_capacity(metrics.len());
     for metric in metrics {
-        let metric = checked_object(metric, &["key", "label", "metric", "field"], "grouped_metrics metric",
-            "Each grouped_metrics metric must be an object.")?;
+        let metric = checked_object(
+            metric,
+            &["key", "label", "metric", "field"],
+            "grouped_metrics metric",
+            "Each grouped_metrics metric must be an object.",
+        )?;
         for member in ["field", "label"] {
             if metric.get(member).is_some_and(|value| !value.is_null() && !value.is_string()) {
                 return Err(error(format!("Each grouped_metrics metric {member} must be a string.")));
             }
         }
         let key = member_text(metric, "key");
-        let name = member_text(metric, "metric");
-        if key.is_empty() || !is_metric(name) {
+        let kind = MetricKind::from_name(member_text(metric, "metric"));
+        let Some(kind) = kind.filter(|_| !key.is_empty()) else {
             return Err(error("Each grouped_metrics metric needs a key and valid metric."));
-        }
-        if name != "count" && member_text(metric, "field").is_empty() {
+        };
+        let field = member_text(metric, "field");
+        if kind != MetricKind::Count && field.is_empty() {
             return Err(error("Each non-count grouped_metrics metric needs a field."));
         }
         if !keys.insert(key) {
             return Err(error(format!("Duplicate grouped_metrics metric key [{key}].")));
         }
-        has_count |= name == "count";
+        has_count |= kind == MetricKind::Count;
+        let label = member_text(metric, "label");
+        validated.push(GroupedMetricSpec {
+            key: key.to_owned(),
+            label: if label.is_empty() { key } else { label }.to_owned(),
+            kind,
+            field: field.to_owned(),
+        });
     }
     if !(sort_metric.is_empty() || keys.contains(sort_metric) || (sort_metric == "count" && has_count)) {
         return Err(error(format!("Unknown grouped_metrics sort_metric [{sort_metric}].")));
     }
-    Ok(())
+    Ok(validated)
 }
 
-fn validate_aliases(aliases: &[Value]) -> Result<()> {
+fn validate_aliases(aliases: &[Value]) -> Result<Vec<BucketAlias>> {
     let mut labels = BTreeSet::new();
+    let mut validated = Vec::with_capacity(aliases.len());
     for alias in aliases {
-        let alias = checked_object(alias, &["label", "values"], "bucket_aliases item",
-            "Each bucket_aliases item must be an object with label and values.")?;
+        let alias = checked_object(
+            alias,
+            &["label", "values"],
+            "bucket_aliases item",
+            "Each bucket_aliases item must be an object with label and values.",
+        )?;
         let label = member_text(alias, "label");
         let values = alias.get("values").and_then(Value::as_array)
             .filter(|values| !values.is_empty() && !label.is_empty())
             .ok_or_else(|| error("Each bucket_aliases item needs a non-empty label and values array."))?;
-        if values.iter().any(|value| !(value.is_boolean() || value.is_number() || value.is_string())) {
-            return Err(error("Each bucket_aliases value must be a scalar."));
-        }
+        let values = values.iter().map(alias_value).collect::<Result<_>>()?;
         if !labels.insert(label) {
             return Err(error(format!("Duplicate bucket_aliases label [{label}].")));
         }
+        validated.push(BucketAlias {
+            label: label.to_owned(),
+            values,
+        });
     }
-    Ok(())
+    Ok(validated)
+}
+
+fn alias_value(value: &Value) -> Result<Value> {
+    match value {
+        Value::Bool(_) | Value::String(_) => Ok(value.clone()),
+        Value::Number(number) if number.is_i64() => Ok(value.clone()),
+        Value::Number(number) => {
+            let number = number.as_f64().expect("JSON numbers are finite");
+            // PHP decodes integral literals in the canonical JSON as integers, including -0.
+            let integer = php_float(number, true).parse::<i64>();
+            Ok(integer.map_or_else(|_| Value::from(number), Value::from))
+        }
+        _ => Err(error("Each bucket_aliases value must be a scalar.")),
+    }
 }
 
 pub(super) fn valid_period(range: &str) -> bool {
