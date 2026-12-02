@@ -684,7 +684,7 @@ fn assert_cancelled_copy(task: &serde_json::Value) {
 #[tokio::test]
 #[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
 async fn blocking_update_cancels_a_recorded_legacy_physical_task() {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use sigmie::engine::IndexDefinition;
 
@@ -707,6 +707,8 @@ async fn blocking_update_cancels_a_recorded_legacy_physical_task() {
                 .unwrap();
         }
         let destination = Mutex::new(String::new());
+        let checkpoint = Arc::new(Mutex::new(None));
+        let recorded = Arc::clone(&checkpoint);
         let interrupted = Client::new(&endpoint, engine)
             .unwrap()
             .with_request_customizer(move |request| {
@@ -726,6 +728,9 @@ async fn blocking_update_cancels_a_recorded_legacy_physical_task() {
                     && let Some(bytes) = request.body().and_then(reqwest::Body::as_bytes)
                 {
                     let body: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+                    if path.ends_with("/_mapping") {
+                        *recorded.lock().unwrap() = Some(body["_meta"].clone());
+                    }
                     if let Some(name) = body["mappings"]["_meta"]["_sigmie_update"]["dest"].as_str() {
                         *destination.lock().unwrap() = name.into();
                     }
@@ -734,7 +739,7 @@ async fn blocking_update_cancels_a_recorded_legacy_physical_task() {
             });
         assert!(matches!(
             interrupted.upsert_index(&alias, &definition).await,
-            Err(Error::InvalidInput(_))
+            Err(Error::InvalidInput("stop before polling"))
         ));
         let generations = client.get_index(&format!("{alias}_*")).await.unwrap().unwrap();
         let (generation, raw) = generations
@@ -743,7 +748,12 @@ async fn blocking_update_cancels_a_recorded_legacy_physical_task() {
             .iter()
             .find(|(name, _)| *name != &source.metadata().name)
             .unwrap();
-        let mut meta = raw["mappings"]["_meta"].clone();
+        // Construct the legacy record from the acknowledged checkpoint, including the actual engine task ID.
+        let mut meta = checkpoint
+            .lock()
+            .unwrap()
+            .take()
+            .expect("reindex task was checkpointed");
         let task = meta["_sigmie_update"]["task"].as_str().unwrap().to_owned();
         meta["_sigmie_update"]["fenced"] = json!(false);
         client
