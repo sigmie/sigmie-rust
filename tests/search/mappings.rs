@@ -2446,6 +2446,22 @@ fn schema_snapshots_own_their_child_and_analysis_configuration() {
     }
     let first = schema(1);
     let second = schema(2);
+    let mut edited = Mappings::from_raw(&first.to_raw(Engine::Elasticsearch)).unwrap();
+    let mut reviews = edited.properties.remove("reviews").unwrap();
+    reviews.configure_children(|children| {
+        children.remove("comment").unwrap();
+        Ok(())
+    }).unwrap();
+    edited.properties.insert(reviews);
+
+    assert!(edited.properties.resolve("reviews.comment").is_none());
+    for engine in [Engine::Elasticsearch, Engine::OpenSearch] {
+        let exported = edited.to_raw(engine);
+        assert_eq!(exported["properties"]["reviews"]["properties"], json!({}));
+        let restored = Mappings::from_raw(&exported).unwrap();
+        assert!(restored.properties.resolve("reviews.comment").is_none());
+    }
+
     for (index, dimensions, filter, sortable) in [
         (&first, 128, json!([]), false),
         (&second, 256, json!(["trim"]), true),

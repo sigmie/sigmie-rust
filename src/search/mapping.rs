@@ -62,10 +62,14 @@ impl Field {
             prefixes.entry("min_chars").or_insert(json!(2));
             prefixes.entry("max_chars").or_insert(json!(5));
         }
-        let children = mapping
-            .get("properties")
-            .map(Properties::from_raw)
-            .unwrap_or_default();
+        let children = match mapping.get_mut("properties") {
+            Some(raw) => {
+                // Preserve an explicitly empty object on export. The children own its fields.
+                let properties = std::mem::replace(raw, json!({}));
+                Properties::from_raw(&properties)
+            }
+            None => Properties::default(),
+        };
         let subfields = mapping
             .get("fields")
             .map(Properties::from_raw)
