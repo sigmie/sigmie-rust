@@ -342,7 +342,10 @@ enum UpdateInterruption {
     BeforeCutover,
     AfterCutover,
     AfterDelete,
+    BeforeSubmit,
     AfterSubmit,
+    LostReply,
+    MissingResult,
     Poll,
 }
 
@@ -379,12 +382,6 @@ async fn elasticsearch_facade_recovers_applied_cutover() {
         UpdateInterruption::Poll,
     )
     .await;
-    check_facade_update_recovery(
-        "SIGMIE_TEST_ELASTICSEARCH",
-        Engine::Elasticsearch,
-        UpdateInterruption::AfterSubmit,
-    )
-    .await;
 }
 
 #[tokio::test]
@@ -397,7 +394,6 @@ async fn opensearch_facade_recovers_interrupted_update() {
         UpdateInterruption::AfterCutover,
         UpdateInterruption::AfterDelete,
         UpdateInterruption::Poll,
-        UpdateInterruption::AfterSubmit,
     ] {
         check_facade_update_recovery("SIGMIE_TEST_OPENSEARCH", Engine::OpenSearch, interruption).await;
     }
@@ -449,11 +445,59 @@ async fn elasticsearch_index_lifecycle_recovers_settings_after_retirement() {
     recovered.delete().await.unwrap();
 }
 
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn fresh_facade_recovers_an_unsubmitted_copy() {
+    check_lost_task(UpdateInterruption::BeforeSubmit).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn fresh_facade_recovers_a_running_copy_without_a_task_id() {
+    check_lost_task(UpdateInterruption::AfterSubmit).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn fresh_facade_recovers_a_missing_task_result() {
+    check_lost_task(UpdateInterruption::MissingResult).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn blocking_update_recovers_a_lost_submission_reply_in_the_same_call() {
+    check_lost_task(UpdateInterruption::LostReply).await;
+}
+
+async fn check_lost_task(interruption: UpdateInterruption) {
+    for (variable, engine) in [
+        ("SIGMIE_TEST_ELASTICSEARCH", Engine::Elasticsearch),
+        ("SIGMIE_TEST_OPENSEARCH", Engine::OpenSearch),
+    ] {
+        check_facade_update_recovery(variable, engine, interruption).await;
+    }
+}
+
+async fn wait_for_reindex(task_url: &str) {
+    let http = reqwest::Client::new();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let response = http.get(task_url).send().await.unwrap();
+            let status = response.status();
+            let task = response.json::<serde_json::Value>().await.unwrap();
+            if task["completed"] == true {
+                return;
+            }
+            assert!(status.is_success(), "task lookup failed: {task}");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("original reindex did not finish");
+}
+
 async fn check_facade_update_recovery(variable: &str, engine: Engine, interruption: UpdateInterruption) {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use UpdateInterruption::*;
     use sigmie::engine::IndexDefinition;
@@ -477,7 +521,10 @@ async fn check_facade_update_recovery(variable: &str, engine: Engine, interrupti
         .add(Document::new(json!({"title":"kept"})).with_id("original"))
         .await
         .unwrap();
-    if matches!(interruption, Poll | AfterSubmit) {
+    if matches!(
+        interruption,
+        Poll | BeforeSubmit | AfterSubmit | MissingResult | LostReply
+    ) {
         client
             .put_index_settings(&source, &json!({"max_result_window":1}))
             .await
@@ -508,7 +555,7 @@ async fn check_facade_update_recovery(variable: &str, engine: Engine, interrupti
         .unwrap();
         let response = if matches!(
             interruption,
-            AfterClaim | AfterWriteBlock | AfterCutover | AfterDelete | AfterSubmit
+            AfterClaim | AfterWriteBlock | AfterCutover | AfterDelete | AfterSubmit | LostReply
         ) {
             let mut line = request.line.split_whitespace();
             let method = line.next().unwrap().parse().unwrap();
@@ -520,14 +567,14 @@ async fn check_facade_update_recovery(variable: &str, engine: Engine, interrupti
             }
             let response = forward.send().await.unwrap().error_for_status().unwrap();
             response.json::<serde_json::Value>().await.unwrap()
+        } else if matches!(interruption, MissingResult) {
+            json!(request.line.split_whitespace().nth(1).unwrap().to_owned())
         } else {
             serde_json::Value::Null
         };
-        drop(stream);
-        response
+        (stream, response)
     });
-    let intercepted = Arc::new(AtomicBool::new(false));
-    let observed = intercepted.clone();
+    let observed = AtomicBool::new(false);
     let fault_client = Client::new(&endpoint, engine)
         .unwrap()
         .with_request_customizer(move |request| {
@@ -542,10 +589,14 @@ async fn check_facade_update_recovery(variable: &str, engine: Engine, interrupti
                 AfterWriteBlock => path.ends_with("/_block/write"),
                 BeforeCutover | AfterCutover => cutover,
                 AfterDelete => request.method() == reqwest::Method::DELETE,
-                AfterSubmit => path == "/_reindex",
-                Poll => path.starts_with("/_tasks/"),
+                BeforeSubmit | AfterSubmit | LostReply => path == "/_reindex",
+                Poll | MissingResult => path.starts_with("/_tasks/"),
             };
-            if matches!(interruption, Poll | AfterSubmit) && path == "/_reindex" {
+            if matches!(
+                interruption,
+                Poll | BeforeSubmit | AfterSubmit | MissingResult | LostReply
+            ) && path == "/_reindex"
+            {
                 request
                     .url_mut()
                     .query_pairs_mut()
@@ -558,14 +609,31 @@ async fn check_facade_update_recovery(variable: &str, engine: Engine, interrupti
         });
     let mut failing = SigmieIndex::new(fault_client, &alias, properties.clone()).unwrap();
     failing.replicas = 0;
-    let result = failing.update().await;
-    assert!(
-        intercepted.load(Ordering::SeqCst),
-        "update never reached {interruption:?}"
-    );
-    let response = proxy.await.unwrap();
-    assert!(result.is_err(), "update reported success after {interruption:?}");
-
+    let running = tokio::spawn(async move { failing.update().await });
+    let (connection, response) = tokio::time::timeout(std::time::Duration::from_secs(30), proxy)
+        .await
+        .expect("update did not reach the interruption")
+        .unwrap();
+    if matches!(interruption, BeforeSubmit | AfterSubmit | MissingResult) {
+        running.abort();
+        assert!(matches!(running.await, Err(error) if error.is_cancelled()));
+        drop(connection);
+    } else {
+        drop(connection);
+        let result = running.await.unwrap();
+        if matches!(interruption, LostReply) {
+            let recovered = result.expect("update must reconcile a missing reply in the same call");
+            assert_eq!(recovered.collection().count().await.unwrap(), 2);
+            assert_eq!(
+                recovered.collection().get("second").await.unwrap().unwrap().source["title"],
+                "also kept"
+            );
+            assert_eq!(client.list_indices(&format!("{alias}_*")).await.unwrap().len(), 1);
+            recovered.delete().await.unwrap();
+            return;
+        }
+        assert!(result.is_err(), "update reported success after {interruption:?}");
+    }
     let current = client.managed_index(&alias).await.unwrap().unwrap();
     if matches!(interruption, AfterClaim | AfterWriteBlock) {
         assert_eq!(current.metadata().name, source);
@@ -614,35 +682,19 @@ async fn check_facade_update_recovery(variable: &str, engine: Engine, interrupti
         before_retry.len()
     );
 
-    if matches!(interruption, AfterSubmit) {
-        let known_to_proxy = response["task"].as_str().unwrap();
-        assert!(matches!(index().update().await, Err(Error::Lifecycle(_))));
-        assert_eq!(
-            client.managed_index(&alias).await.unwrap().unwrap().metadata().name,
-            source
-        );
-        assert_eq!(original.collection().count().await.unwrap(), 2);
-        assert_eq!(
-            original
-                .collection()
-                .add(Document::new(json!({"title":"blocked"})))
-                .await
-                .unwrap_err()
-                .kind(),
-            Some("cluster_block_exception")
-        );
-        // Only the test proxy knows the task ID. Wait for it before cleaning up its test indices.
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while client.task(known_to_proxy).await.unwrap()["completed"] != true {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
-        })
-        .await
-        .unwrap();
-        for name in before_retry.keys() {
-            client.delete_index(name).await.unwrap();
-        }
-        return;
+    if matches!(interruption, MissingResult) {
+        let task_path = response.as_str().unwrap().split('?').next().unwrap();
+        let http = reqwest::Client::new();
+        let task_url = format!("{endpoint}{task_path}");
+        wait_for_reindex(&task_url).await;
+        let id = task_path.strip_prefix("/_tasks/").unwrap();
+        http.delete(format!("{endpoint}/.tasks/_doc/{id}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(http.get(&task_url).send().await.unwrap().status(), 404);
     }
     if matches!(interruption, AfterDelete) {
         let aliases = current.metadata().raw["aliases"].as_object().unwrap();
@@ -669,18 +721,77 @@ async fn check_facade_update_recovery(variable: &str, engine: Engine, interrupti
         client.block_writes(&source).await.unwrap();
     }
 
+    // Pause a competing recovery just before it claims the abandoned copy.
+    let contender = if matches!(interruption, AfterSubmit) {
+        let (ready, claimed) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let gate = std::sync::Mutex::new(Some((ready, resume)));
+        let competing = Client::new(&endpoint, engine)
+            .unwrap()
+            .with_request_customizer(move |request| {
+                if request.url().path() == "/_aliases"
+                    && let Some((ready, resume)) = gate.lock().unwrap().take()
+                {
+                    ready.send(()).unwrap();
+                    resume.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+                }
+                Ok(())
+            });
+        let mut facade = SigmieIndex::new(competing, &alias, properties.clone()).unwrap();
+        facade.replicas = 0;
+        let thread = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(facade.update())
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(30), claimed)
+            .await
+            .unwrap()
+            .unwrap();
+        Some((release, thread))
+    } else {
+        None
+    };
     let recovered = index()
         .update()
         .await
         .expect("fresh facade must finish the same update");
+    if let Some((release, thread)) = contender {
+        release.send(()).unwrap();
+        assert!(thread.join().unwrap().is_err(), "a superseded claim reported success");
+    }
     assert_ne!(recovered.metadata().name, source);
-    assert!(before_retry.contains_key(&recovered.metadata().name));
+    if !matches!(interruption, BeforeSubmit | AfterSubmit | MissingResult) {
+        assert!(before_retry.contains_key(&recovered.metadata().name));
+    }
     assert_eq!(
         recovered.collection().get("original").await.unwrap().unwrap().source["title"],
         "kept"
     );
-    if matches!(interruption, Poll) {
+    if matches!(
+        interruption,
+        Poll | BeforeSubmit | AfterSubmit | MissingResult | LostReply
+    ) {
         assert_eq!(recovered.collection().count().await.unwrap(), 2);
+        assert_eq!(
+            recovered.collection().get("second").await.unwrap().unwrap().source["title"],
+            "also kept"
+        );
+    }
+    if matches!(interruption, AfterSubmit) {
+        let collection = recovered.collection().with_refresh(Refresh::Immediate);
+        collection
+            .replace(Document::new(json!({"title":"edited after recovery"})).with_id("second"))
+            .await
+            .unwrap();
+        let original_task = response["task"].as_str().unwrap();
+        wait_for_reindex(&format!("{endpoint}/_tasks/{original_task}")).await;
+        assert_eq!(
+            collection.get("second").await.unwrap().unwrap().source["title"],
+            "edited after recovery"
+        );
     }
     if cutover_applied {
         assert_eq!(

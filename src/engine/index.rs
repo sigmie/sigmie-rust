@@ -419,7 +419,7 @@ impl Client {
     }
 
     pub async fn reindex(&self, body: &Value, wait_for_completion: bool) -> Result<Value, Error> {
-        self.send_reindex(body, wait_for_completion, false).await
+        self.send_reindex(body, wait_for_completion, false, false).await
     }
 
     /// Copy documents with their external versions and refresh the destination.
@@ -432,6 +432,19 @@ impl Client {
         pipeline: Option<&str>,
         batch_size: u64,
     ) -> Result<Value, Error> {
+        self.copy_to(source, destination, wait_for_completion, pipeline, batch_size, false)
+            .await
+    }
+
+    pub(super) async fn copy_to(
+        &self,
+        source: &str,
+        destination: &str,
+        wait_for_completion: bool,
+        pipeline: Option<&str>,
+        batch_size: u64,
+        require_alias: bool,
+    ) -> Result<Value, Error> {
         require_target(source)?;
         require_target(destination)?;
         if batch_size == 0 {
@@ -442,15 +455,24 @@ impl Client {
             destination["pipeline"] = json!(pipeline);
         }
         let body = json!({"source": {"index": source, "size": batch_size}, "dest": destination});
-        self.send_reindex(&body, wait_for_completion, true).await
+        self.send_reindex(&body, wait_for_completion, true, require_alias).await
     }
 
-    async fn send_reindex(&self, body: &Value, wait_for_completion: bool, refresh: bool) -> Result<Value, Error> {
+    async fn send_reindex(
+        &self,
+        body: &Value,
+        wait_for_completion: bool,
+        refresh: bool,
+        require_alias: bool,
+    ) -> Result<Value, Error> {
         object(body)?;
         let wait = if wait_for_completion { "true" } else { "false" };
         let mut query = vec![("wait_for_completion", wait)];
         if refresh {
             query.push(("refresh", "true"));
+        }
+        if require_alias {
+            query.push(("require_alias", "true"));
         }
         let response = self.send(Method::POST, "/_reindex", &query, Body::Json(body)).await?;
         if !wait_for_completion && response.json["task"].as_str().is_none_or(str::is_empty) {

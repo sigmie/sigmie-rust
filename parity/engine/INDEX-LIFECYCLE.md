@@ -21,18 +21,23 @@ attempt's hidden markers. It preserves compatible filters and routing. A
 retirement marker identifies the source after cutover, so a retry skips a
 replacement index with the same name.
 
-Blocking updates submit a reindex task and poll it with one-second engine waits
-until the copy completes. The destination records the task ID, a fingerprint
-of the requested definition, and both physical index UUIDs. The cutover records pending
-retirement on the destination in the same alias request that moves the live
-alias.
+A blocking update records its definition and source identity on the new
+generation before submitting its reindex task. The engine copies through a
+hidden write alias unique to that attempt. Sigmie polls in one-second waits
+and records completion before switching the live alias.
 
-Retry an interrupted blocking update with the same alias and definition. A
-fresh client uses the engine's markers to resume the copy or finish retiring
-the source. A different definition or a separately started update fails the
-ownership check. If the task ID never reaches the recovery record, or the
-engine loses the task result before completion is recorded, the source stays
-blocked and the copy requires manual recovery.
+If the submission reply or task result is lost, the caller can finish in the
+same call. After a process restart, call `update` with the same alias and
+definition. Recovery revokes the old write alias and transfers ownership in
+one alias request. It copies into a fresh generation before promoting it.
+A delayed task cannot recreate a revoked write alias. A competing claim
+cannot promote its generation after losing ownership.
+
+One call replaces at most one ambiguous copy. If the engine remains
+unavailable, the call returns an error and a later call can resume.
+For updates interrupted on older versions, stop the old client before
+resuming with the new one. Recovery preserves the abandoned physical
+destination because a legacy engine task can still address that name.
 
 Retirement checks the source marker and UUID before deleting by physical name.
 Coordinate physical index changes with lifecycle operations, since the engine

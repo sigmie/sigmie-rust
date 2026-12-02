@@ -4,10 +4,10 @@ use serde_json::{Value, json};
 use super::{
     Client, Error, IndexDefinition, IndexMetadata, ManagedIndex,
     definition::{METADATA_BLOCKS, UPDATE_RECORD, enabled, normalized_settings, unsigned, write_blocked},
-    generation::{literal_name, marker, next_generation},
+    generation::{generation_prefix, literal_name, marker, next_generation},
     lifecycle::{
-        BLOCKING_SOURCE_PREFIX, Promotion, PromotionGuard, RestoreSettings, add_alias, lifecycle_error, recovery_error,
-        remove_alias, source_marker, update_finish, update_lock,
+        BLOCKING_SOURCE_PREFIX, Promotion, PromotionGuard, RestoreSettings, add_alias, decode_indices, lifecycle_error,
+        recovery_error, remove_alias, source_marker, update_finish, update_lock,
     },
     rebuild::deferred_blocks,
     transport::{Body, target},
@@ -18,6 +18,23 @@ struct UpdateCopy {
     source_was_write_blocked: bool,
     block_requested: bool,
     batch_size: u64,
+}
+
+struct PreviousCopy {
+    promotion: Promotion,
+    source_was_write_blocked: bool,
+}
+
+enum RecoveredCopy {
+    Prepare(Option<PreviousCopy>),
+    Poll(IndexUpdateTask),
+    Promote(IndexUpdateTask),
+}
+
+enum TaskProgress {
+    Running,
+    Complete,
+    Failed(Error),
 }
 
 /// A reindex task and the state needed to finish its alias cutover.
@@ -35,20 +52,55 @@ impl ManagedIndex {
     }
 
     /// Copy the current generation and optionally rename its alias in the cutover request.
-    /// Retry an interrupted update with the same alias and definition to resume its task or cutover.
+    /// Retry an interrupted update with the same alias and definition to resume its copy or cutover.
     pub async fn update_as(&mut self, alias: &str, definition: &IndexDefinition) -> Result<Self, Error> {
         update_alias_name(alias)?;
         let definition_id = definition_id(definition);
-        let updated = match self.recover_update(alias, &definition_id).await? {
-            Some((task, ready)) => task.finish_blocking(&definition_id, ready).await?,
-            None => {
-                let task = self
-                    .prepare_copy(alias, definition, true)
-                    .await?
-                    .submit(&self.client)
-                    .await?;
-                task.record(&definition_id, false).await?;
-                task.finish_blocking(&definition_id, false).await?
+        let mut next = self
+            .recover_update(alias, &definition_id)
+            .await?
+            .unwrap_or(RecoveredCopy::Prepare(None));
+        let mut recovered_loss = false;
+        let updated = 'copy: loop {
+            let task = match next {
+                RecoveredCopy::Promote(task) => break task.promote().await?,
+                RecoveredCopy::Poll(task) => task,
+                RecoveredCopy::Prepare(previous) => {
+                    let copy = self
+                        .prepare_copy(alias, definition, Some(&definition_id), previous.as_ref())
+                        .await?;
+                    match copy.submit(&self.client).await {
+                        Ok(task) => {
+                            task.record_with_retry(&definition_id, false).await?;
+                            task
+                        }
+                        Err(error) if submission_rejected(&error) => {
+                            return Err(copy.rollback(&self.client, error).await);
+                        }
+                        Err(_) if !recovered_loss => {
+                            recovered_loss = true;
+                            next = RecoveredCopy::Prepare(Some(copy.previous()));
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            };
+            loop {
+                match task.observe(true).await {
+                    Ok(TaskProgress::Running) => {}
+                    Ok(TaskProgress::Complete) => {
+                        task.record_with_retry(&definition_id, true).await?;
+                        break 'copy task.promote().await?;
+                    }
+                    Ok(TaskProgress::Failed(error)) => return Err(task.rollback(error).await),
+                    Err(error) if !recovered_loss && task_result_missing(&error) => {
+                        recovered_loss = true;
+                        next = RecoveredCopy::Prepare(Some(task.previous()));
+                        continue 'copy;
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         };
         *self = updated.clone();
@@ -60,13 +112,14 @@ impl ManagedIndex {
     }
 
     pub async fn start_update_as(&self, alias: &str, definition: &IndexDefinition) -> Result<IndexUpdateTask, Error> {
-        self.prepare_copy(alias, definition, false)
-            .await?
-            .submit(&self.client)
-            .await
+        let copy = self.prepare_copy(alias, definition, None, None).await?;
+        match copy.submit(&self.client).await {
+            Err(error) if submission_rejected(&error) => Err(copy.rollback(&self.client, error).await),
+            result => result,
+        }
     }
 
-    async fn recover_update(&self, alias: &str, definition_id: &str) -> Result<Option<(IndexUpdateTask, bool)>, Error> {
+    async fn recover_update(&self, alias: &str, definition_id: &str) -> Result<Option<RecoveredCopy>, Error> {
         let current = self.client.managed_index(&self.alias).await?;
         if let Some(current) = &current {
             let source = &current.metadata;
@@ -79,23 +132,67 @@ impl ManagedIndex {
                     .resolve_index(&update_lock(&source.name))
                     .await?
                     .ok_or_else(|| lifecycle_error("source is owned by an update without a recoverable lock"))?;
-                let (task, ready) = IndexUpdateTask::from_record(&self.client, &destination, definition_id)?;
-                let promotion = &task.promotion;
+                let record = UpdateRecord::read(&self.client, &destination, definition_id)?;
+                let previous = match &record {
+                    Some(record) => record.previous(),
+                    None => {
+                        let prefix = format!("{}_", generation_prefix(alias));
+                        if !destination.name.strip_prefix(&prefix).is_some_and(|suffix| {
+                            suffix.len() == 20 && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                        }) {
+                            return Err(lifecycle_error("unrecorded update belongs to a different alias"));
+                        }
+                        PreviousCopy {
+                            promotion: Promotion {
+                                sources: vec![source.name.clone()],
+                                destination: destination.name.clone(),
+                                old_alias: self.alias.clone(),
+                                new_alias: alias.into(),
+                                settings: RestoreSettings {
+                                    replicas: None,
+                                    refresh: String::new(),
+                                    blocks: Vec::new(),
+                                    final_pipeline: None,
+                                },
+                                guard: PromotionGuard::BlockingUpdate {
+                                    source_uuid: index_uuid(&source.raw)?.into(),
+                                    destination_uuid: index_uuid(&destination.raw)?.into(),
+                                    fenced: false,
+                                },
+                            },
+                            // Earlier clients recorded this after submission. Preserve an unknown original block.
+                            source_was_write_blocked: write_blocked(&source.raw),
+                        }
+                    }
+                };
+                let promotion = &previous.promotion;
                 let owner = promotion.owner().expect("blocking update has a source owner");
-                if task.source() != source.name
+                if promotion.sources[0] != source.name
                     || promotion.old_alias != self.alias
                     || promotion.new_alias != alias
                     || aliases.len() != 2
                     || !aliases.get(&owner).is_some_and(|options| options["is_hidden"] == true)
-                    || !write_blocked(&source.raw)
-                    || !task.matches_source(&source.raw)
+                    || !matches_source(promotion, &source.raw)
                     || self.metadata.name != source.name
-                    || !task.matches_source(&self.metadata.raw)
+                    || !matches_source(promotion, &self.metadata.raw)
                 {
                     return Err(lifecycle_error("source is owned by a different index update"));
                 }
                 promotion.check_copy_target(&destination)?;
-                return Ok(Some((task, ready)));
+                return match record {
+                    Some(record) if record.ready => {
+                        if !write_blocked(&source.raw) {
+                            return Err(lifecycle_error("source lost its write block before cutover"));
+                        }
+                        Ok(Some(RecoveredCopy::Promote(record.into_task(&self.client))))
+                    }
+                    Some(record)
+                        if record.task.is_some() && promotion.copy_alias().is_some() && write_blocked(&source.raw) =>
+                    {
+                        Ok(Some(RecoveredCopy::Poll(record.into_task(&self.client))))
+                    }
+                    _ => Ok(Some(RecoveredCopy::Prepare(Some(previous)))),
+                };
             }
         }
 
@@ -111,33 +208,36 @@ impl ManagedIndex {
         if raw["aliases"].get(update_finish(&destination.metadata.name)).is_none() && !pending_metadata_restore(raw) {
             return Ok(None);
         }
-        let (task, ready) = IndexUpdateTask::from_record(&self.client, &destination.metadata, definition_id)?;
-        let promotion = &task.promotion;
+        let record = UpdateRecord::read(&self.client, &destination.metadata, definition_id)?
+            .ok_or_else(|| lifecycle_error("live update has no recovery record"))?;
+        let promotion = &record.promotion;
         let matches_handle = if self.metadata.name == promotion.destination {
             index_uuid(&self.metadata.raw)? == index_uuid(raw)?
         } else {
             promotion.old_alias == self.alias
-                && self.metadata.name == task.source()
-                && task.matches_source(&self.metadata.raw)
+                && self.metadata.name == promotion.sources[0]
+                && matches_source(promotion, &self.metadata.raw)
         };
-        if !ready || promotion.new_alias != alias || !matches_handle {
+        if !record.ready || promotion.new_alias != alias || !matches_handle {
             return Err(lifecycle_error("live generation is owned by a different index update"));
         }
-        Ok(Some((task, ready)))
+        Ok(Some(RecoveredCopy::Promote(record.into_task(&self.client))))
     }
 
     async fn prepare_copy(
         &self,
         new_alias: &str,
         definition: &IndexDefinition,
-        blocking: bool,
+        definition_id: Option<&str>,
+        previous: Option<&PreviousCopy>,
     ) -> Result<UpdateCopy, Error> {
         update_alias_name(&self.alias)?;
         update_alias_name(new_alias)?;
         let source = &self.metadata.name;
+        let previous_owner = previous.and_then(|previous| previous.promotion.owner());
         let sources = self
             .client
-            .verify_sources(std::slice::from_ref(source), &self.alias, None)
+            .verify_sources(std::slice::from_ref(source), &self.alias, previous_owner.as_deref())
             .await?;
         let raw = &sources[source];
         if pending_metadata_restore(raw) {
@@ -149,7 +249,10 @@ impl ManagedIndex {
         }
         verify_complete_source(&raw["mappings"]["_source"], source)?;
         let source_settings = normalized_settings(&raw["settings"]);
-        let source_was_write_blocked = source_settings.get("blocks.write").is_some_and(enabled);
+        let source_was_write_blocked = previous.map_or_else(
+            || source_settings.get("blocks.write").is_some_and(enabled),
+            |previous| previous.source_was_write_blocked,
+        );
         let batch_size = source_settings
             .get("max_result_window")
             .and_then(unsigned)
@@ -162,24 +265,18 @@ impl ManagedIndex {
             return Err(lifecycle_error(format!("'{new_alias}' is already in use")));
         }
 
+        if let Some(previous) = previous {
+            previous.promotion.verify_copy_target(&self.client).await?;
+        }
         let destination = next_generation(new_alias);
         let (settings, build_settings) = RestoreSettings::prepare(definition, self.client.is_serverless(), false);
-        self.client
-            .create_index(&destination, &Value::Object(build_settings), definition.mappings())
-            .await?;
-        let (guard, build_state) = if blocking {
-            let raw_destination = self.client.get_index_settings(&destination, false).await?;
-            let source_uuid = index_uuid(raw)?.into();
-            let destination_uuid = index_uuid(&raw_destination[&destination])?.into();
-            (
-                PromotionGuard::BlockingUpdate {
-                    source_uuid,
-                    destination_uuid,
-                },
-                Some(raw_destination),
-            )
-        } else {
-            (PromotionGuard::Update, None)
+        let guard = match definition_id {
+            Some(_) => PromotionGuard::BlockingUpdate {
+                source_uuid: index_uuid(raw)?.into(),
+                destination_uuid: String::new(),
+                fenced: true,
+            },
+            None => PromotionGuard::Update,
         };
         let lock = update_lock(source);
         let mut copy = UpdateCopy {
@@ -192,27 +289,62 @@ impl ManagedIndex {
                 guard,
             },
             source_was_write_blocked,
-            block_requested: false,
+            block_requested: previous.is_some() && write_blocked(raw),
             batch_size,
+        };
+        let mut mappings = definition.mappings().clone();
+        if let Some(definition_id) = definition_id {
+            let record = recovery_record(&copy.promotion, source_was_write_blocked, definition_id, None, false);
+            mappings["_meta"] = update_meta(&mappings, record)?;
+        }
+        let destination = &copy.promotion.destination;
+        self.client
+            .create_index(destination, &Value::Object(build_settings), &mappings)
+            .await?;
+        let build_state = if let PromotionGuard::BlockingUpdate { destination_uuid, .. } = &mut copy.promotion.guard {
+            let response = self.client.get_index_settings(destination, false).await?;
+            *destination_uuid = index_uuid(&response[destination])?.into();
+            Some(response)
+        } else {
+            None
         };
         let owner = copy.promotion.owner().expect("managed update has a source owner");
 
-        let claim = self
-            .client
-            .update_aliases(&[
-                add_alias(source, &owner, json!({"is_hidden": true})),
-                add_alias(
-                    &copy.promotion.destination,
-                    &lock,
-                    json!({"is_hidden": true, "is_write_index": true}),
-                ),
-            ])
-            .await;
+        let mut actions = Vec::new();
+        if let (Some(previous), Some(previous_owner)) = (previous, previous_owner) {
+            actions.push(remove_alias(source, &previous_owner));
+            actions.push(remove_alias(&previous.promotion.destination, &lock));
+            if let Some(alias) = previous.promotion.copy_alias() {
+                actions.push(remove_alias(&previous.promotion.destination, &alias));
+                actions.push(add_alias(
+                    &previous.promotion.destination,
+                    &abandoned_marker(&previous.promotion),
+                    json!({"is_hidden": true}),
+                ));
+            }
+        }
+        actions.push(add_alias(source, &owner, json!({"is_hidden": true})));
+        actions.push(add_write_alias(destination, &lock));
+        if let Some(alias) = copy.promotion.copy_alias() {
+            actions.push(add_write_alias(destination, &alias));
+        }
+        let claim = self.client.update_aliases(&actions).await;
         if let Err(error) = claim {
             if matches!(error.status(), Some(400 | 404 | 409)) {
+                if let Err(cleanup) = discard_unclaimed(&self.client, &copy.promotion).await {
+                    return Err(recovery_error(error, cleanup));
+                }
                 return Err(error);
             }
-            return Err(copy.rollback(&self.client, error).await);
+            if previous.is_none() {
+                return Err(copy.rollback(&self.client, error).await);
+            }
+            if copy.promotion.verify_copy_target(&self.client).await.is_err() {
+                return Err(error);
+            }
+        }
+        if previous.is_some() {
+            clean_abandoned(&self.client, &copy.promotion).await?;
         }
 
         let prepared = async {
@@ -224,9 +356,11 @@ impl ManagedIndex {
                 return Err(lifecycle_error(format!("source index '{source}' was replaced")));
             }
             let source_settings = normalized_settings(&current[source]["settings"]);
-            copy.source_was_write_blocked = source_settings.get("blocks.write").is_some_and(enabled);
+            if definition_id.is_none() {
+                copy.source_was_write_blocked = source_settings.get("blocks.write").is_some_and(enabled);
+            }
             let destination = &copy.promotion.destination;
-            if blocking {
+            if definition_id.is_some() {
                 copy.promotion.verify_copy_target(&self.client).await?;
             }
             let response = match build_state {
@@ -239,7 +373,8 @@ impl ManagedIndex {
                 .and_then(Value::as_str)
                 .filter(|pipeline| *pipeline != "_none")
             {
-                let target = if blocking { &lock } else { destination };
+                let copy_alias = copy.promotion.copy_alias();
+                let target = copy_alias.as_ref().unwrap_or(destination);
                 self.client
                     .put_index_settings(target, &json!({"final_pipeline": "_none"}))
                     .await?;
@@ -263,31 +398,31 @@ impl ManagedIndex {
 }
 
 impl UpdateCopy {
-    async fn submit(self, client: &Client) -> Result<IndexUpdateTask, Error> {
+    fn previous(&self) -> PreviousCopy {
+        PreviousCopy {
+            promotion: self.promotion.clone(),
+            source_was_write_blocked: self.source_was_write_blocked,
+        }
+    }
+
+    async fn submit(&self, client: &Client) -> Result<IndexUpdateTask, Error> {
+        let alias = self.promotion.copy_alias();
         let result = client
-            .copy_documents(
+            .copy_to(
                 &self.promotion.sources[0],
-                &self.promotion.destination,
+                alias.as_ref().unwrap_or(&self.promotion.destination),
                 false,
                 Some("_none"),
                 self.batch_size,
+                alias.is_some(),
             )
-            .await;
-        match result {
-            Ok(result) => Ok(IndexUpdateTask {
-                client: client.clone(),
-                promotion: self.promotion,
-                source_was_write_blocked: self.source_was_write_blocked,
-                task: result["task"].as_str().expect("reindex validates the task ID").into(),
-            }),
-            Err(error @ Error::Engine(_))
-                if matches!(error.status(), Some(400 | 401 | 403 | 404)) && error.kind().is_some() =>
-            {
-                Err(self.rollback(client, error).await)
-            }
-            // A connection failure or missing task ID can leave the copy running.
-            Err(error) => Err(error),
-        }
+            .await?;
+        Ok(IndexUpdateTask {
+            client: client.clone(),
+            promotion: self.promotion.clone(),
+            source_was_write_blocked: self.source_was_write_blocked,
+            task: result["task"].as_str().expect("reindex validates the task ID").into(),
+        })
     }
 
     async fn rollback(&self, client: &Client, cause: Error) -> Error {
@@ -299,79 +434,123 @@ impl UpdateCopy {
     }
 }
 
-impl IndexUpdateTask {
-    fn from_record(client: &Client, destination: &IndexMetadata, definition_id: &str) -> Result<(Self, bool), Error> {
+struct UpdateRecord {
+    promotion: Promotion,
+    source_was_write_blocked: bool,
+    task: Option<String>,
+    ready: bool,
+}
+
+impl UpdateRecord {
+    fn read(client: &Client, destination: &IndexMetadata, definition_id: &str) -> Result<Option<Self>, Error> {
         let record = &destination.raw["mappings"]["_meta"][UPDATE_RECORD];
         if record.is_null() {
-            return Err(lifecycle_error("index update has no recorded reindex task"));
+            return Ok(None);
         }
         if record["definition"] != definition_id || record["owns_update_lock"] != true {
             return Err(lifecycle_error(
                 "index update belongs to a different definition or owner",
             ));
         }
-        let mut task = Self::unpack(client.clone(), record)?;
+        let task = match &record["task"] {
+            Value::Null => None,
+            Value::String(task) if !task.is_empty() => Some(task.clone()),
+            _ => return Err(Error::InvalidResponse("invalid recorded reindex task ID")),
+        };
+        let mut promotion = IndexUpdateTask::unpack_promotion(client, record, task.as_deref().unwrap_or_default())?;
         let source_uuid = record["source_uuid"]
             .as_str()
             .filter(|uuid| !uuid.is_empty())
             .ok_or(Error::InvalidResponse("expected update source UUID"))?;
-        let destination_uuid = record["destination_uuid"]
-            .as_str()
-            .filter(|uuid| !uuid.is_empty())
-            .ok_or(Error::InvalidResponse("expected update destination UUID"))?;
+        let fenced = match record["fenced"] {
+            Value::Null => false,
+            Value::Bool(fenced) => fenced,
+            _ => return Err(Error::InvalidResponse("invalid update destination fence")),
+        };
         let ready = record["ready"]
             .as_bool()
             .ok_or(Error::InvalidResponse("expected update copy state"))?;
-        if task.destination() != destination.name || index_uuid(&destination.raw)? != destination_uuid {
+        let destination_uuid = index_uuid(&destination.raw)?;
+        let initial = fenced && task.is_none() && !ready && record["destination_uuid"].is_null();
+        if promotion.destination != destination.name || (!initial && record["destination_uuid"] != destination_uuid) {
             return Err(lifecycle_error("update record refers to a different destination"));
         }
-        task.promotion.guard = PromotionGuard::BlockingUpdate {
+        if (ready || !fenced) && task.is_none() {
+            return Err(Error::InvalidResponse("update record requires a reindex task ID"));
+        }
+        promotion.guard = PromotionGuard::BlockingUpdate {
             source_uuid: source_uuid.into(),
             destination_uuid: destination_uuid.into(),
+            fenced,
         };
-        Ok((task, ready))
+        let source_was_write_blocked = record["source_was_write_blocked"]
+            .as_bool()
+            .ok_or(Error::InvalidResponse("expected original source write block state"))?;
+        Ok(Some(Self {
+            promotion,
+            source_was_write_blocked,
+            task,
+            ready,
+        }))
     }
 
-    fn matches_source(&self, raw: &Value) -> bool {
-        matches!(&self.promotion.guard, PromotionGuard::BlockingUpdate { source_uuid, .. }
-            if raw["settings"]["index"]["uuid"] == *source_uuid)
+    fn previous(&self) -> PreviousCopy {
+        PreviousCopy {
+            promotion: self.promotion.clone(),
+            source_was_write_blocked: self.source_was_write_blocked,
+        }
+    }
+
+    fn into_task(self, client: &Client) -> IndexUpdateTask {
+        IndexUpdateTask {
+            client: client.clone(),
+            promotion: self.promotion,
+            source_was_write_blocked: self.source_was_write_blocked,
+            task: self.task.expect("polling and promotion require a task"),
+        }
+    }
+}
+
+impl IndexUpdateTask {
+    fn previous(&self) -> PreviousCopy {
+        PreviousCopy {
+            promotion: self.promotion.clone(),
+            source_was_write_blocked: self.source_was_write_blocked,
+        }
+    }
+
+    async fn record_with_retry(&self, definition_id: &str, ready: bool) -> Result<(), Error> {
+        match self.record(definition_id, ready).await {
+            Err(error) if lost_reply(&error) => self.record(definition_id, ready).await,
+            result => result,
+        }
     }
 
     async fn record(&self, definition_id: &str, ready: bool) -> Result<(), Error> {
-        let PromotionGuard::BlockingUpdate {
-            source_uuid,
-            destination_uuid,
-        } = &self.promotion.guard
-        else {
-            unreachable!("only blocking updates write a recovery record");
-        };
         let destination = self.promotion.verify_copy_target(&self.client).await?;
-        let mut record = self.pack();
-        record["definition"] = json!(definition_id);
-        record["source_uuid"] = json!(source_uuid);
-        record["destination_uuid"] = json!(destination_uuid);
-        record["ready"] = json!(ready);
-        let mut meta = destination.raw["mappings"]["_meta"]
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        meta.insert(UPDATE_RECORD.into(), record);
-        // The lock disappears atomically at cutover. A late writer must never edit the live mapping.
-        let path = target(&self.promotion.pending_marker(), "_mapping")?;
+        let current = &destination.raw["mappings"]["_meta"][UPDATE_RECORD];
+        if current["task"] == self.task && (current["ready"] == true || !ready) {
+            return Ok(());
+        }
+        let record = recovery_record(
+            &self.promotion,
+            self.source_was_write_blocked,
+            definition_id,
+            Some(&self.task),
+            ready,
+        );
+        let meta = update_meta(&destination.raw["mappings"], record)?;
+        let alias = self
+            .promotion
+            .copy_alias()
+            .expect("only fenced copies record task progress");
+        let path = target(&alias, "_mapping")?;
         let response = self
             .client
             .send(Method::PUT, &path, &[], Body::Json(&json!({"_meta": meta})))
             .await?;
         super::index::acknowledged(response)?;
         Ok(())
-    }
-
-    async fn finish_blocking(&self, definition_id: &str, ready: bool) -> Result<ManagedIndex, Error> {
-        if !ready {
-            while !self.poll(true).await? {}
-            self.record(definition_id, true).await?;
-        }
-        self.promote().await
     }
 
     pub fn source(&self) -> &str {
@@ -388,30 +567,28 @@ impl IndexUpdateTask {
 
     /// Store the task and its cutover state for another process to resume.
     pub fn pack(&self) -> Value {
-        let mut packed = json!({
-            "task": self.task,
-            "source": self.source(),
-            "dest": self.destination(),
-            "old_alias": self.promotion.old_alias,
-            "new_alias": self.promotion.new_alias,
-            "requested_replicas": self.promotion.settings.replicas,
-            "requested_refresh": self.promotion.settings.refresh,
-            "deferred_blocks": self.promotion.settings.blocks,
-            "final_pipeline": self.promotion.settings.final_pipeline,
-            "source_was_write_blocked": self.source_was_write_blocked,
-        });
-        if matches!(
-            self.promotion.guard,
-            PromotionGuard::Update | PromotionGuard::BlockingUpdate { .. }
-        ) {
-            packed["owns_update_lock"] = json!(true);
-        }
+        let mut packed = pack_copy(&self.promotion, self.source_was_write_blocked);
+        packed["task"] = json!(self.task);
         packed
     }
 
     /// Resume an existing reindex task. For tasks started outside a managed update,
     /// block source writes and refresh the source before copying all its documents.
     pub fn unpack(client: Client, packed: &Value) -> Result<Self, Error> {
+        let task = packed["task"]
+            .as_str()
+            .filter(|task| !task.is_empty())
+            .ok_or(Error::InvalidInput("packed update is missing its task ID"))?;
+        let promotion = Self::unpack_promotion(&client, packed, task)?;
+        Ok(Self {
+            client,
+            promotion,
+            source_was_write_blocked: packed["source_was_write_blocked"] == true,
+            task: task.into(),
+        })
+    }
+
+    fn unpack_promotion(client: &Client, packed: &Value, task: &str) -> Result<Promotion, Error> {
         let get_name = |key| -> Result<String, Error> {
             let name = packed[key]
                 .as_str()
@@ -419,10 +596,6 @@ impl IndexUpdateTask {
             literal_name(name)?;
             Ok(name.into())
         };
-        let task = packed["task"]
-            .as_str()
-            .filter(|task| !task.is_empty())
-            .ok_or(Error::InvalidInput("packed update is missing its task ID"))?;
         let source = get_name("source")?;
         let destination = get_name("dest")?;
         let old_alias = get_name("old_alias")?;
@@ -459,23 +632,18 @@ impl IndexUpdateTask {
         };
         let final_pipeline = packed["final_pipeline"].as_str().map(str::to_owned);
         let blocks = deferred_blocks(packed.get("deferred_blocks"))?;
-        Ok(Self {
-            client,
-            promotion: Promotion {
-                sources: vec![source],
-                destination,
-                old_alias,
-                new_alias,
-                settings: RestoreSettings {
-                    replicas,
-                    refresh,
-                    blocks,
-                    final_pipeline,
-                },
-                guard,
+        Ok(Promotion {
+            sources: vec![source],
+            destination,
+            old_alias,
+            new_alias,
+            settings: RestoreSettings {
+                replicas,
+                refresh,
+                blocks,
+                final_pipeline,
             },
-            source_was_write_blocked: packed["source_was_write_blocked"] == true,
-            task: task.into(),
+            guard,
         })
     }
 
@@ -514,6 +682,14 @@ impl IndexUpdateTask {
     }
 
     async fn poll(&self, wait: bool) -> Result<bool, Error> {
+        match self.observe(wait).await? {
+            TaskProgress::Running => Ok(false),
+            TaskProgress::Complete => Ok(true),
+            TaskProgress::Failed(error) => Err(self.rollback(error).await),
+        }
+    }
+
+    async fn observe(&self, wait: bool) -> Result<TaskProgress, Error> {
         let result = self.client.task_status(&self.task, wait).await;
         let result = match result {
             Ok(status) => status,
@@ -521,30 +697,38 @@ impl IndexUpdateTask {
                 if matches!(&error, Error::Engine(engine)
                     if engine.payload["completed"] == true && self.matches_task(&engine.payload)) =>
             {
-                return Err(self.rollback(error).await);
+                return Ok(TaskProgress::Failed(error));
             }
             Err(error) if wait && (error.kind() == Some("timeout_exception") || error.status() == Some(408)) => {
-                return Ok(false);
+                return Ok(TaskProgress::Running);
             }
             Err(error) => return Err(error),
         };
         if result["completed"] == false {
-            return Ok(false);
+            return Ok(TaskProgress::Running);
         }
         if !self.matches_task(&result) {
             return Err(lifecycle_error(
                 "completed reindex task does not match the packed physical indices",
             ));
         }
-        if let Err(error) = assert_copied(&result["response"]) {
-            return Err(self.rollback(error).await);
+        let response = &result["response"];
+        if self.promotion.copy_alias().is_some()
+            && (response["failures"].as_array().is_none() || response["timed_out"].as_bool().is_none())
+        {
+            return Err(Error::InvalidResponse("completed reindex task has no result"));
         }
-        Ok(true)
+        Ok(match assert_copied(response) {
+            Ok(()) => TaskProgress::Complete,
+            Err(error) => TaskProgress::Failed(error),
+        })
     }
 
     fn matches_task(&self, status: &Value) -> bool {
         let task = &status["task"];
-        let expected = format!("reindex from [{}] to [{}]", self.source(), self.destination());
+        let alias = self.promotion.copy_alias();
+        let destination = alias.as_deref().unwrap_or_else(|| self.destination());
+        let expected = format!("reindex from [{}] to [{destination}]", self.source());
         task["action"] == "indices:data/write/reindex"
             && task["description"].as_str().is_some_and(|description| {
                 // Elasticsearch 7 appends its default document type to the destination.
@@ -559,7 +743,9 @@ impl IndexUpdateTask {
             }
             let target = if matches!(self.promotion.guard, PromotionGuard::BlockingUpdate { .. }) {
                 self.promotion.verify_copy_target(&self.client).await?;
-                self.promotion.pending_marker()
+                self.promotion
+                    .copy_alias()
+                    .unwrap_or_else(|| self.promotion.pending_marker())
             } else {
                 self.destination().to_owned()
             };
@@ -693,6 +879,150 @@ impl IndexUpdateTask {
     }
 }
 
+fn pack_copy(promotion: &Promotion, source_was_write_blocked: bool) -> Value {
+    let mut packed = json!({
+        "source": promotion.sources[0],
+        "dest": promotion.destination,
+        "old_alias": promotion.old_alias,
+        "new_alias": promotion.new_alias,
+        "requested_replicas": promotion.settings.replicas,
+        "requested_refresh": promotion.settings.refresh,
+        "deferred_blocks": promotion.settings.blocks,
+        "final_pipeline": promotion.settings.final_pipeline,
+        "source_was_write_blocked": source_was_write_blocked,
+    });
+    if matches!(
+        promotion.guard,
+        PromotionGuard::Update | PromotionGuard::BlockingUpdate { .. }
+    ) {
+        packed["owns_update_lock"] = json!(true);
+    }
+    packed
+}
+
+fn recovery_record(
+    promotion: &Promotion,
+    source_was_write_blocked: bool,
+    definition_id: &str,
+    task: Option<&str>,
+    ready: bool,
+) -> Value {
+    let PromotionGuard::BlockingUpdate {
+        source_uuid,
+        destination_uuid,
+        fenced,
+    } = &promotion.guard
+    else {
+        unreachable!("only blocking updates write a recovery record");
+    };
+    let mut record = pack_copy(promotion, source_was_write_blocked);
+    record["definition"] = json!(definition_id);
+    record["source_uuid"] = json!(source_uuid);
+    record["fenced"] = json!(fenced);
+    record["ready"] = json!(ready);
+    if let Some(task) = task {
+        record["task"] = json!(task);
+        record["destination_uuid"] = json!(destination_uuid);
+    }
+    record
+}
+
+fn update_meta(mapping: &Value, record: Value) -> Result<Value, Error> {
+    let mut meta = match &mapping["_meta"] {
+        Value::Null => serde_json::Map::new(),
+        Value::Object(meta) => meta.clone(),
+        _ => return Err(Error::InvalidInput("expected an index mapping metadata object")),
+    };
+    meta.insert(UPDATE_RECORD.into(), record);
+    Ok(Value::Object(meta))
+}
+
+fn matches_source(promotion: &Promotion, raw: &Value) -> bool {
+    matches!(&promotion.guard, PromotionGuard::BlockingUpdate { source_uuid, .. }
+        if raw["settings"]["index"]["uuid"] == *source_uuid)
+}
+
+fn add_write_alias(index: &str, alias: &str) -> super::AliasAction {
+    add_alias(index, alias, json!({"is_hidden": true, "is_write_index": true}))
+}
+
+fn abandoned_marker(promotion: &Promotion) -> String {
+    let PromotionGuard::BlockingUpdate { source_uuid, .. } = &promotion.guard else {
+        unreachable!("only blocking updates replace copy destinations");
+    };
+    marker(".sigmie-update-abandoned", source_uuid)
+}
+
+async fn discard_unclaimed(client: &Client, promotion: &Promotion) -> Result<(), Error> {
+    let PromotionGuard::BlockingUpdate { destination_uuid, .. } = &promotion.guard else {
+        return Ok(());
+    };
+    let Some(index) = client.resolve_index(&promotion.destination).await? else {
+        return Ok(());
+    };
+    if index.name == promotion.destination
+        && index_uuid(&index.raw)? == destination_uuid
+        && index.raw["aliases"].as_object().is_some_and(serde_json::Map::is_empty)
+    {
+        client.remove_deleted_index(&index.name).await?;
+    }
+    Ok(())
+}
+
+async fn clean_abandoned(client: &Client, promotion: &Promotion) -> Result<(), Error> {
+    let abandoned = abandoned_marker(promotion);
+    let Some(indices) = client.get_index(&abandoned).await? else {
+        return Ok(());
+    };
+    for (name, raw) in decode_indices(indices)? {
+        let record = &raw["mappings"]["_meta"][UPDATE_RECORD];
+        let uuid = index_uuid(&raw)?;
+        let aliases = raw["aliases"].as_object();
+        if record["fenced"] != true
+            || record["dest"] != name
+            || record["source"] != promotion.sources[0]
+            || !matches!(&promotion.guard, PromotionGuard::BlockingUpdate { source_uuid, .. }
+                if record["source_uuid"] == *source_uuid)
+            || (!record["destination_uuid"].is_null() && record["destination_uuid"] != uuid)
+            || !aliases.is_some_and(|aliases| {
+                aliases.len() == 1
+                    && aliases
+                        .get(&abandoned)
+                        .is_some_and(|options| options["is_hidden"] == true)
+            })
+        {
+            return Err(lifecycle_error("abandoned update destination changed before cleanup"));
+        }
+        // The atomic transfer revoked its write alias. Even a late copy cannot recreate it.
+        client.remove_deleted_index(&name).await?;
+    }
+    Ok(())
+}
+
+fn submission_rejected(error: &Error) -> bool {
+    matches!(error, Error::InvalidInput(_))
+        || matches!(error.status(), Some(401 | 403))
+        || (matches!(error, Error::Engine(_)) && matches!(error.status(), Some(400 | 404)) && error.kind().is_some())
+}
+
+fn task_result_missing(error: &Error) -> bool {
+    (error.status() == Some(404)
+        && matches!(
+            error.kind(),
+            None | Some("resource_not_found_exception" | "task_not_found_exception")
+        ))
+        || matches!(error, Error::InvalidResponse(_))
+        || (error.status().is_some_and(|status| (200..300).contains(&status)) && lost_reply(error))
+}
+
+fn lost_reply(error: &Error) -> bool {
+    matches!(error, Error::Transport(_) if error.status().is_none())
+        || matches!(error, Error::InvalidResponse(_))
+        || matches!(error, Error::Engine(engine) if engine.payload["acknowledged"] == false)
+        || matches!(error.kind(), Some("invalid_json_response" | "invalid_gzip_response"))
+        || matches!(error.status(), Some(408 | 502..=504))
+}
+
 fn pending_metadata_restore(index: &Value) -> bool {
     let record = &index["mappings"]["_meta"][UPDATE_RECORD];
     record["ready"] == true
@@ -757,13 +1087,14 @@ async fn release_update(client: &Client, promotion: &Promotion, unblock: bool) -
                 result => result?,
             }
         }
-        match client
-            .update_aliases(&[
-                remove_alias(source, &owner),
-                remove_alias(&promotion.destination, &lock),
-            ])
-            .await
-        {
+        let mut actions = vec![
+            remove_alias(source, &owner),
+            remove_alias(&promotion.destination, &lock),
+        ];
+        if let Some(alias) = promotion.copy_alias() {
+            actions.push(remove_alias(&promotion.destination, &alias));
+        }
+        match client.update_aliases(&actions).await {
             Err(error)
                 if matches!(
                     error.kind(),

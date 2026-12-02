@@ -1322,6 +1322,7 @@ async fn synchronous_update_rejects_an_alias_reassigned_after_cutover() {
     let mut owner = String::new();
     let mut destination = String::new();
     let mut lock = String::new();
+    let mut copy_alias = String::new();
     let mut blocked = false;
     let mut polls = 0;
     let mut promoted = false;
@@ -1348,10 +1349,11 @@ async fn synchronous_update_rejects_an_alias_reassigned_after_cutover() {
             ("POST", "/_aliases") if owner.is_empty() => {
                 owner = request.json()["actions"][0]["add"]["alias"].as_str().unwrap().into();
                 lock = request.json()["actions"][1]["add"]["alias"].as_str().unwrap().into();
+                copy_alias = request.json()["actions"][2]["add"]["alias"].as_str().unwrap().into();
                 ack
             }
             ("GET", path) if path == format!("/{lock}") => {
-                json!({destination.clone():{"aliases":{lock.clone():{"is_hidden":true,"is_write_index":true}},"mappings":{},"settings":{"index":{"uuid":"destination-uuid"}}}})
+                json!({destination.clone():{"aliases":{lock.clone():{"is_hidden":true,"is_write_index":true},copy_alias.clone():{"is_hidden":true,"is_write_index":true}},"mappings":{},"settings":{"index":{"uuid":"destination-uuid"}}}})
             }
             ("GET", path) if path == format!("/{destination}/_settings") => {
                 json!({destination.clone():{"settings":{"index":{"uuid":"destination-uuid"}}}})
@@ -1364,6 +1366,8 @@ async fn synchronous_update_rejects_an_alias_reassigned_after_cutover() {
             ("POST", "/source/_refresh") => json!({"_shards":{"failed":0}}),
             ("POST", "/_reindex") => {
                 assert!(request.line.contains("wait_for_completion=false"));
+                assert!(request.line.contains("require_alias=true"));
+                assert_eq!(request.json()["dest"]["index"], copy_alias);
                 json!({"task":"node:4"})
             }
             ("GET", "/_tasks/node%3A4") => {
@@ -1376,14 +1380,20 @@ async fn synchronous_update_rejects_an_alias_reassigned_after_cutover() {
                         "completed":true,
                         "task":{
                             "action":"indices:data/write/reindex",
-                            "description":format!("reindex from [source] to [{destination}]"),
+                            "description":format!("reindex from [source] to [{copy_alias}]"),
                         },
                         "response":{"failures":[],"timed_out":false},
                     })
                 }
             }
             ("POST", "/_aliases") => {
-                assert_eq!(request.json()["actions"][3]["add"]["index"], destination);
+                assert!(
+                    request.json()["actions"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|action| action["add"]["alias"] == "movies" && action["add"]["index"] == destination)
+                );
                 promoted = true;
                 ack
             }

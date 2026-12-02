@@ -33,6 +33,10 @@ For a keyword search, `search.request().await?` builds the request locally. On a
 
 A recoverable parser error, such as a filter on an unknown field, accompanies the hits in `results.diagnostics()`. Call `search.request().await?.strict()?` to reject these errors before sending a query. Transport and engine failures return `Err` from `get()`.
 
+To update an index definition, call `catalog.update().await?`. Sigmie keeps the source write-blocked while it copies documents and switches the alias. If the reindex acknowledgement or task result is lost, Sigmie can replace the interrupted copy with a fresh generation. After an interrupted process or a persistent connection error, call `update()` again with the same definition.
+
+Sigmie deletes abandoned destinations that used an attempt-specific write alias. It retains abandoned destinations from older updates that copied to a physical index name, because a task may still target that name.
+
 | To | Start with |
 | --- | --- |
 | Write indexed documents | [`catalog.collect()`](src/engine/collection.rs). [Collection tests](tests/collection.rs) |

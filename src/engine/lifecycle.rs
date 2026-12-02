@@ -404,6 +404,7 @@ pub(super) enum PromotionGuard {
     BlockingUpdate {
         source_uuid: String,
         destination_uuid: String,
+        fenced: bool,
     },
     ExternalUpdate {
         owner: String,
@@ -436,6 +437,20 @@ impl Promotion {
             PromotionGuard::BlockingUpdate { .. } => Some(blocking_source_marker(&self.destination)),
             PromotionGuard::ExternalUpdate { owner } => Some(owner.clone()),
             PromotionGuard::Rebuild { .. } => None,
+        }
+    }
+
+    pub(super) fn copy_alias(&self) -> Option<String> {
+        match &self.guard {
+            PromotionGuard::BlockingUpdate {
+                destination_uuid,
+                fenced: true,
+                ..
+            } => Some(marker(
+                ".sigmie-update-copy",
+                &format!("{}\0{destination_uuid}", self.destination),
+            )),
+            _ => None,
         }
     }
 
@@ -485,6 +500,9 @@ impl Promotion {
             }
         }
         actions.push(remove_alias(&self.destination, &self.pending_marker()));
+        if let Some(copy_alias) = self.copy_alias() {
+            actions.push(remove_alias(&self.destination, &copy_alias));
+        }
         actions.push(add_alias(&self.destination, &self.new_alias, options));
         if matches!(self.guard, PromotionGuard::BlockingUpdate { .. }) {
             actions.push(add_alias(
@@ -504,6 +522,7 @@ impl Promotion {
         let mut index = if let PromotionGuard::BlockingUpdate {
             source_uuid,
             destination_uuid,
+            ..
         } = &self.guard
         {
             let mut index = self.promoted_destination(client, destination_uuid).await?;
@@ -581,10 +600,15 @@ impl Promotion {
         let aliases = target.raw["aliases"]
             .as_object()
             .ok_or(Error::InvalidResponse("expected update destination aliases"))?;
-        if aliases.len() != 1
-            || !aliases
-                .get(&self.pending_marker())
+        let write_alias = |alias: &str| {
+            aliases
+                .get(alias)
                 .is_some_and(|options| options["is_write_index"] == true && options["is_hidden"] == true)
+        };
+        let copy_alias = self.copy_alias();
+        if aliases.len() != 1 + usize::from(copy_alias.is_some())
+            || !write_alias(&self.pending_marker())
+            || copy_alias.is_some_and(|alias| !write_alias(&alias))
         {
             return Err(lifecycle_error("update destination has different alias ownership"));
         }
