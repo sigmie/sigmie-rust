@@ -19,10 +19,7 @@ impl Mappings {
         }
         let analysis = Analysis::from_settings(raw)?;
         let mut properties = Properties::from_raw(&mapping["properties"]);
-        if analysis
-            .component(Component::Analyzer, "default_search")
-            .is_some()
-        {
+        if analysis.component(Component::Analyzer, "default_search").is_some() {
             fn restore_default_search(properties: &mut Properties) {
                 for field in &mut properties.0 {
                     if matches!(field.ty(), "text" | "search_as_you_type") {
@@ -53,17 +50,12 @@ impl Mappings {
                 }) else {
                     continue;
                 };
-                let Some(sources) = sources
-                    .iter()
-                    .map(Value::as_str)
-                    .collect::<Option<Vec<_>>>()
-                else {
+                let Some(sources) = sources.iter().map(Value::as_str).collect::<Option<Vec<_>>>() else {
                     continue;
                 };
                 if let Some(fields) = properties.container_mut(parent) {
                     if let Some(field) = fields.0.iter_mut().find(|field| field.name == name) {
-                        field.combo_sources =
-                            Some(sources.into_iter().map(str::to_owned).collect());
+                        field.combo_sources = Some(sources.into_iter().map(str::to_owned).collect());
                     } else {
                         fields.insert(Field::combo(name, sources));
                     }
@@ -72,16 +64,21 @@ impl Mappings {
         }
         let mut raw = mapping.clone();
         if definitions["version"] == 1
-            && let Some(fields) = raw.pointer_mut("/_meta/_sigmie_fields/fields")
+            && let Some(fields) = raw
+                .pointer_mut("/_meta/_sigmie_fields/fields")
                 .and_then(Value::as_array_mut)
         {
             let previous_count = fields.len();
             fields.retain(|definition| {
                 !definition["combo"].is_object()
-                    || definition["path"].as_str().is_none_or(|path| properties.resolve(path).is_some())
+                    || definition["path"]
+                        .as_str()
+                        .is_none_or(|path| properties.resolve(path).is_some())
             });
             if previous_count > 0 && fields.is_empty() {
-                raw["_meta"].as_object_mut().expect("metadata is an object")
+                raw["_meta"]
+                    .as_object_mut()
+                    .expect("metadata is an object")
                     .remove("_sigmie_fields");
             }
         }

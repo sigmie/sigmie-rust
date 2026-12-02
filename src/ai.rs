@@ -83,47 +83,30 @@ impl<'a> IndexTools<'a> {
             Some(
                 parse_filter(self.index.properties(), filters)
                     .and_then(|parsed| parsed.strict())
-                    .map_err(|error| {
-                        Error::Validation(format!("Invalid index tool scope: {error}"))
-                    })?,
+                    .map_err(|error| Error::Validation(format!("Invalid index tool scope: {error}")))?,
             )
         };
         Ok(self)
     }
 
-    pub fn with_default_fields(
-        mut self,
-        fields: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
+    pub fn with_default_fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.default_fields = fields.into_iter().map(Into::into).collect();
         self
     }
 
     /// Withhold these literal field paths and their descendants.
-    pub fn with_private_fields(
-        mut self,
-        fields: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
-        self.private_fields
-            .extend(fields.into_iter().map(Into::into));
+    pub fn with_private_fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.private_fields.extend(fields.into_iter().map(Into::into));
         self
     }
 
-    pub fn with_field_description(
-        mut self,
-        path: impl Into<String>,
-        description: impl Into<String>,
-    ) -> Self {
-        self.field_descriptions
-            .insert(path.into(), description.into());
+    pub fn with_field_description(mut self, path: impl Into<String>, description: impl Into<String>) -> Self {
+        self.field_descriptions.insert(path.into(), description.into());
         self
     }
 
     /// Customize decoded facet values for public fields.
-    pub fn with_facet_formatter(
-        mut self,
-        formatter: impl Fn(&str, Value) -> Value + Send + Sync + 'a,
-    ) -> Self {
+    pub fn with_facet_formatter(mut self, formatter: impl Fn(&str, Value) -> Value + Send + Sync + 'a) -> Self {
         self.facet_formatter = Some(Box::new(formatter));
         self
     }
@@ -186,19 +169,13 @@ impl<'a> IndexTools<'a> {
                         "Elasticsearch timed out before completing the search.".into()
                     }
                     Error::Engine(error)
-                        if self.scope.is_none()
-                            && self
-                                .private_fields
-                                .iter()
-                                .all(|field| field == "_embeddings") =>
+                        if self.scope.is_none() && self.private_fields.iter().all(|field| field == "_embeddings") =>
                     {
                         error
                             .reason
                             .as_deref()
                             .or_else(|| error.payload["error"].as_str())
-                            .map(|reason| {
-                                reason.split("at [Source:").next().unwrap_or(reason).trim()
-                            })
+                            .map(|reason| reason.split("at [Source:").next().unwrap_or(reason).trim())
                             .filter(|reason| !reason.is_empty())
                             .unwrap_or("Elasticsearch could not complete the search.")
                             .into()
@@ -214,12 +191,9 @@ impl<'a> IndexTools<'a> {
     }
 
     fn is_private(&self, path: &str) -> bool {
-        self.private_fields.iter().any(|field| {
-            path == field
-                || path
-                    .strip_prefix(field)
-                    .is_some_and(|suffix| suffix.starts_with('.'))
-        })
+        self.private_fields
+            .iter()
+            .any(|field| path == field || path.strip_prefix(field).is_some_and(|suffix| suffix.starts_with('.')))
     }
 
     fn ensure_public(&self, path: &str) -> Result<(), Error> {
@@ -295,12 +269,8 @@ impl<'a> IndexTools<'a> {
             .filter(|token| !token.is_empty())
         {
             let (path, size) = token.split_once(':').unwrap_or((token, "100"));
-            let valid =
-                metadata::valid_path(path) && size.bytes().all(|byte| byte.is_ascii_digit());
-            let size = size
-                .parse::<usize>()
-                .ok()
-                .filter(|size| (1..=100).contains(size));
+            let valid = metadata::valid_path(path) && size.bytes().all(|byte| byte.is_ascii_digit());
+            let size = size.parse::<usize>().ok().filter(|size| (1..=100).contains(size));
             let (true, Some(size)) = (valid, size) else {
                 return Err(Error::Validation(format!(
                     "Invalid matches entry '{token}'. Use a nested path, optionally with ':size' from 1 to 100, e.g. 'sections.text:5'."
@@ -320,10 +290,7 @@ impl<'a> IndexTools<'a> {
             .map(|hit| {
                 let mut source = self.clean_source(hit["_source"].clone(), "");
                 source["_id"] = hit["_id"].clone();
-                source
-                    .as_object_mut()
-                    .expect("source is an object")
-                    .remove("_matches");
+                source.as_object_mut().expect("source is an object").remove("_matches");
                 if let Some(matches) = hit["_matches"].as_object() {
                     let matches = matches
                         .iter()
@@ -388,29 +355,20 @@ impl<'a> IndexTools<'a> {
         let mut search = self.scoped_search(args);
         search.query("");
         search.size = ids_in_order.len();
-        search
-            .filter_clauses
-            .push(json!({"ids":{"values":ids_in_order}}));
+        search.filter_clauses.push(json!({"ids":{"values":ids_in_order}}));
         let (_, mut formatted) = self.run_search(&search).await?;
         let mut hits = formatted["hits"]
             .take()
             .as_array_mut()
             .map(std::mem::take)
             .unwrap_or_default();
-        hits.retain(|hit| {
-            hit["_id"]
-                .as_str()
-                .is_some_and(|id| positions.contains_key(id))
-        });
-        hits.sort_by_key(|hit| {
-            hit["_id"]
-                .as_str()
-                .and_then(|id| positions.get(id))
-                .copied()
-        });
-        Ok(Value::Array(hits.into_iter().map(|hit| {
-            json!({"_id":hit["_id"], "_source":self.clean_source(hit["_source"].clone(), "")})
-        }).collect()))
+        hits.retain(|hit| hit["_id"].as_str().is_some_and(|id| positions.contains_key(id)));
+        hits.sort_by_key(|hit| hit["_id"].as_str().and_then(|id| positions.get(id)).copied());
+        Ok(Value::Array(
+            hits.into_iter()
+                .map(|hit| json!({"_id":hit["_id"], "_source":self.clean_source(hit["_source"].clone(), "")}))
+                .collect(),
+        ))
     }
 
     async fn sample(&self, args: &Value) -> Result<Value, Error> {
@@ -424,9 +382,12 @@ impl<'a> IndexTools<'a> {
         if let Some(scope) = &self.scope {
             collection = collection.filter_query(scope.clone())?;
         }
-        let rows = collection.random(limit).await?.into_iter().map(|Document { id, source, .. }| {
-            json!({"_id":id, "_source":self.clean_source(source, "")})
-        }).collect();
+        let rows = collection
+            .random(limit)
+            .await?
+            .into_iter()
+            .map(|Document { id, source, .. }| json!({"_id":id, "_source":self.clean_source(source, "")}))
+            .collect();
         Ok(Value::Array(rows))
     }
 
@@ -474,16 +435,8 @@ impl<'a> IndexTools<'a> {
         self.execute(search, &request).await
     }
 
-    async fn execute(
-        &self,
-        search: &Search<'_>,
-        request: &Value,
-    ) -> Result<(SearchResponse, Value), Error> {
-        let response = self
-            .index
-            .client()
-            .search(self.index.name(), request)
-            .await?;
+    async fn execute(&self, search: &Search<'_>, request: &Value) -> Result<(SearchResponse, Value), Error> {
+        let response = self.index.client().search(self.index.name(), request).await?;
         let formatted = search
             .format_response(response.raw(), None, response.status())
             .map_err(Error::Validation)?;
@@ -501,9 +454,7 @@ impl<'a> IndexTools<'a> {
 
 fn sanitize(tools: &IndexTools<'_>, value: &mut Value, path: &str) {
     match value {
-        Value::Array(values) => values
-            .iter_mut()
-            .for_each(|value| sanitize(tools, value, path)),
+        Value::Array(values) => values.iter_mut().for_each(|value| sanitize(tools, value, path)),
         Value::Object(fields) => fields.retain(|name, value| {
             let path = if path.is_empty() {
                 name.clone()
@@ -547,11 +498,7 @@ fn text(value: &Value) -> String {
 fn integer(value: &Value, default: i64) -> i64 {
     value
         .as_i64()
-        .or_else(|| {
-            value
-                .as_u64()
-                .map(|value| i64::try_from(value).unwrap_or(i64::MAX))
-        })
+        .or_else(|| value.as_u64().map(|value| i64::try_from(value).unwrap_or(i64::MAX)))
         .or_else(|| value.as_f64().map(|value| value as i64))
         .or_else(|| value.as_str().and_then(|value| value.trim().parse().ok()))
         .unwrap_or(default)

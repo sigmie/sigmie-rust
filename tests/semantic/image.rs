@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use serde_json::json;
 use sigmie::{
     engine::Engine,
-    semantic::{EmbedInput, EmbeddingMode, EmbeddingProvider, FieldKind, ImageSource, SemanticField, VectorField, fetch_image},
+    semantic::{
+        EmbedInput, EmbeddingMode, EmbeddingProvider, FieldKind, ImageSource, SemanticField, VectorField, fetch_image,
+    },
 };
 
 use super::fakes::{FakeEmbeddings, vector};
@@ -58,11 +60,7 @@ async fn deterministic_multimodal_documents_search_on_both_engines() {
         Field::new("photo", "image"),
         Field::new("gallery", "image"),
         Field::new("raw_photo", "image"),
-        Field::container(
-            "items",
-            "nested",
-            Properties::new([Field::new("thumbnail", "image")]),
-        ),
+        Field::container("items", "nested", Properties::new([Field::new("thumbnail", "image")])),
     ]);
     let mut image = VectorField::accuracy(1, 32).unwrap();
     image.api = Some("clip-document".into());
@@ -89,14 +87,9 @@ async fn deterministic_multimodal_documents_search_on_both_engines() {
         (Engine::OpenSearch, "SIGMIE_TEST_OPENSEARCH"),
     ] {
         let client = Client::new(&std::env::var(env).unwrap(), engine).unwrap();
-        let stamps = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let stamps = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let index = format!("sigmie-provider-images-{}-{stamps}", std::process::id());
-        let mut body = Analysis::default()
-            .try_index_body_for(&props, 1, 0, engine)
-            .unwrap();
+        let mut body = Analysis::default().try_index_body_for(&props, 1, 0, engine).unwrap();
         body["mappings"]["properties"]["_embeddings"] = embedding_mapping(&fields, engine).unwrap();
         if engine == Engine::OpenSearch {
             body["settings"]["knn"] = json!(true);
@@ -119,8 +112,11 @@ async fn deterministic_multimodal_documents_search_on_both_engines() {
                 "gallery":[red_car,sports],"items":[{"thumbnail":red_car}],
                 "description":"Red sports car automobile", "in_stock":true,"price":89.99}))
                 .with_id("car"),
-                Document::new(json!({"title":"Royal crown queen","photo":queen,"description":"chess royal monarch",
-                    "in_stock":false,"price":199.99})).with_id("queen"),
+                Document::new(
+                    json!({"title":"Royal crown queen","photo":queen,"description":"chess royal monarch",
+                    "in_stock":false,"price":199.99}),
+                )
+                .with_id("queen"),
                 Document::new(json!({"title":"Pixel","photo":base64})).with_id("encoded"),
             ])
             .await
@@ -151,11 +147,7 @@ async fn deterministic_multimodal_documents_search_on_both_engines() {
             .unwrap();
         let repeated = collection.get("repeated").await.unwrap().unwrap();
         let name = fields[0].vectors[0].name(&FieldKind::Text);
-        assert!(
-            name.starts_with("m")
-                && name.contains("_efc")
-                && name.contains("_dims32_cosine_concat")
-        );
+        assert!(name.starts_with("m") && name.contains("_efc") && name.contains("_dims32_cosine_concat"));
         assert_eq!(
             stored[1].source["_embeddings"]["title"][&name],
             repeated.source["_embeddings"]["title"][&name]
@@ -174,37 +166,21 @@ async fn deterministic_multimodal_documents_search_on_both_engines() {
             ("clip-query".into(), &search_clips as &dyn EmbeddingProvider),
         ]);
         let mut queries = vec![
-            (
-                SemanticInput::Image(pirate.to_owned()),
-                "photo",
-                Some("pirate"),
-            ),
+            (SemanticInput::Image(pirate.to_owned()), "photo", Some("pirate")),
             (
                 SemanticInput::Text("pirates adventure sailing".into()),
                 "photo",
                 Some("pirate"),
             ),
-            (
-                SemanticInput::Text("fast car racing".into()),
-                "title",
-                Some("car"),
-            ),
+            (SemanticInput::Text("fast car racing".into()), "title", Some("car")),
             (
                 SemanticInput::Image(pirate.to_owned()),
                 "items.thumbnail",
                 Some("pirate"),
             ),
             (SemanticInput::Image(pirate.to_owned()), "raw_photo", None),
-            (
-                SemanticInput::Image(pirate.to_owned()),
-                "gallery",
-                Some("pirate"),
-            ),
-            (
-                SemanticInput::Text("royal chess".into()),
-                "photo",
-                Some("queen"),
-            ),
+            (SemanticInput::Image(pirate.to_owned()), "gallery", Some("pirate")),
+            (SemanticInput::Text("royal chess".into()), "photo", Some("queen")),
         ];
         let direct = search_clips
             .embed(&EmbedInput::new(pirate, Some(32)), EmbeddingMode::Query)
@@ -216,27 +192,17 @@ async fn deterministic_multimodal_documents_search_on_both_engines() {
             let mut query = SemanticQuery::new(input);
             query.fields = Some(vec![field.into()]);
             let plan = vectors
-                .make_request(
-                    &request,
-                    &fields,
-                    &[query],
-                    &apis,
-                    &mut HashMap::new(),
-                    false,
-                )
+                .make_request(&request, &fields, &[query], &apis, &mut HashMap::new(), false)
                 .await
                 .unwrap();
             let response = client.search(&index, &plan).await.unwrap();
             results.push((
                 field,
-                response.raw()["hits"]["hits"][0]["_id"]
-                    .as_str()
-                    .map(str::to_owned),
+                response.raw()["hits"]["hits"][0]["_id"].as_str().map(str::to_owned),
                 expected,
             ));
         }
-        let mut multimodal =
-            SemanticQuery::new(SemanticInput::Text("sailing pirates treasure".into()));
+        let mut multimodal = SemanticQuery::new(SemanticInput::Text("sailing pirates treasure".into()));
         multimodal.fields = Some(vec![
             "photo".into(),
             "title".into(),
@@ -244,14 +210,7 @@ async fn deterministic_multimodal_documents_search_on_both_engines() {
             "searchable".into(),
         ]);
         let body = vectors
-            .make_request(
-                &request,
-                &fields,
-                &[multimodal],
-                &apis,
-                &mut HashMap::new(),
-                false,
-            )
+            .make_request(&request, &fields, &[multimodal], &apis, &mut HashMap::new(), false)
             .await
             .unwrap();
         let mixed = client.search(&index, &body).await.unwrap();
@@ -264,14 +223,7 @@ async fn deterministic_multimodal_documents_search_on_both_engines() {
         let mut product = SemanticQuery::new(SemanticInput::Text("Ferrari automobile".into()));
         product.fields = Some(vec!["photo".into()]);
         let body = vectors
-            .make_request(
-                &request,
-                &fields,
-                &[product],
-                &apis,
-                &mut HashMap::new(),
-                false,
-            )
+            .make_request(&request, &fields, &[product], &apis, &mut HashMap::new(), false)
             .await
             .unwrap();
         let recommended = client.search(&index, &body).await.unwrap();
@@ -318,10 +270,7 @@ async fn image_preprocessing_is_independent_of_base64_form() {
     pixels.write_to(&mut raw, ImageFormat::Png).unwrap();
     let data = raw.into_inner();
     let thumb = resize_image(&data, 224).unwrap();
-    assert_eq!(
-        image::load_from_memory(&thumb).unwrap().dimensions(),
-        (224, 112)
-    );
+    assert_eq!(image::load_from_memory(&thumb).unwrap().dimensions(), (224, 112));
     let payload = general_purpose::STANDARD.encode(&data);
     let model = FakeEmbeddings::new(32, 8, true);
     for header in [
@@ -348,14 +297,8 @@ async fn supported_image_sources_reject_invalid_local_content() {
     use sigmie::semantic::SemanticError;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "sigmie-native-image-{}-{stamp}.gif",
-        std::process::id()
-    ));
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let path = std::env::temp_dir().join(format!("sigmie-native-image-{}-{stamp}.gif", std::process::id()));
     let gif = general_purpose::STANDARD
         .decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
         .unwrap();
@@ -370,16 +313,10 @@ async fn supported_image_sources_reject_invalid_local_content() {
         .unwrap();
     assert_eq!(stored, vector("data image", 32));
     std::fs::write(&path, "not an image").unwrap();
-    assert!(matches!(
-        fetch_image(source).await,
-        Err(SemanticError::Image(_))
-    ));
+    assert!(matches!(fetch_image(source).await, Err(SemanticError::Image(_))));
     std::fs::remove_file(&path).unwrap();
     for invalid in [source, "not-a-url-base64-or-file"] {
-        assert!(matches!(
-            fetch_image(invalid).await,
-            Err(SemanticError::Image(_))
-        ));
+        assert!(matches!(fetch_image(invalid).await, Err(SemanticError::Image(_))));
     }
 }
 
@@ -394,14 +331,8 @@ async fn image_tls_certificate_verification_cannot_be_bypassed() {
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
 
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "sigmie-provider-tls-{}-{stamp}",
-        std::process::id()
-    ));
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("sigmie-provider-tls-{}-{stamp}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let generated = Command::new("openssl")
         .current_dir(&dir)
@@ -493,18 +424,16 @@ async fn image_helpers_reject_http_errors_and_non_image_content() {
             let (mut client, _) = socket.accept().unwrap();
             let received = crate::loopback::read_request(&mut client);
             assert_eq!(received.line, format!("GET {request} HTTP/1.1"));
-            write!(client,"HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\nhtml").unwrap();
+            write!(
+                client,
+                "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\nhtml"
+            )
+            .unwrap();
         }
     });
-    let missing = fetch_image(&format!("http://{address}/missing"))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(missing,SemanticError::Transport(error) if error.status().is_some_and(|code|code==404))
-    );
-    let invalid = fetch_image(&format!("http://{address}/html"))
-        .await
-        .unwrap_err();
+    let missing = fetch_image(&format!("http://{address}/missing")).await.unwrap_err();
+    assert!(matches!(missing,SemanticError::Transport(error) if error.status().is_some_and(|code|code==404)));
+    let invalid = fetch_image(&format!("http://{address}/html")).await.unwrap_err();
     assert!(matches!(invalid, SemanticError::Image(_)));
     worker.join().unwrap();
 }

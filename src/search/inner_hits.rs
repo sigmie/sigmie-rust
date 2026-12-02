@@ -17,23 +17,22 @@ impl InnerHits {
                     group["items"].as_array().map(Vec::as_slice).unwrap_or_default(),
                 );
             }
-            let Some((parent, _)) = path.rsplit_once('.') else { return (0, &[]); };
+            let Some((parent, _)) = path.rsplit_once('.') else {
+                return (0, &[]);
+            };
             path = parent;
         }
     }
 
     /// Return the matched paths in the order they were requested.
     pub fn matching_paths<'a>(&'a self, hit: &'a Value) -> impl Iterator<Item = &'a str> {
-        self.paths.iter().map(|(path, _, _)| path.as_str())
+        self.paths
+            .iter()
+            .map(|(path, _, _)| path.as_str())
             .filter(|path| hit["_matches"].get(path).is_some())
     }
 
-    pub fn request(
-        &mut self,
-        props: &Properties,
-        fields: &[&str],
-        size: usize,
-    ) -> Result<(), String> {
+    pub fn request(&mut self, props: &Properties, fields: &[&str], size: usize) -> Result<(), String> {
         if size == 0 {
             return Err("Inner hits size must be at least 1.".into());
         }
@@ -45,10 +44,11 @@ impl InnerHits {
             let path = if f.ty() == "nested" {
                 name
             } else {
-                ancestor
-                    .ok_or_else(|| format!("Field '{name}' is not a nested field or inside one."))?
+                ancestor.ok_or_else(|| format!("Field '{name}' is not a nested field or inside one."))?
             };
-            let position = paths.iter().position(|(existing, _, _)| existing == path)
+            let position = paths
+                .iter()
+                .position(|(existing, _, _)| existing == path)
                 .unwrap_or_else(|| {
                     paths.push((path.to_owned(), Vec::new(), size));
                     paths.len() - 1
@@ -64,12 +64,7 @@ impl InnerHits {
         self.paths = paths;
         Ok(())
     }
-    pub(super) fn attach(
-        &self,
-        query: &mut Value,
-        except: &[String],
-        names: &mut BTreeMap<String, (String, bool)>,
-    ) {
+    pub(super) fn attach(&self, query: &mut Value, except: &[String], names: &mut BTreeMap<String, (String, bool)>) {
         let Some(obj) = query.as_object_mut() else {
             return;
         };
@@ -90,11 +85,7 @@ impl InnerHits {
                 .map_or(0, |(_, _, size)| *size)
                 .max(if contains_child { 100 } else { 0 });
             let real = requested.is_some();
-            let name = format!(
-                "{path}#{}{}",
-                names.len() + 1,
-                if real { "" } else { "#parent" }
-            );
+            let name = format!("{path}#{}{}", names.len() + 1, if real { "" } else { "#parent" });
             names.insert(name.clone(), (path.into(), real));
             n["inner_hits"] = json!({"name":name,"size":size,"_source":requested.map_or(json!(false),|(_,fields,_)|json!({"includes":fields,"excludes":except}))});
         } else if let Some(b) = obj.get_mut("bool") {
@@ -157,8 +148,7 @@ impl Count {
         }
     }
     fn total(&self) -> u64 {
-        self.count
-            .max(self.children.values().map(Count::total).sum())
+        self.count.max(self.children.values().map(Count::total).sum())
     }
 }
 #[derive(Default)]
@@ -181,19 +171,14 @@ fn collect(
             let total = &hits["total"];
             found.entry(path.clone()).or_default().count.add(
                 parent,
-                total
-                    .as_u64()
-                    .or_else(|| total["value"].as_u64())
-                    .unwrap_or_default(),
+                total.as_u64().or_else(|| total["value"].as_u64()).unwrap_or_default(),
             );
         }
         for item in hits["hits"].as_array().into_iter().flatten() {
             let mut nesting = &item["_nested"];
             let mut offsets = vec![];
             let mut fields = vec![];
-            while let (Some(field), Some(i)) =
-                (nesting["field"].as_str(), nesting["offset"].as_u64())
-            {
+            while let (Some(field), Some(i)) = (nesting["field"].as_str(), nesting["offset"].as_u64()) {
                 fields.push(field);
                 offsets.push(i);
                 nesting = &nesting["_nested"];
@@ -205,8 +190,7 @@ fn collect(
                 let m = found.entry(path.clone()).or_default();
                 let score = item["_score"].as_f64().unwrap_or_default();
                 if m.items.get(&offsets).is_none_or(|(s, _)| score > *s) {
-                    let mut source =
-                        Value::Object(item["_source"].as_object().cloned().unwrap_or_default());
+                    let mut source = Value::Object(item["_source"].as_object().cloned().unwrap_or_default());
                     source["_offset"] = json!(offsets.last());
                     if offsets.len() > 1 {
                         let relative = fields.join(".") == *path;

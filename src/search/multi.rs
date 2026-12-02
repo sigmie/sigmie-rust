@@ -12,10 +12,22 @@ struct NamedEntry<'a> {
 }
 
 enum Entry<'a> {
-    Search { index: String, search: Box<Search<'a>> },
-    Semantic { index: String, search: Box<PreparedSemanticSearch<'a>> },
-    Raw { index: String, query: Value },
-    Analytics { index: String, dashboard: Box<Dashboard<'a>> },
+    Search {
+        index: String,
+        search: Box<Search<'a>>,
+    },
+    Semantic {
+        index: String,
+        search: Box<PreparedSemanticSearch<'a>>,
+    },
+    Raw {
+        index: String,
+        query: Value,
+    },
+    Analytics {
+        index: String,
+        dashboard: Box<Dashboard<'a>>,
+    },
     Custom(Vec<MultiSearchRequest>, BatchFormatter<'a>),
 }
 
@@ -50,8 +62,7 @@ impl MultiSearchResult {
 
     pub fn value(&self) -> &Value {
         match &self.result {
-            ResultValue::Raw(value) | ResultValue::Formatted(value) |
-            ResultValue::WithHits { value, .. } => value,
+            ResultValue::Raw(value) | ResultValue::Formatted(value) | ResultValue::WithHits { value, .. } => value,
         }
     }
 
@@ -81,7 +92,9 @@ impl MultiSearchResults {
         let mut groups = Map::new();
         for entry in &self.entries {
             let hits = groups.entry(entry.name()).or_insert_with(|| Value::Array(Vec::new()));
-            hits.as_array_mut().expect("grouped hit list").extend_from_slice(entry.hits());
+            hits.as_array_mut()
+                .expect("grouped hit list")
+                .extend_from_slice(entry.hits());
         }
         Value::Object(groups)
     }
@@ -93,12 +106,21 @@ impl<'a> MultiSearch<'a> {
     }
 
     fn push(&mut self, name: &str, query: Entry<'a>) -> &mut Self {
-        self.entries.push(NamedEntry { name: name.into(), query });
+        self.entries.push(NamedEntry {
+            name: name.into(),
+            query,
+        });
         self
     }
 
     pub fn add(&mut self, index: &str, name: &str, search: Search<'a>) -> &mut Self {
-        self.push(name, Entry::Search { index: index.into(), search: Box::new(search) })
+        self.push(
+            name,
+            Entry::Search {
+                index: index.into(),
+                search: Box::new(search),
+            },
+        )
     }
 
     pub fn query(&mut self, index: &str, name: &str, query: &super::query::Request) -> &mut Self {
@@ -107,7 +129,13 @@ impl<'a> MultiSearch<'a> {
 
     pub fn raw(&mut self, index: &str, name: &str, mut query: Value) -> &mut Self {
         super::query::normalize_named_sections(&mut query);
-        self.push(name, Entry::Raw { index: index.into(), query })
+        self.push(
+            name,
+            Entry::Raw {
+                index: index.into(),
+                query,
+            },
+        )
     }
 
     /// Combine one or more validated response slices into one named result.
@@ -121,11 +149,23 @@ impl<'a> MultiSearch<'a> {
     }
 
     pub fn semantic(&mut self, index: &str, name: &str, search: PreparedSemanticSearch<'a>) -> &mut Self {
-        self.push(name, Entry::Semantic { index: index.into(), search: Box::new(search) })
+        self.push(
+            name,
+            Entry::Semantic {
+                index: index.into(),
+                search: Box::new(search),
+            },
+        )
     }
 
     pub fn analytics(&mut self, index: &str, name: &str, dashboard: Dashboard<'a>) -> &mut Self {
-        self.push(name, Entry::Analytics { index: index.into(), dashboard: Box::new(dashboard) })
+        self.push(
+            name,
+            Entry::Analytics {
+                index: index.into(),
+                dashboard: Box::new(dashboard),
+            },
+        )
     }
 
     pub fn new_analytics(&mut self, index: &str, name: &str, configure: impl FnOnce(&mut Dashboard<'a>)) -> &mut Self {
@@ -137,13 +177,20 @@ impl<'a> MultiSearch<'a> {
     /// Visit keyword, semantic and raw search hits in insertion order. Analytics and custom
     /// entries are skipped. The first request occurs on `next_hit`.
     pub fn lazy<'b>(&'b self, client: &'b Client) -> MultiSearchHits<'b, 'a> {
-        MultiSearchHits { entries: self.entries.iter(), client, scan: None, finished: false }
+        MultiSearchHits {
+            entries: self.entries.iter(),
+            client,
+            scan: None,
+            finished: false,
+        }
     }
 
     /// Visit the same entries as [`Self::lazy`].
     pub async fn each(&self, client: &Client, mut visit: impl FnMut(Hit)) -> Result<(), Error> {
         let mut hits = self.lazy(client);
-        while let Some(hit) = hits.next_hit().await? { visit(hit); }
+        while let Some(hit) = hits.next_hit().await? {
+            visit(hit);
+        }
         Ok(())
     }
 
@@ -158,18 +205,23 @@ impl<'a> MultiSearch<'a> {
     }
 
     fn format_captured(&self, engine: Engine, raw: &Value, raw_format: RawFormat) -> Result<MultiSearchResults, Error> {
-        let captured = raw.as_object().ok_or(Error::InvalidResponse("expected a multi-search response object"))?;
+        let captured = raw
+            .as_object()
+            .ok_or(Error::InvalidResponse("expected a multi-search response object"))?;
         let status = response_status(raw, 200);
         if !(200..300).contains(&status) || !raw["error"].is_null() {
             SearchResponse::decode(status, raw.clone())?;
         }
-        let items = captured.get("responses").and_then(Value::as_array)
+        let items = captured
+            .get("responses")
+            .and_then(Value::as_array)
             .ok_or(Error::InvalidResponse("expected multi-search responses"))?;
         let plan = self.plan(engine)?;
         if items.len() != plan.requests.len() {
             return Err(RESPONSE_COUNT_MISMATCH);
         }
-        let responses = items.iter()
+        let responses = items
+            .iter()
             .map(|item| SearchResponse::decode(response_status(item, status), item.clone()))
             .collect::<Result<Vec<_>, _>>()?;
         plan.format(responses, raw_format)
@@ -240,11 +292,13 @@ enum RawFormat {
     PhpSummary,
 }
 
-const RESPONSE_COUNT_MISMATCH: Error =
-    Error::InvalidResponse("multi-search response count differs from request");
+const RESPONSE_COUNT_MISMATCH: Error = Error::InvalidResponse("multi-search response count differs from request");
 
 fn response_status(value: &Value, fallback: u16) -> u16 {
-    value["status"].as_u64().and_then(|code| u16::try_from(code).ok()).unwrap_or(fallback)
+    value["status"]
+        .as_u64()
+        .and_then(|code| u16::try_from(code).ok())
+        .unwrap_or(fallback)
 }
 
 impl BatchPlan<'_, '_> {
@@ -253,7 +307,10 @@ impl BatchPlan<'_, '_> {
         let mut entries = Vec::with_capacity(self.entries.len());
         for (name, formatter) in self.entries {
             let result = formatter.format(&mut responses, raw_format)?;
-            entries.push(MultiSearchResult { name: name.clone(), result });
+            entries.push(MultiSearchResult {
+                name: name.clone(),
+                result,
+            });
         }
         if responses.next().is_some() {
             return Err(RESPONSE_COUNT_MISMATCH);
@@ -274,7 +331,11 @@ impl Format<'_, '_> {
                 .collect::<Result<Vec<_>, _>>()?;
             let slices: Vec<_> = slices.iter().map(SearchResponse::raw).collect();
             let value = format(&slices).map_err(Error::Validation)?;
-            let hits = slices.iter().flat_map(|slice| hit_list(&slice["hits"]["hits"])).cloned().collect();
+            let hits = slices
+                .iter()
+                .flat_map(|slice| hit_list(&slice["hits"]["hits"]))
+                .cloned()
+                .collect();
             return Ok(ResultValue::WithHits { value, hits });
         }
 
@@ -284,7 +345,8 @@ impl Format<'_, '_> {
         Ok(match self {
             Self::Search(search) => {
                 let (search, compiled) = *search;
-                let value = search.format_compiled_response(raw, None, status, &compiled)
+                let value = search
+                    .format_compiled_response(raw, None, status, &compiled)
                     .map_err(Error::Validation)?;
                 ResultValue::Formatted(value.php)
             }
@@ -294,7 +356,8 @@ impl Format<'_, '_> {
                 } else {
                     None
                 };
-                let value = search.format(raw, facets.as_ref().map(SearchResponse::raw), status)
+                let value = search
+                    .format(raw, facets.as_ref().map(SearchResponse::raw), status)
                     .map_err(Error::Validation)?;
                 ResultValue::Formatted(value.php)
             }
@@ -323,31 +386,45 @@ pub struct MultiSearchHits<'b, 'a> {
 impl MultiSearchHits<'_, '_> {
     pub async fn close(&mut self) -> Result<(), Error> {
         self.finished = true;
-        if let Some(mut scan) = self.scan.take() { scan.close().await?; }
+        if let Some(mut scan) = self.scan.take() {
+            scan.close().await?;
+        }
         Ok(())
     }
 
     pub async fn next_hit(&mut self) -> Result<Option<Hit>, Error> {
-        if self.finished { return Ok(None); }
+        if self.finished {
+            return Ok(None);
+        }
         loop {
             if let Some(scan) = &mut self.scan {
                 match scan.next_document().await {
                     Ok(Some(hit)) => return Ok(Some(hit)),
                     Ok(None) => self.scan = None,
-                    Err(error) => { self.finished = true; return Err(error); }
+                    Err(error) => {
+                        self.finished = true;
+                        return Err(error);
+                    }
                 }
             }
-            let Some(entry) = self.entries.next() else { return Ok(None); };
+            let Some(entry) = self.entries.next() else {
+                return Ok(None);
+            };
             self.finished = true;
             let scan = match &entry.query {
                 Entry::Search { index, search } => search.lazy(self.client, index, 500).await?,
                 Entry::Semantic { index, search } => search.lazy(self.client, index, 500).await?,
                 Entry::Raw { index, query } => {
                     let mut body = query.clone();
-                    body.as_object_mut().ok_or(Error::InvalidInput("expected a search body object"))?.remove("size");
+                    body.as_object_mut()
+                        .ok_or(Error::InvalidInput("expected a search body object"))?
+                        .remove("size");
                     SearchHits::raw(self.client.start_scan(index, &body, "1m").await?)
                 }
-                Entry::Analytics { .. } | Entry::Custom(..) => { self.finished = false; continue; }
+                Entry::Analytics { .. } | Entry::Custom(..) => {
+                    self.finished = false;
+                    continue;
+                }
             };
             self.scan = Some(scan);
             self.finished = false;

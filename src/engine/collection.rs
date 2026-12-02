@@ -1,8 +1,11 @@
 mod patch;
 mod write;
 
+use crate::{
+    search::Properties,
+    semantic::{EmbeddingProvider, SemanticField},
+};
 use std::{collections::HashMap, num::NonZeroUsize, ops::ControlFlow, sync::Arc};
-use crate::{search::Properties, semantic::{EmbeddingProvider, SemanticField}};
 
 use serde_json::{Value, json};
 
@@ -37,10 +40,18 @@ pub struct HookContext<'a> {
 
 /// Batch hooks run in registration order. A failed write skips the after phase.
 pub trait CollectionHook: Send + Sync {
-    fn should_run(&self, _properties: &Properties) -> bool { true }
-    fn before_batch(&self, _context: &HookContext<'_>) -> Result<(), Error> { Ok(()) }
-    fn process_batch(&self, _documents: &mut Vec<Document>, _context: &HookContext<'_>) -> Result<(), Error> { Ok(()) }
-    fn after_batch(&self, _documents: &[Document], _context: &HookContext<'_>) -> Result<(), Error> { Ok(()) }
+    fn should_run(&self, _properties: &Properties) -> bool {
+        true
+    }
+    fn before_batch(&self, _context: &HookContext<'_>) -> Result<(), Error> {
+        Ok(())
+    }
+    fn process_batch(&self, _documents: &mut Vec<Document>, _context: &HookContext<'_>) -> Result<(), Error> {
+        Ok(())
+    }
+    fn after_batch(&self, _documents: &[Document], _context: &HookContext<'_>) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 /// A collection of documents stored under an index or alias.
@@ -103,13 +114,24 @@ impl Collection {
     }
 
     fn hook_context(&self) -> HookContext<'_> {
-        HookContext { index: self.hook_index.as_deref().unwrap_or(&self.index), client: &self.client,
-            properties: &self.properties, providers: &self.providers }
+        HookContext {
+            index: self.hook_index.as_deref().unwrap_or(&self.index),
+            client: &self.client,
+            properties: &self.properties,
+            providers: &self.providers,
+        }
     }
 
     fn begin_hooks(&self) -> Result<Vec<&dyn CollectionHook>, Error> {
-        let hooks: Vec<_> = self.hooks.iter().filter(|h| h.should_run(&self.properties)).map(Arc::as_ref).collect();
-        for hook in &hooks { hook.before_batch(&self.hook_context())?; }
+        let hooks: Vec<_> = self
+            .hooks
+            .iter()
+            .filter(|h| h.should_run(&self.properties))
+            .map(Arc::as_ref)
+            .collect();
+        for hook in &hooks {
+            hook.before_batch(&self.hook_context())?;
+        }
         Ok(hooks)
     }
 
@@ -171,9 +193,7 @@ impl Collection {
     }
 
     pub async fn get_many(&self, ids: &[&str]) -> Result<Vec<Document>, Error> {
-        self.client
-            .get_documents(&self.index, ids, &self.source)
-            .await
+        self.client.get_documents(&self.index, ids, &self.source).await
     }
 
     pub async fn has(&self, id: &str) -> Result<bool, Error> {
@@ -184,17 +204,13 @@ impl Collection {
         if self.require_alias || matches!(id, "." | "..") {
             return self.remove_many(&[id]).await;
         }
-        self.client
-            .delete_document(&self.index, id, self.refresh)
-            .await
+        self.client.delete_document(&self.index, id, self.refresh).await
     }
 
     pub async fn remove_many(&self, ids: &[&str]) -> Result<bool, Error> {
         let operations = ids
             .iter()
-            .map(|id| BulkOperation::Delete {
-                id: (*id).to_owned(),
-            })
+            .map(|id| BulkOperation::Delete { id: (*id).to_owned() })
             .collect::<Vec<_>>();
         let response = self
             .client
@@ -266,7 +282,9 @@ impl Collection {
         let mut visit = on_document;
         let mut scan = self.lazy(page_size).await?;
         while let Some(hit) = scan.next_hit().await? {
-            if visit(hit.document).is_break() { break; }
+            if visit(hit.document).is_break() {
+                break;
+            }
         }
         scan.close().await
     }
@@ -296,7 +314,9 @@ impl Collection {
         let mut documents = Vec::new();
         let mut scan = self.scan_in_order(count.min(self.page_size.get()), descending).await?;
         while documents.len() < count {
-            let Some(hit) = scan.next_hit().await? else { break; };
+            let Some(hit) = scan.next_hit().await? else {
+                break;
+            };
             documents.push(hit.document);
         }
         scan.close().await?;

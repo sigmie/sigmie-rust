@@ -1,11 +1,17 @@
-use std::{collections::VecDeque, io::Read, sync::{Arc, Mutex}, time::Duration};
+use std::{
+    collections::VecDeque,
+    io::Read,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use base64::{Engine as _, engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig}};
+use base64::{
+    Engine as _,
+    engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
+};
 use flate2::read::MultiGzDecoder;
 
-use reqwest::header::{
-    ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, HeaderValue,
-};
+use reqwest::header::{ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, HeaderValue};
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 
@@ -78,7 +84,12 @@ impl Response {
     }
 
     pub fn into_error(self) -> Error {
-        let Self { status, json, request, body } = self;
+        let Self {
+            status,
+            json,
+            request,
+            body,
+        } = self;
         request_diagnostics(engine_error(status, json), &request, body.as_bytes())
     }
 
@@ -92,8 +103,10 @@ impl Client {
     pub fn for_cloud(cloud_id: &str, api_key: &str) -> Result<Self, Error> {
         let invalid = || Error::InvalidInput("Cloud ID not valid");
         let (_, encoded) = cloud_id.split_once(':').ok_or_else(invalid)?;
-        let decoder = GeneralPurpose::new(&base64::alphabet::STANDARD,
-            GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent));
+        let decoder = GeneralPurpose::new(
+            &base64::alphabet::STANDARD,
+            GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+        );
         let encoded: Vec<_> = encoded.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
         let decoded = decoder.decode(encoded).map_err(|_| invalid())?;
         let mut parts = std::str::from_utf8(&decoded).map_err(|_| invalid())?.split('$');
@@ -119,7 +132,9 @@ impl Client {
     }
 
     pub fn for_serverless(endpoint: &str, api_key: &str) -> Result<Self, Error> {
-        Ok(Self::new(endpoint, Engine::Elasticsearch)?.with_api_key(api_key)?.with_serverless())
+        Ok(Self::new(endpoint, Engine::Elasticsearch)?
+            .with_api_key(api_key)?
+            .with_serverless())
     }
 
     pub fn new(endpoint: &str, engine: Engine) -> Result<Self, Error> {
@@ -139,18 +154,22 @@ impl Client {
     }
 
     /// Supply a preconfigured pool, for example to trust an engine's own TLS certificate.
-    pub fn with_http_client(
-        endpoint: &str,
-        engine: Engine,
-        http: reqwest::Client,
-    ) -> Result<Self, Error> {
+    pub fn with_http_client(endpoint: &str, engine: Engine, http: reqwest::Client) -> Result<Self, Error> {
         Self::with_pool([endpoint], engine, http)
     }
 
     /// Use a configured HTTP client with a separate set of live engine nodes.
-    pub fn with_pool<'a>(hosts: impl IntoIterator<Item = &'a str>, engine: Engine, http: reqwest::Client) -> Result<Self, Error> {
-        let nodes: VecDeque<_> = hosts.into_iter().map(str::trim).filter(|s| !s.is_empty())
-            .map(parse_endpoint).collect::<Result<_, _>>()?;
+    pub fn with_pool<'a>(
+        hosts: impl IntoIterator<Item = &'a str>,
+        engine: Engine,
+        http: reqwest::Client,
+    ) -> Result<Self, Error> {
+        let nodes: VecDeque<_> = hosts
+            .into_iter()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(parse_endpoint)
+            .collect::<Result<_, _>>()?;
         if nodes.is_empty() {
             return Err(Error::InvalidInput("expected at least one engine host"));
         }
@@ -172,11 +191,7 @@ impl Client {
         self
     }
 
-    pub fn with_basic_auth(
-        mut self,
-        username: impl Into<String>,
-        password: impl Into<String>,
-    ) -> Self {
+    pub fn with_basic_auth(mut self, username: impl Into<String>, password: impl Into<String>) -> Self {
         self.authentication = Some(Authentication::Basic {
             username: username.into(),
             password: password.into(),
@@ -236,16 +251,11 @@ impl Client {
         object(body)?;
         let index = if body["pit"].is_null() { index } else { "" };
         let path = target(index, "_search")?;
-        let response = self
-            .send(Method::POST, &path, &[], Body::Json(body))
-            .await?;
+        let response = self.send(Method::POST, &path, &[], Body::Json(body)).await?;
         response.into_search()
     }
 
-    pub async fn multi_search(
-        &self,
-        requests: &[MultiSearchRequest],
-    ) -> Result<Vec<SearchResponse>, Error> {
+    pub async fn multi_search(&self, requests: &[MultiSearchRequest]) -> Result<Vec<SearchResponse>, Error> {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
@@ -257,9 +267,7 @@ impl Client {
             push_line(&mut ndjson, &request.header);
             push_line(&mut ndjson, &request.body);
         }
-        let mut response = self
-            .send(Method::POST, "/_msearch", &[], Body::Ndjson(ndjson))
-            .await?;
+        let mut response = self.send(Method::POST, "/_msearch", &[], Body::Ndjson(ndjson)).await?;
         let Some(Value::Array(items)) = response.json.get_mut("responses").map(Value::take) else {
             return Err(Error::InvalidResponse("expected multi-search responses"));
         };
@@ -318,32 +326,27 @@ impl Client {
         request = match body {
             Body::Empty => request,
             Body::Json(body) => request.json(body),
-            Body::Ndjson(body) => request
-                .header(CONTENT_TYPE, "application/x-ndjson")
-                .body(body),
+            Body::Ndjson(body) => request.header(CONTENT_TYPE, "application/x-ndjson").body(body),
         };
         request = match &self.authentication {
-            Some(Authentication::Basic { username, password }) => {
-                request.basic_auth(username, Some(password))
-            }
-            Some(Authentication::Authorization(header)) => {
-                request.header(AUTHORIZATION, header.clone())
-            }
+            Some(Authentication::Basic { username, password }) => request.basic_auth(username, Some(password)),
+            Some(Authentication::Authorization(header)) => request.header(AUTHORIZATION, header.clone()),
             None => request,
         };
         let request = request.build().map_err(|error| Error::Transport(error.without_url()))?;
-        let dispatched = request.try_clone().expect("JSON and NDJSON engine request bodies can be cloned");
-        let response = self.http
-            .execute(request)
-            .await
-            .map_err(|error| {
-                if error.is_connect() {
-                    self.nodes.lock().expect("node pool lock").retain(|live| live != &node);
-                }
-                Error::Transport(error.without_url())
-            })?;
+        let dispatched = request
+            .try_clone()
+            .expect("JSON and NDJSON engine request bodies can be cloned");
+        let response = self.http.execute(request).await.map_err(|error| {
+            if error.is_connect() {
+                self.nodes.lock().expect("node pool lock").retain(|live| live != &node);
+            }
+            Error::Transport(error.without_url())
+        })?;
         if self.http_errors {
-            response.error_for_status_ref().map_err(|error| Error::Transport(error.without_url()))?;
+            response
+                .error_for_status_ref()
+                .map_err(|error| Error::Transport(error.without_url()))?;
         }
         let status = response.status().as_u16();
         let gzip = response
@@ -358,9 +361,13 @@ impl Client {
             let mut decoded = Vec::new();
             MultiGzDecoder::new(bytes.as_ref())
                 .read_to_end(&mut decoded)
-                .map_err(|_| request_diagnostics(
-                    engine_error(status, json!({ "type": "invalid_gzip_response" })), &dispatched, None,
-                ))?;
+                .map_err(|_| {
+                    request_diagnostics(
+                        engine_error(status, json!({ "type": "invalid_gzip_response" })),
+                        &dispatched,
+                        None,
+                    )
+                })?;
             reqwest::Body::from(decoded)
         } else {
             reqwest::Body::from(bytes)
@@ -371,7 +378,12 @@ impl Client {
         } else {
             decode_json(status, bytes).map_err(|error| request_diagnostics(error, &dispatched, Some(bytes)))?
         };
-        Ok(Response { status, json, request: dispatched, body })
+        Ok(Response {
+            status,
+            json,
+            request: dispatched,
+            body,
+        })
     }
 
     pub(super) async fn exists(&self, path: &str) -> Result<bool, Error> {
@@ -385,13 +397,23 @@ impl Client {
 }
 
 fn request_diagnostics(mut error: Error, request: &reqwest::Request, response: Option<&[u8]>) -> Error {
-    let Error::Engine(engine) = &mut error else { return error };
+    let Error::Engine(engine) = &mut error else {
+        return error;
+    };
     let body = request.body().and_then(reqwest::Body::as_bytes).and_then(|bytes| {
-        let content_type = request.headers().get(CONTENT_TYPE).and_then(|value| value.to_str().ok());
+        let content_type = request
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok());
         if content_type.is_some_and(|value| value.eq_ignore_ascii_case("application/x-ndjson")) {
-            Some(Value::Array(bytes.split(|&byte| byte == b'\n')
-                .filter(|line| !line.is_empty())
-                .map(serde_json::from_slice).collect::<Result<_, _>>().ok()?))
+            Some(Value::Array(
+                bytes
+                    .split(|&byte| byte == b'\n')
+                    .filter(|line| !line.is_empty())
+                    .map(serde_json::from_slice)
+                    .collect::<Result<_, _>>()
+                    .ok()?,
+            ))
         } else {
             serde_json::from_slice(bytes).ok()
         }
@@ -418,9 +440,12 @@ fn parse_endpoint(host: &str) -> Result<Url, Error> {
         &absolute
     };
     let endpoint = Url::parse(url).ok().filter(|url| {
-        matches!(url.scheme(), "http" | "https") && url.host().is_some()
-            && url.username().is_empty() && url.password().is_none()
-            && url.query().is_none() && url.fragment().is_none()
+        matches!(url.scheme(), "http" | "https")
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
     });
     endpoint.ok_or(invalid)
 }
@@ -472,9 +497,7 @@ pub(super) fn require_target(index: &str) -> Result<(), Error> {
 fn decode_json(status: u16, bytes: &[u8]) -> Result<Value, Error> {
     match serde_json::from_slice(bytes) {
         Ok(value) => Ok(value),
-        Err(_) if !(200..300).contains(&status) => {
-            Ok(Value::String(String::from_utf8_lossy(bytes).into_owned()))
-        }
+        Err(_) if !(200..300).contains(&status) => Ok(Value::String(String::from_utf8_lossy(bytes).into_owned())),
         Err(error) => Err(engine_error(
             status,
             json!({
@@ -503,16 +526,27 @@ mod tests {
             assert_eq!(endpoint.host_str(), Some("abc.us-east-1.aws.found.io"));
             assert_eq!(endpoint.port_or_known_default(), Some(expected_port));
             assert_eq!(endpoint.scheme(), "https");
-            assert!(matches!(client.authentication, Some(Authentication::Authorization(h)) if h == "ApiKey test-key" && h.is_sensitive()));
+            assert!(
+                matches!(client.authentication, Some(Authentication::Authorization(h)) if h == "ApiKey test-key" && h.is_sensitive())
+            );
         }
     }
 
     #[test]
     fn malformed_cloud_ids_are_rejected_before_authorization() {
-        for content in ["example.com$", "$abc", "example.com", "example.com$node/path",
-                        "example.com$abc:9243@other.example", "example.com$abc:65536"] {
+        for content in [
+            "example.com$",
+            "$abc",
+            "example.com",
+            "example.com$node/path",
+            "example.com$abc:9243@other.example",
+            "example.com$abc:65536",
+        ] {
             let id = format!("deploy:{}", STANDARD.encode(content));
-            assert!(matches!(Client::for_cloud(&id, "test-key"), Err(Error::InvalidInput("Cloud ID not valid"))));
+            assert!(matches!(
+                Client::for_cloud(&id, "test-key"),
+                Err(Error::InvalidInput("Cloud ID not valid"))
+            ));
         }
         assert!(Client::for_cloud("deploy:!=", "test-key").is_err());
     }

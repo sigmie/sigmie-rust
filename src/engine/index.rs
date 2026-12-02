@@ -42,7 +42,9 @@ impl ListedIndex {
         object(row)?;
         let text = |key| row[key].as_str().unwrap_or_default().to_owned();
         let count = |key| super::definition::unsigned(&row[key]).unwrap_or(0);
-        let name = row["index"].as_str().ok_or(Error::InvalidResponse("expected a CAT index name"))?;
+        let name = row["index"]
+            .as_str()
+            .ok_or(Error::InvalidResponse("expected a CAT index name"))?;
         let primary_store_size = text("pri.store.size");
         let dataset_size = row["dataset.size"].as_str().unwrap_or(&primary_store_size).to_owned();
         Ok(Self {
@@ -65,11 +67,7 @@ impl ListedIndex {
 impl AliasAction {
     fn raw(&self) -> Result<Value, Error> {
         match self {
-            Self::Add {
-                index,
-                alias,
-                options,
-            } => {
+            Self::Add { index, alias, options } => {
                 require_target(index)?;
                 require_target(alias)?;
                 let mut options = object(options)?.clone();
@@ -95,19 +93,11 @@ impl AliasAction {
 }
 
 impl Client {
-    pub async fn create_index(
-        &self,
-        index: &str,
-        settings: &Value,
-        mappings: &Value,
-    ) -> Result<Value, Error> {
+    pub async fn create_index(&self, index: &str, settings: &Value, mappings: &Value) -> Result<Value, Error> {
         object(settings)?;
         object(mappings)?;
-        self.put_index(
-            index,
-            &json!({ "settings": settings, "mappings": mappings }),
-        )
-        .await
+        self.put_index(index, &json!({ "settings": settings, "mappings": mappings }))
+            .await
     }
 
     /// Create an index from its full JSON body, including optional aliases.
@@ -132,10 +122,7 @@ impl Client {
 
     pub async fn get_index_with_params(&self, index: &str, params: &[(&str, &str)]) -> Result<Option<Value>, Error> {
         require_target(index)?;
-        index_lookup(
-            self.send(Method::GET, &target(index, "")?, params, Body::Empty)
-                .await,
-        )
+        index_lookup(self.send(Method::GET, &target(index, "")?, params, Body::Empty).await)
     }
 
     pub async fn delete_index(&self, index: &str) -> Result<(), Error> {
@@ -153,7 +140,9 @@ impl Client {
                 for (name, metadata) in super::lifecycle::decode_indices(raw)? {
                     super::literal_name(&name)?;
                     if name != target && !metadata["aliases"][target].is_object() {
-                        return Err(Error::InvalidResponse("index does not match the requested name or alias"));
+                        return Err(Error::InvalidResponse(
+                            "index does not match the requested name or alias",
+                        ));
                     }
                     physical.insert(name);
                 }
@@ -184,12 +173,7 @@ impl Client {
         };
         let columns = "index,health,status,uuid,pri,rep,docs.count,docs.deleted,store.size,pri.store.size,creation.date.string,dataset.size";
         let response = self
-            .send(
-                Method::GET,
-                &path,
-                &[("format", "json"), ("h", columns)],
-                Body::Empty,
-            )
+            .send(Method::GET, &path, &[("format", "json"), ("h", columns)], Body::Empty)
             .await?;
         let Value::Array(indices) = response.json else {
             return Err(Error::InvalidResponse("expected a list of indices"));
@@ -203,9 +187,17 @@ impl Client {
         if rows.is_empty() {
             return Ok(vec![]);
         }
-        let response = self.send(Method::GET, "/_cat/aliases",
-            &[("format", "json"), ("h", "index,alias")], Body::Empty).await?;
-        let aliases = response.json.as_array()
+        let response = self
+            .send(
+                Method::GET,
+                "/_cat/aliases",
+                &[("format", "json"), ("h", "index,alias")],
+                Body::Empty,
+            )
+            .await?;
+        let aliases = response
+            .json
+            .as_array()
             .ok_or(Error::InvalidResponse("expected a list of aliases"))?;
         let mut by_index = BTreeMap::<&str, Vec<String>>::new();
         for alias in aliases {
@@ -213,23 +205,22 @@ impl Client {
                 by_index.entry(index).or_default().push(name.into());
             }
         }
-        rows.iter().map(|row| {
-            let aliases = row["index"].as_str()
-                .and_then(|name| by_index.remove(name)).unwrap_or_default();
-            ListedIndex::from_raw(row, aliases)
-        }).collect()
+        rows.iter()
+            .map(|row| {
+                let aliases = row["index"]
+                    .as_str()
+                    .and_then(|name| by_index.remove(name))
+                    .unwrap_or_default();
+                ListedIndex::from_raw(row, aliases)
+            })
+            .collect()
     }
 
     pub async fn put_index_settings(&self, index: &str, settings: &Value) -> Result<(), Error> {
         require_target(index)?;
         object(settings)?;
         let response = self
-            .send(
-                Method::PUT,
-                &target(index, "_settings")?,
-                &[],
-                Body::Json(settings),
-            )
+            .send(Method::PUT, &target(index, "_settings")?, &[], Body::Json(settings))
             .await?;
         acknowledged(response).map(drop)
     }
@@ -252,12 +243,7 @@ impl Client {
         require_target(index)?;
         object(mapping)?;
         let response = self
-            .send(
-                Method::PUT,
-                &target(index, "_mapping")?,
-                &[],
-                Body::Json(mapping),
-            )
+            .send(Method::PUT, &target(index, "_mapping")?, &[], Body::Json(mapping))
             .await?;
         acknowledged(response).map(drop)
     }
@@ -293,28 +279,19 @@ impl Client {
     }
 
     pub async fn create_alias(&self, index: &str, alias: &str) -> Result<(), Error> {
-        let path = format!(
-            "/{}/_alias/{}",
-            segment(index, true)?,
-            segment(alias, false)?
-        );
+        let path = format!("/{}/_alias/{}", segment(index, true)?, segment(alias, false)?);
         let response = self.send(Method::PUT, &path, &[], Body::Empty).await?;
         acknowledged(response).map(drop)
     }
 
     pub async fn delete_alias(&self, index: &str, alias: &str) -> Result<(), Error> {
-        let path = format!(
-            "/{}/_alias/{}",
-            segment(index, true)?,
-            segment(alias, false)?
-        );
+        let path = format!("/{}/_alias/{}", segment(index, true)?, segment(alias, false)?);
         let response = self.send(Method::DELETE, &path, &[], Body::Empty).await?;
         acknowledged(response).map(drop)
     }
 
     pub async fn alias_exists(&self, alias: &str) -> Result<bool, Error> {
-        self.exists(&format!("/_alias/{}", segment(alias, true)?))
-            .await
+        self.exists(&format!("/_alias/{}", segment(alias, true)?)).await
     }
 
     pub async fn get_alias(&self, alias: &str) -> Result<Option<Value>, Error> {
@@ -331,10 +308,7 @@ impl Client {
         if actions.is_empty() {
             return Ok(());
         }
-        let actions = actions
-            .iter()
-            .map(AliasAction::raw)
-            .collect::<Result<Vec<_>, _>>()?;
+        let actions = actions.iter().map(AliasAction::raw).collect::<Result<Vec<_>, _>>()?;
         let response = self
             .send(
                 Method::POST,
@@ -344,13 +318,11 @@ impl Client {
             )
             .await?;
         if response.json["errors"] == true {
-            let failure = response.json["action_results"]
-                .as_array()
-                .and_then(|results| {
-                    results.iter().find(|item| {
-                        !item["error"].is_null() || item["status"].as_u64().unwrap_or(200) >= 400
-                    })
-                });
+            let failure = response.json["action_results"].as_array().and_then(|results| {
+                results
+                    .iter()
+                    .find(|item| !item["error"].is_null() || item["status"].as_u64().unwrap_or(200) >= 400)
+            });
             let status = failure
                 .and_then(|item| item["status"].as_u64())
                 .and_then(|status| u16::try_from(status).ok())
@@ -405,19 +377,10 @@ impl Client {
             .ok_or(Error::InvalidResponse("expected an engine document count"))
     }
 
-    pub async fn delete_by_query(
-        &self,
-        index: &str,
-        query: &Value,
-        refresh: Refresh,
-    ) -> Result<Value, Error> {
+    pub async fn delete_by_query(&self, index: &str, query: &Value, refresh: Refresh) -> Result<Value, Error> {
         require_target(index)?;
         object(query)?;
-        let refresh = if refresh == Refresh::None {
-            "false"
-        } else {
-            "true"
-        };
+        let refresh = if refresh == Refresh::None { "false" } else { "true" };
         let response = self
             .send(
                 Method::POST,
@@ -429,19 +392,10 @@ impl Client {
         assert_completed(response)
     }
 
-    pub async fn update_by_query(
-        &self,
-        index: &str,
-        body: &Value,
-        refresh: Refresh,
-    ) -> Result<Value, Error> {
+    pub async fn update_by_query(&self, index: &str, body: &Value, refresh: Refresh) -> Result<Value, Error> {
         require_target(index)?;
         object(body)?;
-        let refresh = if refresh == Refresh::None {
-            "false"
-        } else {
-            "true"
-        };
+        let refresh = if refresh == Refresh::None { "false" } else { "true" };
         let response = self
             .send(
                 Method::POST,
@@ -457,12 +411,7 @@ impl Client {
         require_target(alias)?;
         object(body)?;
         let response = self
-            .send(
-                Method::POST,
-                &target(alias, "_rollover")?,
-                &[],
-                Body::Json(body),
-            )
+            .send(Method::POST, &target(alias, "_rollover")?, &[], Body::Json(body))
             .await?;
         if response.json["rolled_over"] == false && !failed_shards(&response.json) {
             return Ok(response.json);
@@ -489,14 +438,7 @@ impl Client {
         if refresh {
             query.push(("refresh", "true"));
         }
-        let response = self
-            .send(
-                Method::POST,
-                "/_reindex",
-                &query,
-                Body::Json(body),
-            )
-            .await?;
+        let response = self.send(Method::POST, "/_reindex", &query, Body::Json(body)).await?;
         if !wait_for_completion && response.json["task"].as_str().is_none_or(str::is_empty) {
             return Err(Error::InvalidResponse("reindex response has no task ID"));
         }
@@ -510,11 +452,11 @@ impl Client {
     pub(super) async fn task_status(&self, id: &str, wait: bool) -> Result<Value, Error> {
         let path = format!("/_tasks/{}", segment(id, false)?);
         let params = [("wait_for_completion", "true"), ("timeout", "1s")];
-        let response = self.send(Method::GET, &path, if wait { &params } else { &[] }, Body::Empty).await?;
+        let response = self
+            .send(Method::GET, &path, if wait { &params } else { &[] }, Body::Empty)
+            .await?;
         if response.json["completed"].as_bool().is_none() {
-            return Err(Error::InvalidResponse(
-                "task response has no boolean completion flag",
-            ));
+            return Err(Error::InvalidResponse("task response has no boolean completion flag"));
         }
         assert_completed(response)
     }
@@ -542,13 +484,8 @@ fn index_lookup(response: Result<Response, Error>) -> Result<Option<Value>, Erro
 fn assert_completed(mut response: Response) -> Result<Value, Error> {
     let payload = &response.json;
     let result = payload.get("response").unwrap_or(payload);
-    let has_failures = |key| {
-        payload[key]
-            .as_array()
-            .is_some_and(|failures| !failures.is_empty())
-    };
-    let partial =
-        failed_shards(payload) || has_failures("node_failures") || has_failures("task_failures");
+    let has_failures = |key| payload[key].as_array().is_some_and(|failures| !failures.is_empty());
+    let partial = failed_shards(payload) || has_failures("node_failures") || has_failures("task_failures");
     let incomplete = payload["completed"] != false
         && (result["failures"]
             .as_array()

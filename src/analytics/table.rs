@@ -16,9 +16,18 @@ pub struct Table<'a> {
 
 impl Table<'_> {
     pub fn aggregation(&self, properties: &Properties) -> Result<Value, String> {
-        let sort = self.sort.map(|sort| Self::sort_clause(sort.trim(), properties)).transpose()?;
+        let sort = self
+            .sort
+            .map(|sort| Self::sort_clause(sort.trim(), properties))
+            .transpose()?;
         let hits = Aggregation::top_hits(self.limit, sort, self.source.raw());
-        Ok(window(self.name, self.date_field, self.from, self.to, json!({"hits": hits.to_raw()})))
+        Ok(window(
+            self.name,
+            self.date_field,
+            self.from,
+            self.to,
+            json!({"hits": hits.to_raw()}),
+        ))
     }
 
     fn sort_clause(sort: &str, properties: &Properties) -> Result<Vec<Value>, String> {
@@ -41,15 +50,25 @@ impl Table<'_> {
 
     pub fn extract(&self, aggregations: &Value) -> Value {
         let hits = &aggregations[aggregation_name(self.name)]["hits"]["hits"]["hits"];
-        let rows: Vec<_> = hits.as_array().into_iter().flatten().map(|hit| {
-            let document = match &hit["_source"] {
-                Value::Object(object) => Value::Object(object.clone()),
-                Value::Array(values) => Value::Object(values.iter().enumerate()
-                    .map(|(index, value)| (index.to_string(), value.clone())).collect()),
-                _ => json!({}),
-            };
-            json!({"id": hit["_id"], "document": document})
-        }).collect();
+        let rows: Vec<_> = hits
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|hit| {
+                let document = match &hit["_source"] {
+                    Value::Object(object) => Value::Object(object.clone()),
+                    Value::Array(values) => Value::Object(
+                        values
+                            .iter()
+                            .enumerate()
+                            .map(|(index, value)| (index.to_string(), value.clone()))
+                            .collect(),
+                    ),
+                    _ => json!({}),
+                };
+                json!({"id": hit["_id"], "document": document})
+            })
+            .collect();
         json!({"type": "table", "rows": rows})
     }
 }

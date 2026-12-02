@@ -2,8 +2,11 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
+use super::{
+    Collection, CollectionHook,
+    patch::{Snapshot, merge_source},
+};
 use crate::source::document_values;
-use super::{Collection, CollectionHook, patch::{Snapshot, merge_source}};
 use crate::{
     engine::{BulkOperation, BulkResponse, Document, Error, response::object},
     semantic::{EmbeddingPatch, FieldKind, ImageSource, embed_prepared, populate_combo},
@@ -27,7 +30,9 @@ impl Collection {
             let mut docs = vec![document];
             for hook in &hooks {
                 hook.process_batch(&mut docs, &self.hook_context())?;
-                if docs.is_empty() { return Err(Error::InvalidInput("single document hook returned no documents")); }
+                if docs.is_empty() {
+                    return Err(Error::InvalidInput("single document hook returned no documents"));
+                }
                 docs.truncate(1);
             }
             document = docs.pop().unwrap();
@@ -39,7 +44,10 @@ impl Collection {
         } else {
             BulkOperation::Create { id, source }
         };
-        let response = self.client.bulk(&self.index, &[operation], self.refresh, self.require_alias).await?;
+        let response = self
+            .client
+            .bulk(&self.index, &[operation], self.refresh, self.require_alias)
+            .await?;
         let item = response.items.first().expect("single write returns one item");
         document.id = item.id.clone().or(document.id);
         document.index = item.index.clone();
@@ -53,10 +61,16 @@ impl Collection {
 
     fn validate(&self, document: &Document) -> Result<(), Error> {
         object(&document.source)?;
-        if document.id.as_deref() == Some("") { return Err(Error::InvalidInput("document ID must be nonempty")); }
-        self.properties.validate_document_for(&document.source, self.client.engine()).map_err(Error::Validation)?;
+        if document.id.as_deref() == Some("") {
+            return Err(Error::InvalidInput("document ID must be nonempty"));
+        }
+        self.properties
+            .validate_document_for(&document.source, self.client.engine())
+            .map_err(Error::Validation)?;
         for field in &self.semantic_fields {
-            if field.kind != FieldKind::Image || field.vectors.is_empty() { continue; }
+            if field.kind != FieldKind::Image || field.vectors.is_empty() {
+                continue;
+            }
             for value in document_values(&document.source, &field.path, Some(&self.properties)) {
                 validate_image(&field.path, value)?;
             }
@@ -68,23 +82,41 @@ impl Collection {
         let present = |path: &str| !document_values(source, path, Some(&self.properties)).is_empty();
         let combos = self.combo_definitions();
         for (path, sources) in &combos {
-            let independent = combos.len() == 1 && sources.len() == 1 && !sources[0].contains('.')
+            let independent = combos.len() == 1
+                && sources.len() == 1
+                && !sources[0].contains('.')
                 && !path.contains('.')
-                && self.properties.resolve(&sources[0]).is_some_and(|(f, _)| f.ty() == "text")
-                && self.semantic_fields.iter().filter(|field| field.path == *path)
-                    .flat_map(|field| &field.vectors).all(|vector| vector.boosted_by.is_none());
+                && self
+                    .properties
+                    .resolve(&sources[0])
+                    .is_some_and(|(f, _)| f.ty() == "text")
+                && self
+                    .semantic_fields
+                    .iter()
+                    .filter(|field| field.path == *path)
+                    .flat_map(|field| &field.vectors)
+                    .all(|vector| vector.boosted_by.is_none());
             if !independent && self.combo_paths(path, sources).iter().any(|path| present(path)) {
                 return true;
             }
         }
         for field in &self.semantic_fields {
-            if self.generate_embeddings && !self.providers.is_empty()
-                && field.vectors.iter().filter_map(|v| v.boosted_by.as_deref())
-                    .any(|boost| present(boost) || present(&field.path)) { return true; }
+            if self.generate_embeddings
+                && !self.providers.is_empty()
+                && field
+                    .vectors
+                    .iter()
+                    .filter_map(|v| v.boosted_by.as_deref())
+                    .any(|boost| present(boost) || present(&field.path))
+            {
+                return true;
+            }
         }
         self.properties.fields().iter().any(|(path, field)| {
             (field.ty() == "geo_point" || field.ty().ends_with("_range"))
-                && document_values(source, path, Some(&self.properties)).iter().any(|v| v.is_object())
+                && document_values(source, path, Some(&self.properties))
+                    .iter()
+                    .any(|v| v.is_object())
         })
     }
 
@@ -95,16 +127,25 @@ impl Collection {
                 && !self.combo_paths(&path, sources).iter().any(|path| {
                     !document_values(changes, path, schema).is_empty()
                         || document_values(before, path, schema) != document_values(source, path, schema)
-                }) { continue; }
+                })
+            {
+                continue;
+            }
             populate_combo(source, &path, sources, partial, schema);
         }
     }
 
     fn combo_definitions(&self) -> Vec<(String, &[String])> {
-        let mut definitions: Vec<_> = self.semantic_fields.iter().filter_map(|field| {
-            let FieldKind::Combo(sources) = &field.kind else { return None };
-            Some((field.path.clone(), sources.as_slice()))
-        }).collect();
+        let mut definitions: Vec<_> = self
+            .semantic_fields
+            .iter()
+            .filter_map(|field| {
+                let FieldKind::Combo(sources) = &field.kind else {
+                    return None;
+                };
+                Some((field.path.clone(), sources.as_slice()))
+            })
+            .collect();
         for (path, field) in self.properties.fields() {
             if let Some(sources) = field.combo_sources()
                 && !definitions.iter().any(|(defined, _)| *defined == path)
@@ -116,28 +157,51 @@ impl Collection {
     }
 
     fn combo_paths(&self, path: &str, sources: &[String]) -> Vec<String> {
-        let parent = self.properties.field_parent(path)
+        let parent = self
+            .properties
+            .field_parent(path)
             .or_else(|| path.rsplit_once('.'))
-            .map(|(parent, _)| parent).unwrap_or_default();
-        let prefix = if parent.is_empty() { String::new() } else { format!("{parent}.") };
-        sources.iter().map(|path| if path.starts_with(&prefix) { path.clone() } else { format!("{prefix}{path}") }).collect()
+            .map(|(parent, _)| parent)
+            .unwrap_or_default();
+        let prefix = if parent.is_empty() {
+            String::new()
+        } else {
+            format!("{parent}.")
+        };
+        sources
+            .iter()
+            .map(|path| {
+                if path.starts_with(&prefix) {
+                    path.clone()
+                } else {
+                    format!("{prefix}{path}")
+                }
+            })
+            .collect()
     }
 
     async fn embed(&self, sources: &mut [Value], patches: &[Option<EmbeddingPatch<'_>>]) -> Result<(), Error> {
         if !self.generate_embeddings || self.providers.is_empty() || self.semantic_fields.is_empty() {
             return Ok(());
         }
-        let providers = self.providers.iter().map(|(key, provider)| (key.clone(), provider.as_ref())).collect();
+        let providers = self
+            .providers
+            .iter()
+            .map(|(key, provider)| (key.clone(), provider.as_ref()))
+            .collect();
         let schema = (!self.properties.0.is_empty()).then_some(&self.properties);
         embed_prepared(sources, &self.semantic_fields, &providers, patches, schema)
-            .await.map_err(|error| Error::Embedding(Box::new(error)))
+            .await
+            .map_err(|error| Error::Embedding(Box::new(error)))
     }
 
     /// Merge supplied fields into existing documents and create missing documents.
     /// Derived values that depend on stored fields use an optimistic concurrency check.
     pub async fn merge(&self, documents: &[Document]) -> Result<BulkResponse, Error> {
         let mut result = BulkResponse::default();
-        if documents.is_empty() { return Ok(result); }
+        if documents.is_empty() {
+            return Ok(result);
+        }
         let hooks = self.begin_hooks()?;
         let mut written = Vec::new();
         let mut reads = Vec::with_capacity(documents.len());
@@ -146,22 +210,31 @@ impl Collection {
             self.validate(doc)?;
             let id = doc.id.as_deref().filter(|_| self.needs_current(&doc.source));
             reads.push(id);
-            if let Some(id) = id { contextual.insert(id); }
+            if let Some(id) = id {
+                contextual.insert(id);
+            }
         }
 
         // A later patch to the same ID must read after its preceding write.
         let mut seen = HashSet::new();
         let mut start = 0;
         for (pos, document) in documents.iter().enumerate() {
-            if let Some(id) = document.id.as_deref() && contextual.contains(id) && !seen.insert(id) {
-                let batch = self.write_batch(&documents[start..pos], &reads[start..pos], &hooks, &mut written).await;
+            if let Some(id) = document.id.as_deref()
+                && contextual.contains(id)
+                && !seen.insert(id)
+            {
+                let batch = self
+                    .write_batch(&documents[start..pos], &reads[start..pos], &hooks, &mut written)
+                    .await;
                 append_batch(&mut result, batch)?;
                 seen.clear();
                 seen.insert(id);
                 start = pos;
             }
         }
-        let batch = self.write_batch(&documents[start..], &reads[start..], &hooks, &mut written).await;
+        let batch = self
+            .write_batch(&documents[start..], &reads[start..], &hooks, &mut written)
+            .await;
         append_batch(&mut result, batch)?;
         for hook in hooks {
             if let Err(error) = hook.after_batch(&written, &self.hook_context()) {
@@ -171,7 +244,13 @@ impl Collection {
         Ok(result)
     }
 
-    async fn write_batch(&self, docs: &[Document], reads: &[Option<&str>], hooks: &[&dyn CollectionHook], written: &mut Vec<Document>) -> Result<BulkResponse, Error> {
+    async fn write_batch(
+        &self,
+        docs: &[Document],
+        reads: &[Option<&str>],
+        hooks: &[&dyn CollectionHook],
+        written: &mut Vec<Document>,
+    ) -> Result<BulkResponse, Error> {
         let ids = reads.iter().copied().flatten().collect::<Vec<_>>();
         let snapshots = self.snapshots(&ids).await?;
         let mut sources = Vec::with_capacity(docs.len());
@@ -184,11 +263,20 @@ impl Collection {
                 self.combos(&mut merged, false, Some((before, &doc.source)));
                 let schema = Some(&self.properties);
                 let present = |path: &str| !document_values(&doc.source, path, schema).is_empty();
-                let paths = self.semantic_fields.iter().filter(|f| {
-                    present(&f.path) || document_values(before, &f.path, schema) != document_values(&merged, &f.path, schema)
-                        || f.vectors.iter().filter_map(|v| v.boosted_by.as_deref()).any(present)
-                }).map(|f| f.path.clone()).collect();
-                patches.push(Some(EmbeddingPatch { paths, supplied: doc.source.get("_embeddings") }));
+                let paths = self
+                    .semantic_fields
+                    .iter()
+                    .filter(|f| {
+                        present(&f.path)
+                            || document_values(before, &f.path, schema) != document_values(&merged, &f.path, schema)
+                            || f.vectors.iter().filter_map(|v| v.boosted_by.as_deref()).any(present)
+                    })
+                    .map(|f| f.path.clone())
+                    .collect();
+                patches.push(Some(EmbeddingPatch {
+                    paths,
+                    supplied: doc.source.get("_embeddings"),
+                }));
                 sources.push(merged);
             } else {
                 let mut source = doc.source.clone();
@@ -199,21 +287,40 @@ impl Collection {
         }
 
         self.embed(&mut sources, &patches).await?;
-        let mut prepared: Vec<Document> = docs.iter().zip(sources).map(|(doc, source)| Document {
-            id: doc.id.clone(), index: doc.index.clone(), source,
-        }).collect();
-        for hook in hooks { hook.process_batch(&mut prepared, &self.hook_context())?; }
+        let mut prepared: Vec<Document> = docs
+            .iter()
+            .zip(sources)
+            .map(|(doc, source)| Document {
+                id: doc.id.clone(),
+                index: doc.index.clone(),
+                source,
+            })
+            .collect();
+        for hook in hooks {
+            hook.process_batch(&mut prepared, &self.hook_context())?;
+        }
 
         let start = written.len();
-        if !hooks.is_empty() { written.extend_from_slice(&prepared); }
-        let operations: Vec<_> = prepared.into_iter().map(|doc| match doc.id {
-            None => BulkOperation::Create { id: None, source: doc.source },
-            Some(id) => match snapshots.get(&id) {
-                Some(snapshot) => snapshot.write(id, doc.source),
-                None => BulkOperation::upsert(id, doc.source),
-            },
-        }).collect();
-        let response = self.client.bulk(&self.index, &operations, self.refresh, self.require_alias).await?;
+        if !hooks.is_empty() {
+            written.extend_from_slice(&prepared);
+        }
+        let operations: Vec<_> = prepared
+            .into_iter()
+            .map(|doc| match doc.id {
+                None => BulkOperation::Create {
+                    id: None,
+                    source: doc.source,
+                },
+                Some(id) => match snapshots.get(&id) {
+                    Some(snapshot) => snapshot.write(id, doc.source),
+                    None => BulkOperation::upsert(id, doc.source),
+                },
+            })
+            .collect();
+        let response = self
+            .client
+            .bulk(&self.index, &operations, self.refresh, self.require_alias)
+            .await?;
         for (doc, item) in written[start..].iter_mut().zip(&response.items) {
             doc.id = item.id.clone().or_else(|| doc.id.take());
             doc.index.clone_from(&item.index);
@@ -227,11 +334,14 @@ fn validate_image(path: &str, value: &Value) -> Result<(), Error> {
         Value::Null => Ok(()),
         Value::Array(values) => values.iter().try_for_each(|value| validate_image(path, value)),
         Value::String(input) if ImageSource::detect(input).is_image() => Ok(()),
-        Value::String(input) => Err(Error::Validation(format!("Document validation failed: The field {path} contains an invalid image source: {input}. Must be a URL, base64 string, or existing file path."))),
-        _ => Err(Error::Validation(format!("Document validation failed: The field {path} mapped as image must be a string (URL, base64, or file path)"))),
+        Value::String(input) => Err(Error::Validation(format!(
+            "Document validation failed: The field {path} contains an invalid image source: {input}. Must be a URL, base64 string, or existing file path."
+        ))),
+        _ => Err(Error::Validation(format!(
+            "Document validation failed: The field {path} mapped as image must be a string (URL, base64, or file path)"
+        ))),
     }
 }
-
 
 fn append_batch(result: &mut BulkResponse, batch: Result<BulkResponse, Error>) -> Result<(), Error> {
     match batch {
@@ -242,10 +352,18 @@ fn append_batch(result: &mut BulkResponse, batch: Result<BulkResponse, Error>) -
         }
         Err(Error::BulkInterrupted { mut partial, cause }) => {
             result.items.append(&mut partial.items);
-            return Err(Error::BulkInterrupted { partial: Box::new(std::mem::take(result)), cause });
+            return Err(Error::BulkInterrupted {
+                partial: Box::new(std::mem::take(result)),
+                cause,
+            });
         }
         Err(error) if result.items.is_empty() => return Err(error),
-        Err(error) => return Err(Error::BulkInterrupted { partial: Box::new(std::mem::take(result)), cause: Box::new(error) }),
+        Err(error) => {
+            return Err(Error::BulkInterrupted {
+                partial: Box::new(std::mem::take(result)),
+                cause: Box::new(error),
+            });
+        }
     }
     Ok(())
 }

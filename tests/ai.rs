@@ -42,11 +42,7 @@ async fn schema_matches_the_php_oracle_and_each_tool_has_strict_json_arguments()
                 "nested",
                 Properties::new([
                     Field::new("sku", "keyword"),
-                    Field::container(
-                        "details",
-                        "object",
-                        Properties::new([Field::new("color", "keyword")]),
-                    ),
+                    Field::container("details", "object", Properties::new([Field::new("color", "keyword")])),
                 ]),
             )]),
         ),
@@ -57,12 +53,8 @@ async fn schema_matches_the_php_oracle_and_each_tool_has_strict_json_arguments()
         .with_private_fields(["secret", "sections.note"])
         .with_field_description("title", "Public product title")
         .with_field_description("sections.note", "Internal annotation");
-    let expected: Value =
-        serde_json::from_str(include_str!("../parity/ai/index-schema.json")).unwrap();
-    assert_eq!(
-        tools.result(IndexTool::Describe, &json!({})).await.unwrap(),
-        expected
-    );
+    let expected: Value = serde_json::from_str(include_str!("../parity/ai/index-schema.json")).unwrap();
+    assert_eq!(tools.result(IndexTool::Describe, &json!({})).await.unwrap(), expected);
     let description = tools.description(IndexTool::Search);
     for line in [
         "- title [text]: query only — Public product title",
@@ -100,10 +92,7 @@ async fn schema_matches_the_php_oracle_and_each_tool_has_strict_json_arguments()
     assert_eq!(schema["properties"]["query"]["type"], "string");
     assert_eq!(schema["properties"]["page"]["minimum"], 1);
     assert_eq!(schema["properties"]["per_page"]["minimum"], 0);
-    assert_eq!(
-        schema["properties"]["matches"]["type"],
-        json!(["string", "null"])
-    );
+    assert_eq!(schema["properties"]["matches"]["type"], json!(["string", "null"]));
     assert_eq!(
         tools.schema(IndexTool::GetDocuments)["properties"]["ids"]["maxItems"],
         100
@@ -148,20 +137,11 @@ async fn schema_reflects_restored_capabilities_and_skips_disabled_mappings() {
     };
     assert_eq!(field("label with spaces")["filter"], "query only");
     assert_eq!(field("label with spaces")["facetable"], false);
-    assert_eq!(
-        field("order.id")["filter"],
-        "order.id:42 order.id:[1,2] order.id>10"
-    );
+    assert_eq!(field("order.id")["filter"], "order.id:42 order.id:[1,2] order.id>10");
     assert_eq!(field("sku")["filterable"], false);
     assert_eq!(field("sku")["sortable"], false);
-    assert_eq!(
-        field("shipped")["filter"],
-        "shipped>'01/01/2024' shipped<'31/12/2024'"
-    );
-    assert_eq!(
-        field("paid")["filter"],
-        "paid>'1704067200' paid<'1735603200'"
-    );
+    assert_eq!(field("shipped")["filter"], "shipped>'01/01/2024' shipped<'31/12/2024'");
+    assert_eq!(field("paid")["filter"], "paid>'1704067200' paid<'1735603200'");
     assert_eq!(field("window")["filter"], "window>'2024-01-01'");
     assert_eq!(field("metadata")["type"], "flat_object");
     assert_eq!(field("sections")["filter"], "sections:*");
@@ -178,9 +158,7 @@ fn long_tool_names_use_a_stable_hash_of_the_entire_index_name() {
         let names = [&first, &second, &dotted].map(|index| IndexTools::new(index).name(operation));
         assert_ne!(names[0], names[1]);
         for name in names {
-            assert!(
-                name.len() <= 64 && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            );
+            assert!(name.len() <= 64 && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'));
         }
     }
 }
@@ -193,11 +171,7 @@ async fn tools_validate_requests_and_guards_before_engine_access() {
             Field::new("tenant", "keyword"),
             Field::new("brand", "keyword"),
             Field::new("location", "geo_point"),
-            Field::container(
-                "sections",
-                "nested",
-                Properties::new([Field::new("ip", "keyword")]),
-            ),
+            Field::container("sections", "nested", Properties::new([Field::new("ip", "keyword")])),
         ]),
     );
     assert!(matches!(
@@ -209,23 +183,11 @@ async fn tools_validate_requests_and_guards_before_engine_access() {
         .unwrap()
         .with_private_fields(["tenant", "location", "sections.ip"]);
     for (tool, args, expected) in [
-        (
-            IndexTool::Search,
-            json!({"filters":") OR brand:'b'"}),
-            "filter",
-        ),
-        (
-            IndexTool::Search,
-            json!({"filters":"unknown:'b'"}),
-            "unknown",
-        ),
+        (IndexTool::Search, json!({"filters":") OR brand:'b'"}), "filter"),
+        (IndexTool::Search, json!({"filters":"unknown:'b'"}), "unknown"),
         (IndexTool::Search, json!({"sort":"brand asc"}), "colon"),
         (IndexTool::Search, json!({"facets":"missing"}), "missing"),
-        (
-            IndexTool::Search,
-            json!({"facet_filters":"missing:'b'"}),
-            "missing",
-        ),
+        (IndexTool::Search, json!({"facet_filters":"missing:'b'"}), "missing"),
         (
             IndexTool::Search,
             json!({"sort":"tenant:asc"}),
@@ -277,10 +239,7 @@ async fn tools_validate_requests_and_guards_before_engine_access() {
             "{args}"
         );
         let handled = tools.handle(tool, &args).await;
-        assert!(
-            handled["error"].as_str().unwrap().contains(expected),
-            "{handled}"
-        );
+        assert!(handled["error"].as_str().unwrap().contains(expected), "{handled}");
         assert!(!handled.to_string().contains("private-scope"));
     }
     assert_eq!(
@@ -301,34 +260,59 @@ async fn tools_validate_requests_and_guards_before_engine_access() {
 
 #[tokio::test]
 async fn private_tool_listings_reject_each_upstream_dataset_without_echoing_values() {
-    let index = offline("contacts", Properties::new([
-        Field::new("region", "keyword"),
-        Field::new("secret", "keyword"),
-        Field::container("contacts", "nested", Properties::new([Field::new("email", "keyword")])),
-    ]));
+    let index = offline(
+        "contacts",
+        Properties::new([
+            Field::new("region", "keyword"),
+            Field::new("secret", "keyword"),
+            Field::container("contacts", "nested", Properties::new([Field::new("email", "keyword")])),
+        ]),
+    );
     let tools = IndexTools::new(&index).with_private_fields(["contacts.email", "secret"]);
     for (tool, args, field) in [
-        (IndexTool::FilterValues, json!({"field":"contacts.email"}), "contacts.email"),
-        (IndexTool::FilterValues, json!({"field":"contacts.email","filters":"contacts:{email:'jane@example.com'}"}), "contacts.email"),
+        (
+            IndexTool::FilterValues,
+            json!({"field":"contacts.email"}),
+            "contacts.email",
+        ),
+        (
+            IndexTool::FilterValues,
+            json!({"field":"contacts.email","filters":"contacts:{email:'jane@example.com'}"}),
+            "contacts.email",
+        ),
         (IndexTool::FilterValues, json!({"field":"secret"}), "secret"),
-        (IndexTool::Search, json!({"query":"","facets":"region contacts.email:10"}), "contacts.email"),
-        (IndexTool::Search, json!({"query":"","facets":"contacts.email","facet_filters":"contacts.email:'jane@example.com'"}), "contacts.email"),
+        (
+            IndexTool::Search,
+            json!({"query":"","facets":"region contacts.email:10"}),
+            "contacts.email",
+        ),
+        (
+            IndexTool::Search,
+            json!({"query":"","facets":"contacts.email","facet_filters":"contacts.email:'jane@example.com'"}),
+            "contacts.email",
+        ),
         (IndexTool::Search, json!({"query":"","sort":"secret:asc"}), "secret"),
     ] {
         let response = tools.handle(tool, &args).await;
-        assert!(response["error"].as_str().unwrap().contains(&format!(
-            "Field {field} is private and cannot be listed, grouped, faceted or sorted; you can still filter on it."
-        )), "{response}");
-        for secret in ["SECRET-VALUE", "OTHER-SECRET", "jane@example.com", "john@example.com", "max@example.com"] {
+        assert!(
+            response["error"].as_str().unwrap().contains(&format!(
+                "Field {field} is private and cannot be listed, grouped, faceted or sorted; you can still filter on it."
+            )),
+            "{response}"
+        );
+        for secret in [
+            "SECRET-VALUE",
+            "OTHER-SECRET",
+            "jane@example.com",
+            "john@example.com",
+            "max@example.com",
+        ] {
             assert!(!response.to_string().contains(secret));
         }
     }
 }
 
-fn scripted(
-    replies: Vec<Value>,
-    properties: Properties,
-) -> (SigmieIndex, thread::JoinHandle<Vec<Value>>) {
+fn scripted(replies: Vec<Value>, properties: Properties) -> (SigmieIndex, thread::JoinHandle<Vec<Value>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = Client::new(
         &format!("http://{}", listener.local_addr().unwrap()),
@@ -362,10 +346,7 @@ fn scripted(
             serde_json::from_slice(&request).unwrap()
         }).collect()
     });
-    (
-        SigmieIndex::new(client, "products", properties).unwrap(),
-        server,
-    )
+    (SigmieIndex::new(client, "products", properties).unwrap(), server)
 }
 
 #[tokio::test]
@@ -532,18 +513,12 @@ async fn request_defaults_keep_numeric_sort_fields_and_the_price_histogram_inter
             Some(10.0)
         );
     }
-    assert_eq!(
-        requests[5]["aggs"]["brand"]["aggs"]["brand"]["terms"]["size"],
-        5
-    );
+    assert_eq!(requests[5]["aggs"]["brand"]["aggs"]["brand"]["terms"]["size"], 5);
 }
 
 #[tokio::test]
 async fn custom_facet_formatter_keeps_numeric_keys_and_respects_the_tool_scope() {
-    let properties = Properties::new([
-        Field::new("code", "keyword"),
-        Field::new("secret", "keyword"),
-    ]);
+    let properties = Properties::new([Field::new("code", "keyword"), Field::new("secret", "keyword")]);
     let response = json!({
         "hits":{"total":{"value":1},"hits":[{"_id":"7","_source":{
             "code":"0","secret":"withheld","_embeddings":{"note":"withheld"}
@@ -569,9 +544,7 @@ async fn custom_facet_formatter_keeps_numeric_keys_and_respects_the_tool_scope()
         tools.handle(IndexTool::FilterValues, &args).await["values"],
         json!({"0":4,"1":3})
     );
-    let private = tools
-        .handle(IndexTool::FilterValues, &json!({"field":"secret"}))
-        .await;
+    let private = tools.handle(IndexTool::FilterValues, &json!({"field":"secret"})).await;
     assert!(private["error"].as_str().unwrap().contains("is private"));
     let search = tools
         .handle(
@@ -583,10 +556,7 @@ async fn custom_facet_formatter_keeps_numeric_keys_and_respects_the_tool_scope()
     assert_eq!(search["facets"]["code"], json!([4, 3]));
     for request in server.join().unwrap() {
         assert!(request["query"].to_string().contains("scope-value"));
-        assert_eq!(
-            request["_source"]["excludes"],
-            json!(["_embeddings", "secret"])
-        );
+        assert_eq!(request["_source"]["excludes"], json!(["_embeddings", "secret"]));
     }
 }
 
@@ -597,10 +567,7 @@ async fn match_requests_accept_unicode_space_between_nested_paths() {
         Field::container("sections", "nested", children.clone()),
         Field::container("comments", "nested", children),
     ]);
-    let (index, server) = scripted(
-        vec![json!({"hits":{"total":{"value":0},"hits":[]}})],
-        properties,
-    );
+    let (index, server) = scripted(vec![json!({"hits":{"total":{"value":0},"hits":[]}})], properties);
     IndexTools::new(&index)
         .result(
             IndexTool::Search,
@@ -628,10 +595,7 @@ async fn elasticsearch_tools_search_get_sample_and_discover_only_scoped_data() {
     let name = format!(
         "sigmie-rust-ai-{}-{}",
         std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
     );
     let props = Properties::from_raw(&json!({
         "title":{"type":"text"}, "tenant":{"type":"keyword"},
@@ -683,10 +647,7 @@ async fn elasticsearch_tools_search_get_sample_and_discover_only_scoped_data() {
         })
     );
     assert_eq!(parent_facets["total"], 1);
-    assert_eq!(
-        parent_facets["facets"]["sections.kind"],
-        json!({"intro":1,"note":1})
-    );
+    assert_eq!(parent_facets["facets"]["sections.kind"], json!({"intro":1,"note":1}));
     assert_eq!(capped["hits"][0]["_matches"]["sections"]["total"], 2);
     assert_eq!(
         capped["hits"][0]["_matches"]["sections"]["items"]
@@ -723,10 +684,7 @@ async fn elasticsearch_tools_search_get_sample_and_discover_only_scoped_data() {
     );
     assert_eq!(scoped_values["values"], json!({"North":1}));
     assert_eq!(keyword["total"], 1);
-    assert_eq!(
-        keyword["hits"][0],
-        json!({"_id":"7","title":"Green basket"})
-    );
+    assert_eq!(keyword["hits"][0], json!({"_id":"7","title":"Green basket"}));
     assert_eq!(sample.as_array().unwrap().len(), 2);
     for doc in sample.as_array().unwrap() {
         assert!(matches!(doc["_id"].as_str(), Some("7" | "8")));
@@ -749,34 +707,26 @@ async fn elasticsearch_tools_search_get_sample_and_discover_only_scoped_data() {
     assert_eq!(zero["hits"][0], json!({"_id":"7"}));
 }
 
-async fn live_requests(
-    client: Client,
-    name: &str,
-    properties: Properties,
-) -> Result<[Value; 16], Error> {
+async fn live_requests(client: Client, name: &str, properties: Properties) -> Result<[Value; 16], Error> {
     let documents = [
         ("7", "allowed", "North", 12, 12.0, "Green basket"),
         ("8", "allowed", "South", 20, 0.0, "Red bike"),
         ("9", "forbidden", "East", 40, 4.0, "Hidden wagon"),
     ]
-    .map(
-        |(id, tenant, brand, price, lat, title)| BulkOperation::Index {
-            id: Some(id.into()),
-            source: json!({
-                "tenant":tenant, "brand":brand, "price":price, "title":title,
-                "created":if id == "7" {"2024-01-01"} else {"2024-03-01"},
-                "location":{"lat":lat,"lon":0},
-                "secret":"private value", "_embeddings":{"note":"hidden-vector"},
-                "0":"source zero",
-                "unmapped":"public extra",
-                "sections":[{"kind":"intro","body":"Baskets","note":"private intro"},
-                            {"kind":"note","body":"Bikes","note":"private note"}]
-            }),
-        },
-    );
-    client
-        .bulk(name, &documents, Refresh::WaitFor, false)
-        .await?;
+    .map(|(id, tenant, brand, price, lat, title)| BulkOperation::Index {
+        id: Some(id.into()),
+        source: json!({
+            "tenant":tenant, "brand":brand, "price":price, "title":title,
+            "created":if id == "7" {"2024-01-01"} else {"2024-03-01"},
+            "location":{"lat":lat,"lon":0},
+            "secret":"private value", "_embeddings":{"note":"hidden-vector"},
+            "0":"source zero",
+            "unmapped":"public extra",
+            "sections":[{"kind":"intro","body":"Baskets","note":"private intro"},
+                        {"kind":"note","body":"Bikes","note":"private note"}]
+        }),
+    });
+    client.bulk(name, &documents, Refresh::WaitFor, false).await?;
     let index = SigmieIndex::new(client, name, properties)?;
     let tools = IndexTools::new(&index)
         .with_base_filters("tenant:'allowed'")?
@@ -785,9 +735,14 @@ async fn live_requests(
     let search = tools.result(IndexTool::Search, &json!({
         "query":"","filters":"price>=12","sort":"price:asc","facets":"brand","fields":"title,0,secret,_embeddings"
     })).await?;
-    let matches = tools.result(IndexTool::Search, &json!({
-        "query":"","filters":"sections:{kind:'note'}","sort":"price:asc","matches":"sections:4"
-    })).await?;
+    let matches = tools
+        .result(
+            IndexTool::Search,
+            &json!({
+                "query":"","filters":"sections:{kind:'note'}","sort":"price:asc","matches":"sections:4"
+            }),
+        )
+        .await?;
     let get = tools
         .result(
             IndexTool::GetDocuments,
@@ -795,31 +750,20 @@ async fn live_requests(
         )
         .await?;
     let sample = tools
-        .result(
-            IndexTool::SampleDocuments,
-            &json!({"limit":20,"fields":null}),
-        )
+        .result(IndexTool::SampleDocuments, &json!({"limit":20,"fields":null}))
         .await?;
     let filtered = tools
-        .result(
-            IndexTool::Search,
-            &json!({"query":"","facet_filters":"brand:'North'"}),
-        )
+        .result(IndexTool::Search, &json!({"query":"","facet_filters":"brand:'North'"}))
         .await?;
     let terms = tools
         .result(IndexTool::FilterValues, &json!({"field":"brand","limit":1}))
         .await?;
-    let numeric = tools
-        .result(IndexTool::FilterValues, &json!({"field":"price"}))
-        .await?;
+    let numeric = tools.result(IndexTool::FilterValues, &json!({"field":"price"})).await?;
     let date = tools
         .result(IndexTool::FilterValues, &json!({"field":"created"}))
         .await?;
     let geo = tools
-        .result(
-            IndexTool::Search,
-            &json!({"sort":"location[0,0]:km:asc","per_page":1}),
-        )
+        .result(IndexTool::Search, &json!({"sort":"location[0,0]:km:asc","per_page":1}))
         .await?;
     let zero = tools
         .result(
@@ -840,10 +784,15 @@ async fn live_requests(
             }),
         )
         .await?;
-    let keyword = tools.result(IndexTool::Search, &json!({
-        "query":"Green basket", "sort":null, "filters":null, "facets":null, "facet_filters":null,
-        "per_page":null, "page":null, "fields":null, "matches":null
-    })).await?;
+    let keyword = tools
+        .result(
+            IndexTool::Search,
+            &json!({
+                "query":"Green basket", "sort":null, "filters":null, "facets":null, "facet_filters":null,
+                "per_page":null, "page":null, "fields":null, "matches":null
+            }),
+        )
+        .await?;
     let parent_facets = tools
         .result(
             IndexTool::Search,
@@ -852,9 +801,14 @@ async fn live_requests(
             }),
         )
         .await?;
-    let capped = tools.result(IndexTool::Search,&json!({
-        "query":"","filters":"sections:{kind:*}","sort":"price:asc","matches":"sections.kind:9, sections.body:1"
-    })).await?;
+    let capped = tools
+        .result(
+            IndexTool::Search,
+            &json!({
+                "query":"","filters":"sections:{kind:*}","sort":"price:asc","matches":"sections.kind:9, sections.body:1"
+            }),
+        )
+        .await?;
     let schema = tools.result(IndexTool::Describe, &json!({})).await?;
     Ok([
         search,

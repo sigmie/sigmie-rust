@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
+use super::{
+    Result, SemanticEngine, SemanticField, SemanticInput, SemanticQuery, SemanticSearch, query::vector_groups,
+    source_values,
+};
 use crate::engine::{Client, MultiSearchRequest, SourceFilter};
 use crate::search::query as dsl;
 use crate::vector::{centroid, cosine_similarity};
-use super::{
-    Result, SemanticEngine, SemanticField, SemanticInput, SemanticQuery, SemanticSearch,
-    query::vector_groups, source_values,
-};
 
 type VectorSpaces = BTreeMap<String, Vec<Vec<f64>>>;
 type DimensionSpaces = BTreeMap<(String, usize), Vec<Vec<f64>>>;
@@ -20,12 +20,21 @@ pub fn document_vectors(hit: &Value, field: &str) -> VectorSpaces {
     };
     if stored.is_array() || stored.get("vector").is_some() {
         let vectors = vector_groups(stored);
-        return if vectors.is_empty() { BTreeMap::new() } else { BTreeMap::from([(String::new(), vectors)]) };
+        return if vectors.is_empty() {
+            BTreeMap::new()
+        } else {
+            BTreeMap::from([(String::new(), vectors)])
+        };
     }
-    stored.as_object().into_iter().flatten().filter_map(|(name, value)| {
-        let vectors = vector_groups(value);
-        (!vectors.is_empty()).then_some((name.clone(), vectors))
-    }).collect()
+    stored
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| {
+            let vectors = vector_groups(value);
+            (!vectors.is_empty()).then_some((name.clone(), vectors))
+        })
+        .collect()
 }
 
 pub fn reciprocal_rank_fusion(
@@ -54,11 +63,15 @@ pub fn reciprocal_rank_fusion(
     }
 
     scores.sort_by(|(_, a), (_, b)| b.total_cmp(a));
-    scores.into_iter().take(top_k).map(|(hit, score)| {
-        let mut hit = hit.clone();
-        hit["_score"] = json!(score);
-        hit
-    }).collect()
+    scores
+        .into_iter()
+        .take(top_k)
+        .map(|(hit, score)| {
+            let mut hit = hit.clone();
+            hit["_score"] = json!(score);
+            hit
+        })
+        .collect()
 }
 
 pub fn diversify(hits: &[Value], seeds: &[Value], field: &str, top_k: usize, lambda: f64) -> Result<Vec<Value>> {
@@ -74,35 +87,56 @@ pub fn diversify(hits: &[Value], seeds: &[Value], field: &str, top_k: usize, lam
         return Ok(hits.iter().take(top_k).cloned().collect());
     }
 
-    let centroids = samples.into_iter().map(|(space, vectors)| {
-        let data: Vec<_> = vectors.iter().map(Vec::as_slice).collect();
-        Ok((space, vec![centroid(&data)?]))
-    }).collect::<Result<DimensionSpaces>>()?;
+    let centroids = samples
+        .into_iter()
+        .map(|(space, vectors)| {
+            let data: Vec<_> = vectors.iter().map(Vec::as_slice).collect();
+            Ok((space, vec![centroid(&data)?]))
+        })
+        .collect::<Result<DimensionSpaces>>()?;
     let mut selected_vectors = DimensionSpaces::new();
     let mut selected = Vec::new();
-    let mut remaining: Vec<_> = hits.iter().map(|hit| {
-        let vectors = document_vectors(hit, field);
-        let relevance = maximum_similarity(&vectors, &centroids);
-        (hit, vectors, relevance)
-    }).collect();
+    let mut remaining: Vec<_> = hits
+        .iter()
+        .map(|hit| {
+            let vectors = document_vectors(hit, field);
+            let relevance = maximum_similarity(&vectors, &centroids);
+            (hit, vectors, relevance)
+        })
+        .collect();
 
     while selected.len() < top_k && !remaining.is_empty() {
-        let best = remaining.iter().enumerate().fold(None, |best, (index, (_, vectors, relevance))| {
-            let Some(relevance) = relevance else { return best };
-            let redundancy = maximum_similarity(vectors, &selected_vectors).unwrap_or(0.0);
-            let score = lambda * relevance - (1.0 - lambda) * redundancy;
-            if best.is_none_or(|(_, previous)| score > previous) { Some((index, score)) } else { best }
-        });
+        let best = remaining
+            .iter()
+            .enumerate()
+            .fold(None, |best, (index, (_, vectors, relevance))| {
+                let Some(relevance) = relevance else { return best };
+                let redundancy = maximum_similarity(vectors, &selected_vectors).unwrap_or(0.0);
+                let score = lambda * relevance - (1.0 - lambda) * redundancy;
+                if best.is_none_or(|(_, previous)| score > previous) {
+                    Some((index, score))
+                } else {
+                    best
+                }
+            });
 
         let Some((index, _)) = best else {
-            selected.extend(remaining.into_iter().take(top_k - selected.len()).map(|(hit, _, _)| hit.clone()));
+            selected.extend(
+                remaining
+                    .into_iter()
+                    .take(top_k - selected.len())
+                    .map(|(hit, _, _)| hit.clone()),
+            );
             break;
         };
         let (hit, vectors, _) = remaining.remove(index);
         selected.push(hit.clone());
         for (space, vectors) in vectors {
             for vector in vectors {
-                selected_vectors.entry((space.clone(), vector.len())).or_default().push(vector);
+                selected_vectors
+                    .entry((space.clone(), vector.len()))
+                    .or_default()
+                    .push(vector);
             }
         }
     }
@@ -151,13 +185,20 @@ impl Default for Recommendation {
 
 impl Recommendation {
     pub fn make(&self, engine: SemanticEngine, fields: &[SemanticField], seeds: &[Value]) -> Result<Value> {
-        Ok(self.search(engine, fields, seeds, self.top_k)?.unwrap_or_else(|| {
-            json!({"query": dsl::match_none(), "size": self.top_k})
-        }))
+        Ok(self
+            .search(engine, fields, seeds, self.top_k)?
+            .unwrap_or_else(|| json!({"query": dsl::match_none(), "size": self.top_k})))
     }
 
-    pub fn seed_searches(&self, engine: SemanticEngine, fields: &[SemanticField], seeds: &[Value]) -> Result<Vec<Value>> {
-        let window = self.rank_window.unwrap_or_else(|| self.top_k.saturating_mul(10).min(10_000));
+    pub fn seed_searches(
+        &self,
+        engine: SemanticEngine,
+        fields: &[SemanticField],
+        seeds: &[Value],
+    ) -> Result<Vec<Value>> {
+        let window = self
+            .rank_window
+            .unwrap_or_else(|| self.top_k.saturating_mul(10).min(10_000));
         if window == 0 {
             return Ok(vec![]);
         }
@@ -180,7 +221,9 @@ impl Recommendation {
         let mut inputs = Vec::new();
         for seed in seeds {
             for (name, weight) in &self.fields {
-                let Some(field) = fields.iter().find(|field| field.path == *name) else { continue };
+                let Some(field) = fields.iter().find(|field| field.path == *name) else {
+                    continue;
+                };
                 for (space, vectors) in document_vectors(seed, name) {
                     for vector in vectors {
                         let dimensions = Some(vector.len());
@@ -199,9 +242,18 @@ impl Recommendation {
             return Ok(None);
         }
 
-        let exclusion = dsl::boolean(vec![], vec![], vec![dsl::ids(self.seed_ids.iter().map(|id| json!(id)).collect())], vec![]);
+        let exclusion = dsl::boolean(
+            vec![],
+            vec![],
+            vec![dsl::ids(self.seed_ids.iter().map(|id| json!(id)).collect())],
+            vec![],
+        );
         let filter = dsl::boolean(vec![], vec![], vec![], vec![self.filter.clone(), exclusion]);
-        let search = SemanticSearch { engine, filter, ..Default::default() };
+        let search = SemanticSearch {
+            engine,
+            filter,
+            ..Default::default()
+        };
         let clauses = search.clauses(fields, &inputs, &HashMap::new())?;
         let mut body = json!({"size": size, "from": 0, "track_total_hits": true});
         if self.mmr_lambda.is_none() {
@@ -242,13 +294,20 @@ impl Recommendation {
         }
         let ids: Vec<_> = self.seed_ids.iter().map(String::as_str).collect();
         let docs = client.get_documents(index, &ids, &SourceFilter::default()).await?;
-        let seeds: Vec<_> = docs.iter().map(|doc| json!({"_id": doc.id, "_index": doc.index, "_source": doc.source})).collect();
-        let requests: Vec<_> = self.seed_searches(client.engine(), fields, &seeds)?.into_iter()
-            .map(|body| MultiSearchRequest::new(index, body)).collect();
+        let seeds: Vec<_> = docs
+            .iter()
+            .map(|doc| json!({"_id": doc.id, "_index": doc.index, "_source": doc.source}))
+            .collect();
+        let requests: Vec<_> = self
+            .seed_searches(client.engine(), fields, &seeds)?
+            .into_iter()
+            .map(|body| MultiSearchRequest::new(index, body))
+            .collect();
         let responses = client.multi_search(&requests).await?;
-        let grouped: Vec<_> = responses.iter().map(|response| {
-            Ok(response.hits()?.into_iter().map(|hit| hit.raw).collect())
-        }).collect::<Result<_>>()?;
+        let grouped: Vec<_> = responses
+            .iter()
+            .map(|response| Ok(response.hits()?.into_iter().map(|hit| hit.raw).collect()))
+            .collect::<Result<_>>()?;
         self.rank(&grouped, &seeds)
     }
 }

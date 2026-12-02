@@ -2,8 +2,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Error, response::object};
 
-pub(super) const CONTENT_BLOCKS: [&str; 3] =
-    ["blocks.read", "blocks.write", "blocks.read_only_allow_delete"];
+pub(super) const CONTENT_BLOCKS: [&str; 3] = ["blocks.read", "blocks.write", "blocks.read_only_allow_delete"];
 pub(super) const METADATA_BLOCKS: [&str; 2] = ["blocks.read_only", "blocks.metadata"];
 pub(super) const REBUILD_KEYS: [&str; 5] = [
     "rebuild_of",
@@ -69,8 +68,10 @@ impl IndexDefinition {
         let actual = normalized_settings(&raw["settings"]);
         self.settings.iter().all(|(key, expected)| {
             actual.get(key).map_or_else(
-                || (expected == false || expected == "false")
-                    && (CONTENT_BLOCKS.contains(&key.as_str()) || METADATA_BLOCKS.contains(&key.as_str())),
+                || {
+                    (expected == false || expected == "false")
+                        && (CONTENT_BLOCKS.contains(&key.as_str()) || METADATA_BLOCKS.contains(&key.as_str()))
+                },
                 |value| same_setting(expected, value),
             )
         }) && comparable_mapping(&self.mappings) == comparable_mapping(&raw["mappings"])
@@ -96,7 +97,11 @@ fn comparable_mapping(mapping: &Value) -> Map<String, Value> {
             meta.remove(key);
         }
     }
-    if mapping.get("_meta").and_then(Value::as_object).is_some_and(Map::is_empty) {
+    if mapping
+        .get("_meta")
+        .and_then(Value::as_object)
+        .is_some_and(Map::is_empty)
+    {
         mapping.remove("_meta");
     }
     normalize_mapping_fields(&mut mapping);
@@ -109,7 +114,10 @@ fn normalize_mapping_fields(mapping: &mut Map<String, Value>) {
             if fields.is_empty() {
                 mapping.remove(key);
             } else {
-                fields.values_mut().filter_map(Value::as_object_mut).for_each(normalize_mapping_fields);
+                fields
+                    .values_mut()
+                    .filter_map(Value::as_object_mut)
+                    .for_each(normalize_mapping_fields);
             }
         }
     }
@@ -129,12 +137,19 @@ pub(crate) fn same_setting(expected: &Value, actual: &Value) -> bool {
         return true;
     }
     match (expected, actual) {
-        (Value::Object(expected), Value::Object(actual)) => expected.len() == actual.len()
-            && expected.iter().all(|(key, value)| {
-                actual.get(key).is_some_and(|actual| same_setting(value, actual))
-            }),
-        (Value::Array(expected), Value::Array(actual)) => expected.len() == actual.len()
-            && expected.iter().zip(actual).all(|(expected, actual)| same_setting(expected, actual)),
+        (Value::Object(expected), Value::Object(actual)) => {
+            expected.len() == actual.len()
+                && expected
+                    .iter()
+                    .all(|(key, value)| actual.get(key).is_some_and(|actual| same_setting(value, actual)))
+        }
+        (Value::Array(expected), Value::Array(actual)) => {
+            expected.len() == actual.len()
+                && expected
+                    .iter()
+                    .zip(actual)
+                    .all(|(expected, actual)| same_setting(expected, actual))
+        }
         (Value::Bool(_) | Value::Number(_), Value::String(actual)) => expected.to_string() == *actual,
         (Value::String(expected), Value::Bool(_) | Value::Number(_)) => *expected == actual.to_string(),
         _ => false,
@@ -152,14 +167,19 @@ pub(crate) fn normalized_settings(settings: &Value) -> Map<String, Value> {
         for (key, value) in settings.iter().filter(|(key, _)| key.starts_with("index.")) {
             insert_setting(&mut normalized, &key[6..], value);
         }
-        for (key, value) in settings.iter().filter(|(key, _)| *key != "index" && !key.starts_with("index.")) {
+        for (key, value) in settings
+            .iter()
+            .filter(|(key, _)| *key != "index" && !key.starts_with("index."))
+        {
             insert_setting(&mut normalized, key, value);
         }
     }
-    normalized.retain(|key, _| !matches!(
-        key.as_str(),
-        "provided_name" | "creation_date" | "creation_date_string" | "uuid" | "version"
-    ) && !key.starts_with("version."));
+    normalized.retain(|key, _| {
+        !matches!(
+            key.as_str(),
+            "provided_name" | "creation_date" | "creation_date_string" | "uuid" | "version"
+        ) && !key.starts_with("version.")
+    });
     normalized
 }
 
@@ -178,7 +198,9 @@ fn insert_setting(settings: &mut Map<String, Value>, key: &str, value: &Value) {
             current = &mut current[part];
         }
     }
-    if key != "analysis" && let Some(nested) = value.as_object() {
+    if key != "analysis"
+        && let Some(nested) = value.as_object()
+    {
         for (part, value) in nested {
             insert_setting(settings, &format!("{key}.{part}"), value);
         }

@@ -52,16 +52,8 @@ fn metadata_assertions_distinguish_configured_flat_projected_and_empty_indices()
         name: "projected".into(),
         raw: json!({"mappings":{"properties":{"title":{"type":"text"}}}}),
     });
-    assert!(
-        missing
-            .assert_setting("number_of_shards", &json!(1))
-            .is_err()
-    );
-    assert!(
-        missing
-            .assert_setting("number_of_replicas", &json!(0))
-            .is_err()
-    );
+    assert!(missing.assert_setting("number_of_shards", &json!(1)).is_err());
+    assert!(missing.assert_setting("number_of_replicas", &json!(0)).is_err());
     assert!(missing.assert_pipeline(Some("ingest")).is_err());
     let disabled = MetadataAssertions::new(IndexMetadata {
         name: "disabled".into(),
@@ -71,21 +63,15 @@ fn metadata_assertions_distinguish_configured_flat_projected_and_empty_indices()
     disabled.assert_mapped(false).unwrap();
     assert!(disabled.assert_mapped(true).is_err());
 
-    configured
-        .assert_setting("number_of_shards", &json!(2))
-        .unwrap();
+    configured.assert_setting("number_of_shards", &json!(2)).unwrap();
     configured
         .assert_setting("index.number_of_replicas", &json!(0))
         .unwrap();
     configured.assert_pipeline(Some("pipeline")).unwrap();
     assert!(configured.assert_pipeline(None).is_err());
     configured.assert_mapped(true).unwrap();
-    configured
-        .assert_component("normalizer", "normalized", true)
-        .unwrap();
-    configured
-        .assert_component("normalizer", "missing", false)
-        .unwrap();
+    configured.assert_component("normalizer", "normalized", true).unwrap();
+    configured.assert_component("normalizer", "missing", false).unwrap();
     configured
         .assert_component_eq("char_filter", "strip", &json!({"type":"html_strip"}))
         .unwrap();
@@ -133,11 +119,7 @@ fn metadata_assertions_distinguish_configured_flat_projected_and_empty_indices()
             .assert_analysis_list("analyzer", "custom", "filter", &[])
             .is_err()
     );
-    assert!(
-        configured
-            .analysis_list("analyzer", "missing", "filter")
-            .is_err()
-    );
+    assert!(configured.analysis_list("analyzer", "missing", "filter").is_err());
 
     configured.assert_property("item.title.raw").unwrap();
     assert!(configured.assert_property("item.raw").is_err());
@@ -169,11 +151,7 @@ fn metadata_assertions_distinguish_configured_flat_projected_and_empty_indices()
             .assert_embedding_eq("product.title.index", &json!("false"))
             .is_err()
     );
-    assert!(
-        configured
-            .assert_embedding_eq("missing.type", &json!(""))
-            .is_err()
-    );
+    assert!(configured.assert_embedding_eq("missing.type", &json!("")).is_err());
 }
 
 #[tokio::test]
@@ -186,9 +164,7 @@ async fn document_assertions_require_an_assigned_id_before_accessing_the_engine(
             index
                 .assert_document(&Document::new(json!({"title":"Draft"})), expected)
                 .await,
-            Err(Error::InvalidInput(
-                "document assertion requires an assigned ID"
-            ))
+            Err(Error::InvalidInput("document assertion requires an assigned ID"))
         ));
     }
 }
@@ -210,28 +186,18 @@ async fn live_assertions(endpoint: &str, engine: Engine) {
     let prefix = format!(
         ".sigmie-rust-assert-{}-{}",
         std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
     );
     let first = format!("{prefix}-a");
     let second = format!("{prefix}-b");
     let worker = client.clone();
     let names = [prefix, first.clone(), second.clone()];
-    let result =
-        tokio::spawn(async move { verify_live(&worker, &names[0], &names[1], &names[2]).await })
-            .await;
+    let result = tokio::spawn(async move { verify_live(&worker, &names[0], &names[1], &names[2]).await }).await;
     client.delete_indices(&[&first, &second]).await.unwrap();
     result.unwrap().unwrap();
 }
 
-async fn verify_live(
-    client: &Client,
-    prefix: &str,
-    first: &str,
-    second: &str,
-) -> Result<(), Error> {
+async fn verify_live(client: &Client, prefix: &str, first: &str, second: &str) -> Result<(), Error> {
     // ApiAssertionsExampleTest::test_index_callback_identifies_the_matched_index
     // ApiAssertionsExampleTest::test_index_assertions_accept_flat_settings
     // ApiAssertionsExampleTest::an_index_assert_callback_can_count_documents
@@ -264,18 +230,9 @@ async fn verify_live(
     let index = IndexAssertions::new(client, first);
     index.assert_count(1).await?;
     assert!(index.assert_count(2).await.is_err());
-    index
-        .assert_match(&[json!({"term":{"rank":1}})], true)
-        .await?;
-    index
-        .assert_match(&[json!({"term":{"rank":2}})], false)
-        .await?;
-    assert!(
-        index
-            .assert_match(&[json!({"term":{"rank":1}})], false)
-            .await
-            .is_err()
-    );
+    index.assert_match(&[json!({"term":{"rank":1}})], true).await?;
+    index.assert_match(&[json!({"term":{"rank":2}})], false).await?;
+    assert!(index.assert_match(&[json!({"term":{"rank":1}})], false).await.is_err());
     index.assert_document(&doc, true).await?;
     index
         .assert_document(&Document::new(Value::Null).with_id(".."), false)

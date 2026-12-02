@@ -8,8 +8,8 @@ use super::{
     definition::{CONTENT_BLOCKS, METADATA_BLOCKS, unsigned},
     generation::{generation_prefix, literal_name, marker, next_generation},
     lifecycle::{
-        Promotion, PromotionGuard, RestoreSettings, add_alias, decode_indices, lifecycle_error,
-        pending_marker, recovery_error, remove_alias,
+        Promotion, PromotionGuard, RestoreSettings, add_alias, decode_indices, lifecycle_error, pending_marker,
+        recovery_error, remove_alias,
     },
     transport::{Body, target},
 };
@@ -22,17 +22,15 @@ pub struct IndexRebuild {
 }
 
 impl Client {
-    pub async fn start_rebuild(
-        &self,
-        alias: &str,
-        definition: &IndexDefinition,
-    ) -> Result<IndexRebuild, Error> {
+    pub async fn start_rebuild(&self, alias: &str, definition: &IndexDefinition) -> Result<IndexRebuild, Error> {
         literal_name(alias)?;
         let sources = self.alias_sources(alias).await?;
         if sources.is_empty() && self.index_exists(alias).await? {
             return Err(lifecycle_error(format!("'{alias}' is already in use")));
         }
-        let routing = sources.values().next()
+        let routing = sources
+            .values()
+            .next()
             .and_then(|options| options["index_routing"].as_str())
             .map(str::to_owned);
         let mut pending_options = json!({"is_hidden": true});
@@ -42,9 +40,14 @@ impl Client {
         let (settings, build_settings) = RestoreSettings::prepare(definition, self.is_serverless(), true);
         let sources = sources.into_keys().collect::<Vec<_>>();
         let mut mappings = definition.mappings().clone();
-        let meta = mappings.as_object_mut().expect("definition mappings are an object")
-            .entry("_meta").or_insert_with(|| json!({}));
-        let meta = meta.as_object_mut().ok_or(Error::InvalidInput("expected an index mapping _meta object"))?;
+        let meta = mappings
+            .as_object_mut()
+            .expect("definition mappings are an object")
+            .entry("_meta")
+            .or_insert_with(|| json!({}));
+        let meta = meta
+            .as_object_mut()
+            .ok_or(Error::InvalidInput("expected an index mapping _meta object"))?;
         meta.extend([
             ("rebuild_of".into(), json!(alias)),
             ("rebuild_replicas".into(), json!(settings.replicas)),
@@ -57,11 +60,15 @@ impl Client {
             stale.abort().await?;
         }
         let name = next_generation(alias);
-        self.put_index(&name, &json!({
-            "settings": build_settings,
-            "mappings": mappings,
-            "aliases": {pending_marker(&name): pending_options},
-        })).await?;
+        self.put_index(
+            &name,
+            &json!({
+                "settings": build_settings,
+                "mappings": mappings,
+                "aliases": {pending_marker(&name): pending_options},
+            }),
+        )
+        .await?;
 
         Ok(IndexRebuild {
             client: self.clone(),
@@ -85,10 +92,14 @@ impl Client {
     async fn pending_rebuilds(&self, alias: &str) -> Result<Vec<IndexRebuild>, Error> {
         let pattern = format!("{}_*", generation_prefix(alias));
         let path = target(&pattern, "")?;
-        let response = self.send(Method::GET, &path, &[
-            ("expand_wildcards", "open,hidden"),
-            ("allow_no_indices", "true"),
-        ], Body::Empty).await?;
+        let response = self
+            .send(
+                Method::GET,
+                &path,
+                &[("expand_wildcards", "open,hidden"), ("allow_no_indices", "true")],
+                Body::Empty,
+            )
+            .await?;
         let mut pending = Vec::new();
         for (name, raw) in decode_indices(response.json)? {
             let meta = &raw["mappings"]["_meta"];
@@ -104,29 +115,35 @@ impl Client {
             let settings = RestoreSettings {
                 replicas: match meta.get("rebuild_replicas") {
                     Some(Value::Null) => None,
-                    Some(value) => Some(unsigned(value)
-                        .ok_or(Error::InvalidResponse("invalid rebuild replica count"))?),
+                    Some(value) => {
+                        Some(unsigned(value).ok_or(Error::InvalidResponse("invalid rebuild replica count"))?)
+                    }
                     None => Some(0),
                 },
-                refresh: meta["rebuild_refresh"].as_str()
-                    .unwrap_or(if self.is_serverless() { "5s" } else { "1s" }).into(),
+                refresh: meta["rebuild_refresh"]
+                    .as_str()
+                    .unwrap_or(if self.is_serverless() { "5s" } else { "1s" })
+                    .into(),
                 blocks: deferred_blocks(meta.get("rebuild_deferred_blocks"))?,
                 final_pipeline: None,
             };
             let date = unsigned(&raw["settings"]["index"]["creation_date"]).unwrap_or(0);
-            pending.push((date, IndexRebuild {
-                client: self.clone(),
-                promotion: Promotion {
-                    sources,
-                    destination: name,
-                    old_alias: alias.into(),
-                    new_alias: alias.into(),
-                    settings,
-                    guard: PromotionGuard::Rebuild {
-                        fill_routing: options["index_routing"].as_str().map(str::to_owned),
+            pending.push((
+                date,
+                IndexRebuild {
+                    client: self.clone(),
+                    promotion: Promotion {
+                        sources,
+                        destination: name,
+                        old_alias: alias.into(),
+                        new_alias: alias.into(),
+                        settings,
+                        guard: PromotionGuard::Rebuild {
+                            fill_routing: options["index_routing"].as_str().map(str::to_owned),
+                        },
                     },
                 },
-            }));
+            ));
         }
         pending.sort_unstable_by(|(left_date, left), (right_date, right)| {
             (right_date, right.name()).cmp(&(left_date, left.name()))
@@ -165,7 +182,10 @@ impl IndexRebuild {
     }
 
     pub fn collection(&self) -> Collection {
-        self.client.collection(self.promotion.pending_marker()).with_hook_index(self.alias()).require_alias()
+        self.client
+            .collection(self.promotion.pending_marker())
+            .with_hook_index(self.alias())
+            .require_alias()
     }
 
     pub async fn count(&self) -> Result<u64, Error> {
@@ -176,17 +196,31 @@ impl IndexRebuild {
     pub async fn finish(&self, min_documents: u64) -> Result<ManagedIndex, Error> {
         if !self.promotion.is_live(&self.client).await? {
             self.promotion.swap_actions(&self.client).await?;
-            if self.promotion.settings.blocks.iter().any(|block| block == "blocks.read") {
+            if self
+                .promotion
+                .settings
+                .blocks
+                .iter()
+                .any(|block| block == "blocks.read")
+            {
                 // A failed alias change can leave this block set from the previous finish.
-                self.client.put_index_settings(self.name(), &json!({"blocks.read": false})).await?;
+                self.client
+                    .put_index_settings(self.name(), &json!({"blocks.read": false}))
+                    .await?;
             }
             let count = self.count().await?;
             if count < min_documents {
                 self.abort().await?;
-                return Err(lifecycle_error(format!("rebuild of '{}' has {count} documents, requires {min_documents}", self.alias())));
+                return Err(lifecycle_error(format!(
+                    "rebuild of '{}' has {count} documents, requires {min_documents}",
+                    self.alias()
+                )));
             }
 
-            self.promotion.settings.restore_content(&self.client, self.name()).await?;
+            self.promotion
+                .settings
+                .restore_content(&self.client, self.name())
+                .await?;
             // Settings and document counts can take time. Read the alias again before moving it.
             let actions = self.promotion.swap_actions(&self.client).await?;
             self.client.update_aliases(&actions).await?;
@@ -196,10 +230,14 @@ impl IndexRebuild {
 
     pub async fn abort(&self) -> Result<(), Error> {
         let aborted = marker(".sigmie-rebuild-aborted", self.name());
-        match self.client.update_aliases(&[
-            remove_alias(self.name(), &self.promotion.pending_marker()),
-            add_alias(self.name(), &aborted, json!({"is_hidden": true})),
-        ]).await {
+        match self
+            .client
+            .update_aliases(&[
+                remove_alias(self.name(), &self.promotion.pending_marker()),
+                add_alias(self.name(), &aborted, json!({"is_hidden": true})),
+            ])
+            .await
+        {
             Err(error) if error.kind() == Some("index_not_found_exception") => return Ok(()),
             Err(error) if error.kind() == Some("aliases_not_found_exception") => {}
             result => result?,
@@ -209,10 +247,14 @@ impl IndexRebuild {
 }
 
 fn names(value: &Value) -> Result<Vec<String>, Error> {
-    let list = value.as_array().ok_or(Error::InvalidResponse("expected rebuild target list"))?;
+    let list = value
+        .as_array()
+        .ok_or(Error::InvalidResponse("expected rebuild target list"))?;
     let mut names = Vec::with_capacity(list.len());
     for name in list {
-        let name = name.as_str().ok_or(Error::InvalidResponse("invalid rebuild target name"))?;
+        let name = name
+            .as_str()
+            .ok_or(Error::InvalidResponse("invalid rebuild target name"))?;
         literal_name(name).map_err(|_| Error::InvalidResponse("invalid rebuild target name"))?;
         names.push(name.into());
     }
@@ -222,13 +264,22 @@ fn names(value: &Value) -> Result<Vec<String>, Error> {
 }
 
 pub(super) fn deferred_blocks(value: Option<&Value>) -> Result<Vec<String>, Error> {
-    let Some(value) = value else { return Ok(Vec::new()); };
-    let blocks = value.as_array().ok_or(Error::InvalidResponse("expected deferred index block list"))?;
-    blocks.iter().map(|block| {
-        let block = block.as_str().ok_or(Error::InvalidResponse("invalid deferred index block"))?;
-        if !CONTENT_BLOCKS.contains(&block) && !METADATA_BLOCKS.contains(&block) {
-            return Err(Error::InvalidResponse("invalid deferred index block"));
-        }
-        Ok(block.into())
-    }).collect()
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let blocks = value
+        .as_array()
+        .ok_or(Error::InvalidResponse("expected deferred index block list"))?;
+    blocks
+        .iter()
+        .map(|block| {
+            let block = block
+                .as_str()
+                .ok_or(Error::InvalidResponse("invalid deferred index block"))?;
+            if !CONTENT_BLOCKS.contains(&block) && !METADATA_BLOCKS.contains(&block) {
+                return Err(Error::InvalidResponse("invalid deferred index block"));
+            }
+            Ok(block.into())
+        })
+        .collect()
 }

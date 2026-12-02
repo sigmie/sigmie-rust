@@ -8,19 +8,22 @@ mod query;
 mod recommend;
 mod rerank;
 
-use std::fmt;
 use serde_json::Value;
+use std::fmt;
 
 pub use classify::{Classification, ClassificationResult, Example};
 pub use document::embed_documents;
 pub(crate) use document::{EmbeddingPatch, embed_prepared, populate_combo};
-pub use field::{FieldKind, Similarity, Strategy, VectorField, SemanticField, embedding_mapping};
 pub(crate) use field::author_mapping;
-pub use image::{image_data_uri, image_url, ImageSource, fetch_image, resize_image, process_image};
-pub use provider::{CohereInput, EmbedInput, EmbeddingMode, EmbeddingProvider, EmbeddingService, HttpEmbeddings, NoopEmbeddings, JsonTransport, HttpTransport, ProviderFuture, VectorPool};
-pub use query::{SemanticQuery, SemanticInput, SemanticClauses, SemanticEngine, SemanticSearch, DocumentBoost};
+pub use field::{FieldKind, SemanticField, Similarity, Strategy, VectorField, embedding_mapping};
+pub use image::{ImageSource, fetch_image, image_data_uri, image_url, process_image, resize_image};
+pub use provider::{
+    CohereInput, EmbedInput, EmbeddingMode, EmbeddingProvider, EmbeddingService, HttpEmbeddings, HttpTransport,
+    JsonTransport, NoopEmbeddings, ProviderFuture, VectorPool,
+};
+pub use query::{DocumentBoost, SemanticClauses, SemanticEngine, SemanticInput, SemanticQuery, SemanticSearch};
 pub use recommend::{Recommendation, diversify, document_vectors, reciprocal_rank_fusion};
-pub use rerank::{HttpReranker, NoopReranker, Rerank, Ranking, RerankProvider, RerankService};
+pub use rerank::{HttpReranker, NoopReranker, Ranking, Rerank, RerankProvider, RerankService};
 
 #[derive(Debug)]
 pub enum SemanticError {
@@ -36,7 +39,9 @@ pub enum SemanticError {
 impl fmt::Display for SemanticError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Configuration(message) | Self::InvalidResponse(message) | Self::Image(message) => f.write_str(message),
+            Self::Configuration(message) | Self::InvalidResponse(message) | Self::Image(message) => {
+                f.write_str(message)
+            }
             Self::Transport(error) => fmt::Display::fmt(error, f),
             Self::ProviderHttp(error) => write!(f, "Embedding or reranking provider returned HTTP {}.", error.status),
             Self::Engine(error) => fmt::Display::fmt(error, f),

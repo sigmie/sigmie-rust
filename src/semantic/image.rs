@@ -48,7 +48,10 @@ impl<'a> ImageSource<'a> {
             Self::Encoded { uri, .. } => json!(uri),
             Self::File(path) => {
                 let (mime, bytes) = read_image(path)?;
-                json!(format!("data:{mime};base64,{}", general_purpose::STANDARD.encode(bytes)))
+                json!(format!(
+                    "data:{mime};base64,{}",
+                    general_purpose::STANDARD.encode(bytes)
+                ))
             }
             Self::Text(text) => json!(text),
         })
@@ -72,7 +75,11 @@ fn encoded_image(source: &str) -> Option<(String, Vec<u8>)> {
     let (header, payload) = if source.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("data:")) {
         let (header, value) = source.split_once(',')?;
         let normalized = header.to_ascii_lowercase();
-        let mime = normalized.strip_prefix("data:image/")?.strip_suffix(";base64")?.split(';').next()?;
+        let mime = normalized
+            .strip_prefix("data:image/")?
+            .strip_suffix(";base64")?
+            .split(';')
+            .next()?;
         if mime.is_empty() || !mime.bytes().all(|c| c.is_ascii_alphanumeric() || b".+-".contains(&c)) {
             return None;
         }
@@ -84,8 +91,14 @@ fn encoded_image(source: &str) -> Option<(String, Vec<u8>)> {
     let bytes = decode_base64(&payload)?;
     let mime = image_mime(&bytes)?;
     let uri = match header {
-        Some(header) => format!("{header},{}", payload.trim_ascii().replace(|c: char| c.is_ascii_whitespace(), "")),
-        None => format!("data:{mime};base64,{}", payload.trim_ascii().replace(|c: char| c.is_ascii_whitespace(), "")),
+        Some(header) => format!(
+            "{header},{}",
+            payload.trim_ascii().replace(|c: char| c.is_ascii_whitespace(), "")
+        ),
+        None => format!(
+            "data:{mime};base64,{}",
+            payload.trim_ascii().replace(|c: char| c.is_ascii_whitespace(), "")
+        ),
     };
     Some((uri, bytes))
 }
@@ -109,7 +122,10 @@ fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     if let Ok(format) = image::guess_format(bytes) {
         return Some(format.to_mime_type());
     }
-    let text = std::str::from_utf8(bytes).ok()?.trim_start_matches('\u{feff}').trim_start();
+    let text = std::str::from_utf8(bytes)
+        .ok()?
+        .trim_start_matches('\u{feff}')
+        .trim_start();
     let text = if let Some(declaration) = text.strip_prefix("<?xml") {
         declaration.split_once("?>")?.1.trim_start()
     } else {
@@ -120,9 +136,8 @@ fn image_mime(bytes: &[u8]) -> Option<&'static str> {
 }
 
 fn read_image(path: &Path) -> Result<(&'static str, Vec<u8>)> {
-    let bytes = std::fs::read(path).map_err(|error| {
-        SemanticError::Image(format!("Failed to read {}: {error}", path.display()))
-    })?;
+    let bytes = std::fs::read(path)
+        .map_err(|error| SemanticError::Image(format!("Failed to read {}: {error}", path.display())))?;
     let mime = image_mime(&bytes).ok_or_else(|| SemanticError::Image("File is not a valid image.".into()))?;
     Ok((mime, bytes))
 }
@@ -132,12 +147,17 @@ pub async fn fetch_image(source: &str) -> Result<Vec<u8>> {
         ImageSource::Encoded { bytes, .. } => Ok(bytes),
         ImageSource::File(path) => Ok(read_image(path)?.1),
         ImageSource::Url(url) => {
-            let client = reqwest::Client::builder().timeout(Duration::from_secs(30)).user_agent("Sigmie/1.0").build()?;
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .user_agent("Sigmie/1.0")
+                .build()?;
             let bytes = client.get(url).send().await?.error_for_status()?.bytes().await?;
             image_mime(&bytes).ok_or_else(|| SemanticError::Image("URL does not point to a valid image.".into()))?;
             Ok(bytes.to_vec())
         }
-        ImageSource::Text(_) => Err(SemanticError::Image("Expected an image URL, data URI, base64 string, or file path.".into())),
+        ImageSource::Text(_) => Err(SemanticError::Image(
+            "Expected an image URL, data URI, base64 string, or file path.".into(),
+        )),
     }
 }
 
@@ -147,14 +167,16 @@ pub fn resize_image(bytes: &[u8], max_dimension: u32) -> Result<Vec<u8>> {
     }
     let decode_error = |error: image::ImageError| SemanticError::Image(error.to_string());
     let image = ImageReader::with_format(Cursor::new(bytes), image::guess_format(bytes).map_err(decode_error)?)
-        .decode().map_err(decode_error)?;
+        .decode()
+        .map_err(decode_error)?;
     let mut rgb = match image {
         DynamicImage::ImageRgb8(rgb) => rgb,
         image => {
             let rgba = image.to_rgba8();
             image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
                 let [r, g, b, a] = rgba.get_pixel(x, y).0;
-                let blend = |channel: u8| ((u32::from(channel) * u32::from(a) + 255 * u32::from(255 - a) + 127) / 255) as u8;
+                let blend =
+                    |channel: u8| ((u32::from(channel) * u32::from(a) + 255 * u32::from(255 - a) + 127) / 255) as u8;
                 image::Rgb([blend(r), blend(g), blend(b)])
             })
         }
@@ -169,7 +191,9 @@ pub fn resize_image(bytes: &[u8], max_dimension: u32) -> Result<Vec<u8>> {
         return Err(SemanticError::Image("Image dimensions exceed the JPEG limit.".into()));
     }
     let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(&mut jpeg, 60).encode_image(&rgb).map_err(decode_error)?;
+    JpegEncoder::new_with_quality(&mut jpeg, 60)
+        .encode_image(&rgb)
+        .map_err(decode_error)?;
     Ok(jpeg)
 }
 

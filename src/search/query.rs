@@ -1,7 +1,7 @@
 //! Composable query clauses. Every function returns engine JSON.
-use serde_json::{Value, json};
-use crate::engine::{Client, Error, Hit, MultiSearchRequest, Scan, SearchResponse, SourceFilter};
 use super::{InnerHits, Properties};
+use crate::engine::{Client, Error, Hit, MultiSearchRequest, Scan, SearchResponse, SourceFilter};
+use serde_json::{Value, json};
 
 pub fn match_all() -> Value {
     json!({"match_all":{"boost":1}})
@@ -9,12 +9,7 @@ pub fn match_all() -> Value {
 pub fn match_none() -> Value {
     json!({"match_none":{"boost":1}})
 }
-pub fn boolean(
-    must: Vec<Value>,
-    should: Vec<Value>,
-    must_not: Vec<Value>,
-    filter: Vec<Value>,
-) -> Value {
+pub fn boolean(must: Vec<Value>, should: Vec<Value>, must_not: Vec<Value>, filter: Vec<Value>) -> Value {
     let mut body = json!({"boost":1});
     for (name, items) in [
         ("must", must),
@@ -92,10 +87,13 @@ pub fn terms_with_boost(field: &str, values: &[Value], weight: f64) -> Result<Va
     clause[key]["boost"] = json!(weight);
     Ok(clause)
 }
-pub fn range_operator(operator:&str) -> Result<&'static str, String> {
+pub fn range_operator(operator: &str) -> Result<&'static str, String> {
     match operator {
-        ">"=>Ok("gt"), ">="=>Ok("gte"), "<"=>Ok("lt"), "<="=>Ok("lte"),
-        other=>Err(format!("Range operator `{other}` could not be parsed.")),
+        ">" => Ok("gt"),
+        ">=" => Ok("gte"),
+        "<" => Ok("lt"),
+        "<=" => Ok("lte"),
+        other => Err(format!("Range operator `{other}` could not be parsed.")),
     }
 }
 
@@ -107,18 +105,33 @@ pub fn range(field: &str, bounds: impl IntoIterator<Item = (impl AsRef<str>, Val
     }
     json!({"range":{field:body}})
 }
-pub fn date_range(field: &str, bounds: impl IntoIterator<Item = (impl AsRef<str>, super::aggregation::DateBound)>) -> Value {
+pub fn date_range(
+    field: &str,
+    bounds: impl IntoIterator<Item = (impl AsRef<str>, super::aggregation::DateBound)>,
+) -> Value {
     range(field, super::aggregation::date_bounds(bounds))
 }
 
 /// Build an engine-native vector query. Stored templates can supply the vector as a parameter.
-pub fn knn(engine: crate::engine::Engine, field: &str, vector: Value, k: usize, candidates: usize, filter: &Value, boost: f64) -> Value {
+pub fn knn(
+    engine: crate::engine::Engine,
+    field: &str,
+    vector: Value,
+    k: usize,
+    candidates: usize,
+    filter: &Value,
+    boost: f64,
+) -> Value {
     use crate::engine::Engine;
     let mut clause = match engine {
-        Engine::Elasticsearch => json!({"field":field,"query_vector":vector,"k":k,"num_candidates":candidates,"boost":boost}),
+        Engine::Elasticsearch => {
+            json!({"field":field,"query_vector":vector,"k":k,"num_candidates":candidates,"boost":boost})
+        }
         Engine::OpenSearch => json!({"vector":vector,"k":k,"boost":boost}),
     };
-    if !filter.is_null() && !filter.as_array().is_some_and(Vec::is_empty) { clause["filter"] = filter.clone(); }
+    if !filter.is_null() && !filter.as_array().is_some_and(Vec::is_empty) {
+        clause["filter"] = filter.clone();
+    }
     match engine {
         Engine::Elasticsearch => json!({"knn":clause}),
         Engine::OpenSearch => json!({"knn":{field:clause}}),
@@ -148,10 +161,8 @@ pub fn multi_match(
     if let Some(m) = mode {
         body["type"] = json!(m);
     }
-    if matches!(
-        mode,
-        None | Some("best_fields" | "most_fields" | "bool_prefix")
-    ) && let Some(f) = fuzziness
+    if matches!(mode, None | Some("best_fields" | "most_fields" | "bool_prefix"))
+        && let Some(f) = fuzziness
     {
         body["fuzziness"] = json!(f);
     }
@@ -182,8 +193,7 @@ pub fn raw(input: &str) -> Result<Value, String> {
     let value = match serde_json::from_str::<Value>(input) {
         Ok(value) => value,
         Err(e)
-            if e.to_string().contains("recursion limit exceeded")
-                || e.to_string().contains("number out of range") =>
+            if e.to_string().contains("recursion limit exceeded") || e.to_string().contains("number out of range") =>
         {
             return Ok(wrapper());
         }
@@ -202,24 +212,31 @@ pub fn raw(input: &str) -> Result<Value, String> {
             _ => false,
         }
     }
-    Ok(if needs_wrapper(&value) {
-        wrapper()
-    } else {
-        value
-    })
+    Ok(if needs_wrapper(&value) { wrapper() } else { value })
 }
 pub fn boosted(mut clause: Value, weight: f64) -> Result<Value, String> {
     if !weight.is_finite() || weight < 0. {
         return Err("Query boost must be finite and non-negative.".into());
     }
-    if weight == 1. { return Ok(clause); }
+    if weight == 1. {
+        return Ok(clause);
+    }
     if let Some((kind, body)) = clause.as_object_mut().and_then(|object| object.iter_mut().next()) {
         let target = match kind.as_str() {
-            "term" | "prefix" | "wildcard" | "regexp" | "fuzzy" | "match" | "match_phrase"
-            | "match_phrase_prefix" | "range" => body.as_object_mut().and_then(|fields| fields.values_mut().next())
+            "term"
+            | "prefix"
+            | "wildcard"
+            | "regexp"
+            | "fuzzy"
+            | "match"
+            | "match_phrase"
+            | "match_phrase_prefix"
+            | "range" => body
+                .as_object_mut()
+                .and_then(|fields| fields.values_mut().next())
                 .and_then(|field| field.get_mut("boost")),
-            "multi_match" | "geo_distance" | "function_score" | "bool" | "exists" | "constant_score"
-            | "match_all" | "match_none" | "ids" | "nested" | "terms" => body.get_mut("boost"),
+            "multi_match" | "geo_distance" | "function_score" | "bool" | "exists" | "constant_score" | "match_all"
+            | "match_none" | "ids" | "nested" | "terms" => body.get_mut("boost"),
             _ => None,
         };
         if let Some(slot) = target.filter(|value| value.is_number()) {
@@ -229,26 +246,43 @@ pub fn boosted(mut clause: Value, weight: f64) -> Result<Value, String> {
     }
     Ok(json!({"bool":{"must":clause,"boost":weight}}))
 }
-pub(super) fn normalize_highlight_fields(fields:&mut Value) {
-    let empty_to_object=|value:&mut Value| {
-        if value.as_array().is_some_and(Vec::is_empty) { *value=json!({}); }
+pub(super) fn normalize_highlight_fields(fields: &mut Value) {
+    let empty_to_object = |value: &mut Value| {
+        if value.as_array().is_some_and(Vec::is_empty) {
+            *value = json!({});
+        }
     };
-    if let Some(map)=fields.as_object_mut() {
-        for options in map.values_mut() {empty_to_object(options);}
+    if let Some(map) = fields.as_object_mut() {
+        for options in map.values_mut() {
+            empty_to_object(options);
+        }
         return;
     }
-    let Some(entries)=fields.as_array_mut() else { return };
-    let ordered=entries.iter().all(|entry|{
-        let Some(map)=entry.as_object().filter(|map|map.len()==1) else {return false;};
-        let (name,options)=map.iter().next().unwrap();
-        options.as_array().is_some_and(Vec::is_empty) || options.is_object() && name!="highlight_query"
+    let Some(entries) = fields.as_array_mut() else { return };
+    let ordered = entries.iter().all(|entry| {
+        let Some(map) = entry.as_object().filter(|map| map.len() == 1) else {
+            return false;
+        };
+        let (name, options) = map.iter().next().unwrap();
+        options.as_array().is_some_and(Vec::is_empty) || options.is_object() && name != "highlight_query"
     });
     if ordered {
         for entry in entries {
-            for options in entry.as_object_mut().unwrap().values_mut() {empty_to_object(options);}
+            for options in entry.as_object_mut().unwrap().values_mut() {
+                empty_to_object(options);
+            }
         }
     } else {
-        *fields=Value::Object(std::mem::take(entries).into_iter().enumerate().map(|(i,mut v)|{empty_to_object(&mut v);(i.to_string(),v)}).collect());
+        *fields = Value::Object(
+            std::mem::take(entries)
+                .into_iter()
+                .enumerate()
+                .map(|(i, mut v)| {
+                    empty_to_object(&mut v);
+                    (i.to_string(), v)
+                })
+                .collect(),
+        );
     }
 }
 
@@ -259,8 +293,13 @@ pub(super) fn normalize_named_sections(body: &mut Value) {
         if let Some(section) = body.get_mut(name)
             && let Some(entries) = section.as_array_mut()
         {
-            *section = Value::Object(std::mem::take(entries).into_iter().enumerate()
-                .map(|(index, options)| (index.to_string(), options)).collect());
+            *section = Value::Object(
+                std::mem::take(entries)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, options)| (index.to_string(), options))
+                    .collect(),
+            );
         }
     }
 }
@@ -294,23 +333,28 @@ impl Request {
     }
 
     /// Keep field order in a sort list, including numeric field names.
-    pub fn sort(&mut self, clauses:impl IntoIterator<Item=Value>) -> &mut Self {
-        let clauses=clauses.into_iter().map(|mut clause|{
-            if let Some(fields)=clause.as_object_mut() {
-                for options in fields.values_mut() {
-                    if options.as_array().is_some_and(Vec::is_empty) { *options=json!({}); }
+    pub fn sort(&mut self, clauses: impl IntoIterator<Item = Value>) -> &mut Self {
+        let clauses = clauses
+            .into_iter()
+            .map(|mut clause| {
+                if let Some(fields) = clause.as_object_mut() {
+                    for options in fields.values_mut() {
+                        if options.as_array().is_some_and(Vec::is_empty) {
+                            *options = json!({});
+                        }
+                    }
                 }
-            }
-            clause
-        }).collect::<Vec<_>>();
-        self.set("sort",json!(clauses))
+                clause
+            })
+            .collect::<Vec<_>>();
+        self.set("sort", json!(clauses))
     }
 
-    pub fn highlight(&mut self,mut options:Value)->&mut Self {
-        if let Some(fields)=options.get_mut("fields") {
+    pub fn highlight(&mut self, mut options: Value) -> &mut Self {
+        if let Some(fields) = options.get_mut("fields") {
             normalize_highlight_fields(fields);
         }
-        self.set("highlight",options)
+        self.set("highlight", options)
     }
 
     pub fn sort_by(&mut self, props: &super::Properties, expression: &str) -> Result<&mut Self, String> {
@@ -328,7 +372,9 @@ impl Request {
     }
 
     pub fn inner_hits(&mut self, props: &Properties, fields: &[&str], size: usize) -> Result<&mut Self, String> {
-        self.inner_hits.get_or_insert_with(InnerHits::default).request(props, fields, size)?;
+        self.inner_hits
+            .get_or_insert_with(InnerHits::default)
+            .request(props, fields, size)?;
         Ok(self)
     }
 
@@ -346,9 +392,17 @@ impl Request {
         client.start_scan(index, &body, "1m").await
     }
 
-    pub async fn each(&self, client: &Client, index: &str, chunk: usize, mut visit: impl FnMut(Hit)) -> Result<(), Error> {
+    pub async fn each(
+        &self,
+        client: &Client,
+        index: &str,
+        chunk: usize,
+        mut visit: impl FnMut(Hit),
+    ) -> Result<(), Error> {
         let mut scan = self.lazy(client, index, chunk).await?;
-        while let Some(hit) = scan.next_hit().await? { visit(hit); }
+        while let Some(hit) = scan.next_hit().await? {
+            visit(hit);
+        }
         Ok(())
     }
 
@@ -363,11 +417,17 @@ impl Request {
         raw.as_object_mut().unwrap().extend(self.options.clone());
         normalize_named_sections(&mut raw);
         if let Some(hits) = &self.inner_hits {
-            let except = raw["_source"]["excludes"].as_array().into_iter().flatten()
-                .filter_map(|field| field.as_str().map(str::to_owned)).collect::<Vec<_>>();
+            let except = raw["_source"]["excludes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|field| field.as_str().map(str::to_owned))
+                .collect::<Vec<_>>();
             let mut names = Default::default();
             for key in ["query", "post_filter"] {
-                if let Some(clause) = raw.get_mut(key) { hits.attach(clause, &except, &mut names); }
+                if let Some(clause) = raw.get_mut(key) {
+                    hits.attach(clause, &except, &mut names);
+                }
             }
         }
         raw
@@ -418,10 +478,7 @@ impl Suggester {
                 b["suggest_mode"] = json!(mode);
                 result["term"] = b;
             }
-            Self::Phrase {
-                gram_size,
-                highlight,
-            } => {
+            Self::Phrase { gram_size, highlight } => {
                 let mut b = settings;
                 if let Some(size) = gram_size {
                     b["gram_size"] = json!(size);
@@ -438,7 +495,8 @@ impl Suggester {
                     b["analyzer"] = json!(a);
                 }
                 if let Some((min, prefix)) = fuzzy {
-                    b["fuzzy"] = json!({"fuzziness":"AUTO","prefix_length":prefix,"min_length":min,"unicode_aware":true});
+                    b["fuzzy"] =
+                        json!({"fuzziness":"AUTO","prefix_length":prefix,"min_length":min,"unicode_aware":true});
                 }
                 result["completion"] = b;
                 if let Some(prefix) = text {
@@ -453,10 +511,7 @@ impl Suggester {
         result
     }
 }
-pub fn suggest(
-    global: Option<&str>,
-    suggesters: impl IntoIterator<Item = (String, Value)>,
-) -> Value {
+pub fn suggest(global: Option<&str>, suggesters: impl IntoIterator<Item = (String, Value)>) -> Value {
     let mut entries: serde_json::Map<_, _> = suggesters.into_iter().collect();
     let name_collision = entries.contains_key("text");
     for body in entries.values_mut() {

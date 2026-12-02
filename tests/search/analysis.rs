@@ -1,9 +1,7 @@
 use serde_json::{Value, json};
 use sigmie::search::{
     Field, Properties,
-    analysis::{
-        Analysis, Component, Synonym, list_component, mapping_filter, stemmer_overrides, synonyms,
-    },
+    analysis::{Analysis, Component, Synonym, list_component, mapping_filter, stemmer_overrides, synonyms},
 };
 
 #[test]
@@ -21,14 +19,8 @@ fn named_analysis_registry() {
     assert_eq!(analysis.component(Component::Analyzer, "missing"), None);
     assert_eq!(analysis.component(Component::CharFilter, "missing"), None);
     analysis.normalizer("0", &[], &["uppercase"]);
-    assert_eq!(
-        analysis.to_raw()["normalizer"]["first"]["filter"],
-        json!(["lowercase"])
-    );
-    assert_eq!(
-        analysis.to_raw()["normalizer"]["0"]["filter"],
-        json!(["uppercase"])
-    );
+    assert_eq!(analysis.to_raw()["normalizer"]["first"]["filter"], json!(["lowercase"]));
+    assert_eq!(analysis.to_raw()["normalizer"]["0"]["filter"], json!(["uppercase"]));
     analysis
         .pipeline("numeric")
         .token_filter("1", json!({"type":"lowercase"}))
@@ -42,57 +34,18 @@ fn named_analysis_registry() {
         .pipeline("numeric")
         .token_filter("1", json!({"type":"stop","stopwords":["the"]}))
         .err();
-    assert_eq!(
-        collision.as_deref(),
-        Some("Token filter `1` already exists.")
-    );
+    assert_eq!(collision.as_deref(), Some("Token filter `1` already exists."));
     analysis.analyzer("custom", "standard", &["emoticons"], &["lowercase", "trim"]);
     analysis.normalizer("simple", &["plus"], &["lowercase"]);
-    assert!(analysis.remove_stage(
-        Component::Analyzer,
-        "custom",
-        Component::TokenFilter,
-        "trim"
-    ));
-    assert!(analysis.remove_stage(
-        Component::Analyzer,
-        "custom",
-        Component::CharFilter,
-        "emoticons"
-    ));
-    assert!(analysis.remove_stage(
-        Component::Normalizer,
-        "simple",
-        Component::TokenFilter,
-        "lowercase"
-    ));
-    assert!(analysis.remove_stage(
-        Component::Normalizer,
-        "simple",
-        Component::CharFilter,
-        "plus"
-    ));
-    assert_eq!(
-        analysis.to_raw()["analyzer"]["custom"]["filter"],
-        json!(["lowercase"])
-    );
-    assert_eq!(
-        analysis.to_raw()["analyzer"]["custom"]["char_filter"],
-        json!([])
-    );
-    assert_eq!(
-        analysis.to_raw()["normalizer"]["simple"]["filter"],
-        json!([])
-    );
-    assert_eq!(
-        analysis.to_raw()["normalizer"]["simple"]["char_filter"],
-        json!([])
-    );
-    assert!(
-        analysis
-            .component(Component::TokenFilter, "lowercase")
-            .is_some()
-    );
+    assert!(analysis.remove_stage(Component::Analyzer, "custom", Component::TokenFilter, "trim"));
+    assert!(analysis.remove_stage(Component::Analyzer, "custom", Component::CharFilter, "emoticons"));
+    assert!(analysis.remove_stage(Component::Normalizer, "simple", Component::TokenFilter, "lowercase"));
+    assert!(analysis.remove_stage(Component::Normalizer, "simple", Component::CharFilter, "plus"));
+    assert_eq!(analysis.to_raw()["analyzer"]["custom"]["filter"], json!(["lowercase"]));
+    assert_eq!(analysis.to_raw()["analyzer"]["custom"]["char_filter"], json!([]));
+    assert_eq!(analysis.to_raw()["normalizer"]["simple"]["filter"], json!([]));
+    assert_eq!(analysis.to_raw()["normalizer"]["simple"]["char_filter"], json!([]));
+    assert!(analysis.component(Component::TokenFilter, "lowercase").is_some());
 }
 
 #[test]
@@ -113,18 +66,12 @@ fn analyzer_pipeline_registry_and_clone() {
     analysis.analyzer("second", "standard", &["mapping"], &["case"]);
     let mut pipeline = analysis.pipeline("default");
     pipeline.tokenizer("whole", json!({"type":"keyword"}));
-    pipeline
-        .char_filter("mapping", mapping_filter(&[("x", "y")]))
-        .unwrap();
-    pipeline
-        .token_filter("case", json!({"type":"lowercase"}))
-        .unwrap();
+    pipeline.char_filter("mapping", mapping_filter(&[("x", "y")])).unwrap();
+    pipeline.token_filter("case", json!({"type":"lowercase"})).unwrap();
     pipeline
         .token_filter("omit", json!({"type":"stop","stopwords":["the"]}))
         .unwrap();
-    pipeline
-        .token_filter("case", json!({"type":"lowercase"}))
-        .unwrap();
+    pipeline.token_filter("case", json!({"type":"lowercase"})).unwrap();
     analysis.normalizer("fold", &[], &["case"]);
     analysis.register(
         Component::Tokenizer,
@@ -145,24 +92,14 @@ fn analyzer_pipeline_registry_and_clone() {
         "omit",
         json!({"type":"stop","stopwords":["and"]}),
     );
-    clone.register(
-        Component::CharFilter,
-        "mapping",
-        mapping_filter(&[("x", "z")]),
-    );
+    clone.register(Component::CharFilter, "mapping", mapping_filter(&[("x", "z")]));
     let second = clone.index_body(&Properties::default(), 1, 0);
     let first = &first["settings"]["analysis"];
     let second = &second["settings"]["analysis"];
     assert_eq!(first["analyzer"]["default"]["tokenizer"], "whole");
-    assert_eq!(
-        first["analyzer"]["default"]["filter"],
-        json!(["case", "omit", "case"])
-    );
+    assert_eq!(first["analyzer"]["default"]["filter"], json!(["case", "omit", "case"]));
     assert_eq!(first["analyzer"]["second"]["filter"], json!(["case"]));
-    assert_eq!(
-        first["analyzer"]["default"]["char_filter"],
-        json!(["mapping"])
-    );
+    assert_eq!(first["analyzer"]["default"]["char_filter"], json!(["mapping"]));
     assert_eq!(first["tokenizer"]["whole"]["type"], "keyword");
     assert_eq!(first["tokenizer"]["path_tokenizer"]["delimiter"], ".");
     assert_eq!(first["tokenizer"]["exact"]["type"], "keyword");
@@ -172,20 +109,11 @@ fn analyzer_pipeline_registry_and_clone() {
     assert_eq!(second["filter"]["omit"]["stopwords"], json!(["and"]));
     assert_eq!(second["tokenizer"]["whole"]["type"], "whitespace");
     assert_eq!(first["normalizer"]["fold"]["filter"], json!(["case"]));
-    assert_eq!(
-        second["normalizer"]["fold"]["filter"],
-        json!(["case", "uppercase"])
-    );
+    assert_eq!(second["normalizer"]["fold"]["filter"], json!(["case", "uppercase"]));
     assert_eq!(first["filter"]["case"]["type"], "lowercase");
     assert_eq!(second["filter"]["case"]["type"], "uppercase");
-    assert_eq!(
-        first["char_filter"]["mapping"]["mappings"],
-        json!(["x => y"])
-    );
-    assert_eq!(
-        second["char_filter"]["mapping"]["mappings"],
-        json!(["x => z"])
-    );
+    assert_eq!(first["char_filter"]["mapping"]["mappings"], json!(["x => y"]));
+    assert_eq!(second["char_filter"]["mapping"]["mappings"], json!(["x => z"]));
 }
 
 #[test]
@@ -283,14 +211,8 @@ fn field_component_name_conflicts_are_atomic() {
     };
     let props = Properties::new([field("csv", ","), field("ssv", ",")]);
     let body = index.try_index_body(&props, 1, 0).unwrap();
-    assert_eq!(
-        body["settings"]["analysis"]["analyzer"]["ssv"]["tokenizer"],
-        "splitter"
-    );
-    assert_eq!(
-        body["settings"]["analysis"]["tokenizer"]["splitter"]["pattern"],
-        ","
-    );
+    assert_eq!(body["settings"]["analysis"]["analyzer"]["ssv"]["tokenizer"], "splitter");
+    assert_eq!(body["settings"]["analysis"]["tokenizer"]["splitter"]["pattern"], ",");
     let props = Properties::new([field("csv", ","), field("ssv", ";")]);
     assert_eq!(
         index.try_index_body(&props, 1, 0).unwrap_err(),
@@ -322,10 +244,7 @@ fn synonym_pipeline_settings_and_rules() {
     ]);
     let body = analysis.index_body(&Properties::default(), 1, 0);
     let definitions = &body["settings"]["analysis"];
-    assert_eq!(
-        definitions["analyzer"]["default_with_synonyms"]["tokenizer"],
-        "keyword"
-    );
+    assert_eq!(definitions["analyzer"]["default_with_synonyms"]["tokenizer"], "keyword");
     assert_eq!(definitions["filter"]["search_synonyms"]["type"], "stop");
     assert_eq!(
         definitions["filter"]["search_synonyms_2"],
@@ -356,15 +275,7 @@ impl AnalysisIndex {
             std::process::id()
         );
         let client = reqwest::Client::new();
-        let reply: Value = client
-            .put(&url)
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let reply: Value = client.put(&url).json(&body).send().await.unwrap().json().await.unwrap();
         assert_eq!(reply["acknowledged"], true, "{reply}");
         Self { client, url }
     }
@@ -385,9 +296,7 @@ impl AnalysisIndex {
         if let Some(field) = field {
             body["field"] = json!(field);
         }
-        let result = self
-            .request(reqwest::Method::POST, "/_analyze", Some(body))
-            .await;
+        let result = self.request(reqwest::Method::POST, "/_analyze", Some(body)).await;
         result["tokens"]
             .as_array()
             .unwrap_or_else(|| panic!("{result}"))
@@ -479,22 +388,13 @@ async fn synonym_pipeline_engine_behavior() {
         let mut analysis = Analysis::default();
         analysis.search_synonyms(&[Synonym::Rule(rule)]);
         for (name, settings) in filters {
-            analysis
-                .pipeline("default")
-                .token_filter(name, settings)
-                .unwrap();
+            analysis.pipeline("default").token_filter(name, settings).unwrap();
         }
         let index = AnalysisIndex::create(analysis.index_body(&Properties::default(), 1, 0)).await;
         let normal = index.tokens(input, None, None).await;
-        let mut search = index
-            .tokens(input, Some("default_with_synonyms"), None)
-            .await;
+        let mut search = index.tokens(input, Some("default_with_synonyms"), None).await;
         let dropped = if rule == "new york => nyc" && default_tokens.is_empty() {
-            Some(
-                index
-                    .tokens("new", Some("default_with_synonyms"), None)
-                    .await,
-            )
+            Some(index.tokens("new", Some("default_with_synonyms"), None).await)
         } else {
             None
         };
@@ -534,13 +434,9 @@ async fn field_analyzers_reach_index_and_query() {
             analysis.search_synonyms(&[Synonym::Rule("car, auto")]);
         }
         let index = AnalysisIndex::create(analysis.index_body(&props, 1, 0)).await;
-        let exact = index
-            .tokens("one two", None, Some("detail.body.exact"))
-            .await;
+        let exact = index.tokens("one two", None, Some("detail.body.exact")).await;
         let body = index.tokens("One Two", None, Some("detail.body")).await;
-        let missing = index
-            .tokens("car", Some("default_with_synonyms"), None)
-            .await;
+        let missing = index.tokens("car", Some("default_with_synonyms"), None).await;
         let stored = index
             .request(
                 reqwest::Method::PUT,
@@ -552,11 +448,7 @@ async fn field_analyzers_reach_index_and_query() {
             .await;
         let mut totals = vec![];
         for field in ["plain", "title", "detail.body.exact"] {
-            let input = if field == "detail.body.exact" {
-                "One Two"
-            } else {
-                "car"
-            };
+            let input = if field == "detail.body.exact" { "One Two" } else { "car" };
             let result = index
                 .request(
                     reqwest::Method::POST,
@@ -605,10 +497,7 @@ async fn configured_and_restored_analyzers_reach_engine() {
         .unwrap();
     analysis
         .pipeline("default")
-        .token_filter(
-            "foo_stopwords",
-            json!({"type":"stop","stopwords":["foo","bar"]}),
-        )
+        .token_filter("foo_stopwords", json!({"type":"stop","stopwords":["foo","bar"]}))
         .unwrap();
     analysis
         .pipeline("default")
@@ -617,9 +506,7 @@ async fn configured_and_restored_analyzers_reach_engine() {
     analysis
         .pipeline("whole")
         .tokenizer("words", json!({"type":"whitespace"}));
-    analysis
-        .pipeline("whole")
-        .tokenizer("words", json!({"type":"keyword"}));
+    analysis.pipeline("whole").tokenizer("words", json!({"type":"keyword"}));
     analysis
         .pipeline("literal")
         .tokenizer("words", json!({"type":"keyword"}))
@@ -648,8 +535,7 @@ async fn configured_and_restored_analyzers_reach_engine() {
     let acme = index.tokens("ACME", Some("literal"), None).await;
     let spaces = index.tokens("a b+c", Some("spaces"), None).await;
     let stored = index.request(reqwest::Method::GET, "", None).await;
-    let restored =
-        Analysis::from_settings(stored.as_object().unwrap().values().next().unwrap()).unwrap();
+    let restored = Analysis::from_settings(stored.as_object().unwrap().values().next().unwrap()).unwrap();
     index.delete().await;
     assert_eq!(default, ["two words"]);
     assert_eq!(whole, ["two words"]);
@@ -660,26 +546,13 @@ async fn configured_and_restored_analyzers_reach_engine() {
     assert_eq!(default_pipeline["tokenizer"], "keyword");
     assert_eq!(default_pipeline["filter"], json!(["case", "foo_stopwords"]));
     assert_eq!(default_pipeline["char_filter"], json!(["html_strip"]));
-    assert!(
-        restored
-            .component(Component::Tokenizer, "keyword")
-            .is_some()
-    );
-    assert!(
-        restored
-            .component(Component::TokenFilter, "foo_stopwords")
-            .is_some()
-    );
-    assert!(
-        restored
-            .component(Component::CharFilter, "html_strip")
-            .is_some()
-    );
+    assert!(restored.component(Component::Tokenizer, "keyword").is_some());
+    assert!(restored.component(Component::TokenFilter, "foo_stopwords").is_some());
+    assert!(restored.component(Component::CharFilter, "html_strip").is_some());
 
     let source = AnalysisIndex::create(json!({})).await;
     let stored = source.request(reqwest::Method::GET, "", None).await;
-    let analysis =
-        Analysis::from_settings(stored.as_object().unwrap().values().next().unwrap()).unwrap();
+    let analysis = Analysis::from_settings(stored.as_object().unwrap().values().next().unwrap()).unwrap();
     let replayed = AnalysisIndex::create(analysis.index_body(&Properties::default(), 1, 0)).await;
     let lowercased = replayed.tokens("HELLO", None, None).await;
     replayed.delete().await;
@@ -706,7 +579,8 @@ fn builtin_and_native_components_restore() {
             "german":{"type":"stop","stopwords":"_german_","ignore_case":true,"remove_trailing":false},
             "greek":{"type":"stop","stopwords":"_greek_","ignore_case":true,"remove_trailing":false}
         }
-    })).unwrap();
+    }))
+    .unwrap();
     let raw = analysis.to_raw();
     assert_eq!(raw["tokenizer"]["keyword"], json!({"type":"keyword"}));
     assert_eq!(raw["tokenizer"]["letter"], json!({"type":"letter"}));
@@ -724,8 +598,7 @@ fn builtin_and_native_components_restore() {
             })
         );
     }
-    let only_plugin =
-        Analysis::from_raw(json!({"analyzer":{"plugin":{"type":"plugin_analyzer"}}})).unwrap();
+    let only_plugin = Analysis::from_raw(json!({"analyzer":{"plugin":{"type":"plugin_analyzer"}}})).unwrap();
     assert_eq!(only_plugin.to_raw()["tokenizer"], json!([]));
 }
 
@@ -734,19 +607,12 @@ fn builtin_and_native_components_restore() {
 fn synonym_pipeline_settings_keep_shingles_on_default() {
     let mut analysis = Analysis::default();
     let mut default = analysis.pipeline("default");
-    default
-        .token_filter("lower", json!({"type":"lowercase"}))
-        .unwrap();
-    default
-        .token_filter("pairs", json!({"type":"shingle"}))
-        .unwrap();
+    default.token_filter("lower", json!({"type":"lowercase"})).unwrap();
+    default.token_filter("pairs", json!({"type":"shingle"})).unwrap();
     analysis.search_synonyms(&[Synonym::Rule("ipod, player")]);
     let body = analysis.index_body(&Properties::default(), 1, 0);
     let settings = &body["settings"]["analysis"];
-    assert_eq!(
-        settings["analyzer"]["default"]["filter"],
-        json!(["lower", "pairs"])
-    );
+    assert_eq!(settings["analyzer"]["default"]["filter"], json!(["lower", "pairs"]));
     assert_eq!(
         settings["analyzer"]["default_with_synonyms"]["filter"],
         json!(["lower", "search_synonyms"])
@@ -771,32 +637,23 @@ async fn replay_builtin_filter_and_keep_configured_filter_name() {
     body["settings"]["max_shingle_diff"] = json!(0);
     let source = AnalysisIndex::create(body).await;
     let stored = source.request(reqwest::Method::GET, "", None).await;
-    let restored =
-        Analysis::from_settings(stored.as_object().unwrap().values().next().unwrap()).unwrap();
+    let restored = Analysis::from_settings(stored.as_object().unwrap().values().next().unwrap()).unwrap();
     source.delete().await;
 
     let mut body = restored.index_body(&Properties::default(), 1, 0);
     body["settings"]["max_shingle_diff"] = json!(0);
     let replayed = AnalysisIndex::create(body).await;
     let shingles = replayed.tokens("first second", Some("phrases"), None).await;
-    let mut search = replayed
-        .tokens("car", Some("default_with_synonyms"), None)
-        .await;
+    let mut search = replayed.tokens("car", Some("default_with_synonyms"), None).await;
     replayed.delete().await;
     search.sort();
     assert_eq!(shingles, ["first", "first second", "second"]);
     assert_eq!(search, ["auto", "car"]);
     assert_eq!(
-        restored
-            .component(Component::TokenFilter, "search_synonyms")
-            .unwrap()["type"],
+        restored.component(Component::TokenFilter, "search_synonyms").unwrap()["type"],
         "stop"
     );
-    assert!(
-        restored
-            .component(Component::TokenFilter, "shingle")
-            .is_none()
-    );
+    assert!(restored.component(Component::TokenFilter, "shingle").is_none());
 }
 
 #[test]
@@ -815,16 +672,8 @@ fn property_analysis_is_scoped_to_each_index_body() {
         .unwrap();
     let title = Field::new("title", "text").with_analyzer("title_field_analyzer", definition);
     let mut normalizer = Analysis::from_raw(json!({})).unwrap();
-    normalizer.register(
-        Component::TokenFilter,
-        "fold_case",
-        json!({"type":"lowercase"}),
-    );
-    normalizer.register(
-        Component::CharFilter,
-        "letters",
-        mapping_filter(&[("a", "b")]),
-    );
+    normalizer.register(Component::TokenFilter, "fold_case", json!({"type":"lowercase"}));
+    normalizer.register(Component::CharFilter, "letters", mapping_filter(&[("a", "b")]));
     normalizer.normalizer("fold", &["letters"], &["fold_case"]);
     let code = Field::new("code", "keyword").with_normalizer("fold", normalizer);
     let mut props = Properties::new([title, code]);
@@ -846,27 +695,16 @@ fn property_analysis_is_scoped_to_each_index_body() {
         first["settings"]["analysis"]["char_filter"]["letters"]["mappings"],
         json!(["a => b"])
     );
-    assert_eq!(
-        first["mappings"]["properties"]["code"]["normalizer"],
-        "fold"
-    );
+    assert_eq!(first["mappings"]["properties"]["code"]["normalizer"], "fold");
     props.insert(Field::new("title", "text"));
     let fresh = index.try_index_body(&props, 1, 0).unwrap();
-    assert!(
-        fresh["settings"]["analysis"]["filter"]
-            .get("title_lower")
-            .is_none()
-    );
+    assert!(fresh["settings"]["analysis"]["filter"].get("title_lower").is_none());
     assert!(
         fresh["settings"]["analysis"]["analyzer"]
             .get("title_field_analyzer")
             .is_none()
     );
-    assert!(
-        fresh["settings"]["analysis"]["char_filter"]
-            .get("title_html")
-            .is_none()
-    );
+    assert!(fresh["settings"]["analysis"]["char_filter"].get("title_html").is_none());
 }
 
 #[test]
@@ -951,9 +789,7 @@ fn ordered_rule_groups_discard_source_keys() {
 // PHP AnalysisAddressedTest::zero_shard_count_and_pipeline_name_are_sent
 fn explicit_zero_counts_and_pipeline_name_survive() {
     let mut analysis = Analysis::default();
-    analysis
-        .configure(&json!({"index.default_pipeline":"0"}))
-        .unwrap();
+    analysis.configure(&json!({"index.default_pipeline":"0"})).unwrap();
     let body = analysis.index_body(&Properties::default(), 0, 0);
     assert_eq!(body["settings"]["number_of_shards"], 0);
     assert_eq!(body["settings"]["number_of_replicas"], 0);
@@ -972,8 +808,7 @@ async fn stored_native_character_filter_survives_index_lookup() {
         .unwrap();
     let index = AnalysisIndex::create(analysis.index_body(&Properties::default(), 1, 0)).await;
     let stored = index.request(reqwest::Method::GET, "", None).await;
-    let restored =
-        Analysis::from_settings(stored.as_object().unwrap().values().next().unwrap()).unwrap();
+    let restored = Analysis::from_settings(stored.as_object().unwrap().values().next().unwrap()).unwrap();
     let tokens = index.tokens("9\nABC", Some("header_text"), None).await;
     index.delete().await;
     assert_eq!(tokens, ["ABC"]);
@@ -999,8 +834,12 @@ fn utility_analysis_registry_retains_native_filters_and_tokenizer_options() {
         "greek_lowercase":{"type":"lowercase","language":"greek"}
     });
     let mut analysis = Analysis::from_raw(json!({"filter":filters})).unwrap();
-    analysis.pipeline("non_letters_analyzer").tokenizer("non_letters", json!({"type":"letter"}));
-    analysis.pipeline("paths_analyzer").tokenizer("paths", json!({"type":"path_hierarchy","delimiter":"."}));
+    analysis
+        .pipeline("non_letters_analyzer")
+        .tokenizer("non_letters", json!({"type":"letter"}));
+    analysis
+        .pipeline("paths_analyzer")
+        .tokenizer("paths", json!({"type":"path_hierarchy","delimiter":"."}));
     analysis.register(Component::TokenFilter, "lowercase_filter", json!({"type":"lowercase"}));
     let dash = json!({"type":"pattern_replace","pattern":"_","replacement":" "});
     analysis.register(Component::CharFilter, "dash_filter", dash.clone());
@@ -1012,7 +851,10 @@ fn utility_analysis_registry_retains_native_filters_and_tokenizer_options() {
     }
     assert_eq!(native["filter"]["lowercase_filter"], json!({"type":"lowercase"}));
     assert_eq!(native["tokenizer"]["non_letters"], json!({"type":"letter"}));
-    assert_eq!(native["tokenizer"]["paths"], json!({"type":"path_hierarchy","delimiter":"."}));
+    assert_eq!(
+        native["tokenizer"]["paths"],
+        json!({"type":"path_hierarchy","delimiter":"."})
+    );
     assert_eq!(native["analyzer"]["paths_analyzer"]["tokenizer"], "paths");
     let restored = Analysis::from_raw(native.clone()).unwrap();
     assert_eq!(restored.to_raw(), native);

@@ -24,10 +24,13 @@ pub(crate) fn diff_with(
                     return Some(error);
                 }
             }
-            actual.iter().find(|(key, _)| !expected.contains_key(*key)).map(|(key, actual)| {
-                let key_path = pointer_key(path, key);
-                format!("${key_path}: expected missing key, got {actual}")
-            })
+            actual
+                .iter()
+                .find(|(key, _)| !expected.contains_key(*key))
+                .map(|(key, actual)| {
+                    let key_path = pointer_key(path, key);
+                    format!("${key_path}: expected missing key, got {actual}")
+                })
         }
         (Value::Array(expected), Value::Array(actual)) => {
             if expected.len() != actual.len() {
@@ -37,9 +40,11 @@ pub(crate) fn diff_with(
                     actual.len()
                 ));
             }
-            expected.iter().zip(actual).enumerate().find_map(|(i, (expected, actual))| {
-                diff_with(expected, actual, &format!("{path}/{i}"), equivalent)
-            })
+            expected
+                .iter()
+                .zip(actual)
+                .enumerate()
+                .find_map(|(i, (expected, actual))| diff_with(expected, actual, &format!("{path}/{i}"), equivalent))
         }
         _ => Some(format!("${path}: expected {expected}, got {actual}")),
     }
@@ -58,6 +63,9 @@ pub(crate) fn php_integral_float(expected: &Value, actual: &Value) -> bool {
     }
     let float = actual.as_f64().unwrap();
     float.fract() == 0.0
-        && expected.as_i64().map(i128::from).or_else(|| expected.as_u64().map(i128::from))
+        && expected
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| expected.as_u64().map(i128::from))
             == Some(float as i128)
 }

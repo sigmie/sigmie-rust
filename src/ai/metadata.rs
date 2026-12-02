@@ -73,11 +73,7 @@ impl IndexTools<'_> {
             IndexTool::Analytics => self.analytics_description(),
             IndexTool::Search => {
                 let mut lines = Vec::new();
-                field_lines(
-                    &self.fields(self.index.properties(), "", ""),
-                    "",
-                    &mut lines,
-                );
+                field_lines(&self.fields(self.index.properties(), "", ""), "", &mut lines);
                 let mut description = format!("Search the '{index}' index.");
                 if !lines.is_empty() {
                     description += &format!("\n\nAvailable fields:\n{}", lines.join("\n"));
@@ -116,8 +112,7 @@ impl IndexTools<'_> {
                     .cloned()
                     .collect::<Vec<_>>();
                 if !fields.is_empty() {
-                    description +=
-                        &format!("\n\nPrivate fields (filter only): {}.", fields.join(", "));
+                    description += &format!("\n\nPrivate fields (filter only): {}.", fields.join(", "));
                 }
                 description
             }
@@ -222,9 +217,7 @@ fn join(prefix: &str, child: &str) -> String {
 pub(super) fn valid_path(path: &str) -> bool {
     !path.is_empty()
         && path.chars().all(|c| {
-            c.is_ascii_alphanumeric()
-                || matches!(c, '_' | '@' | '.' | '-')
-                || !c.is_ascii() && !c.is_whitespace()
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '@' | '.' | '-') || !c.is_ascii() && !c.is_whitespace()
         })
 }
 
@@ -269,13 +262,8 @@ fn field_lines(fields: &[Value], indent: &str, lines: &mut Vec<String>) {
         let description = field["description"]
             .as_str()
             .map_or_else(String::new, |value| format!(" — {value}"));
-        lines.push(format!(
-            "{indent}- {name} [{ty}]{tags}: {filter}{description}"
-        ));
-        if let Some(children) = field["subfields"]
-            .as_array()
-            .filter(|children| !children.is_empty())
-        {
+        lines.push(format!("{indent}- {name} [{ty}]{tags}: {filter}{description}"));
+        if let Some(children) = field["subfields"].as_array().filter(|children| !children.is_empty()) {
             lines.push(format!("{indent}  Sub-fields:"));
             field_lines(children, &format!("{indent}  "), lines);
         }
@@ -285,8 +273,8 @@ fn field_lines(fields: &[Value], indent: &str, lines: &mut Vec<String>) {
 fn field_type(field: &Field) -> Option<&'static str> {
     Some(match field.ty() {
         "keyword" | "constant_keyword" => "keyword",
-        "integer" | "long" | "unsigned_long" | "short" | "byte" | "float" | "double"
-        | "half_float" | "scaled_float" => "number",
+        "integer" | "long" | "unsigned_long" | "short" | "byte" | "float" | "double" | "half_float"
+        | "scaled_float" => "number",
         "boolean" => "boolean",
         "date" | "date_nanos" => "date",
         "geo_point" => "geo",

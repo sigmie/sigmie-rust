@@ -27,8 +27,7 @@ fn titles() -> Collection<Value> {
 
 #[test]
 fn keyed_mapping_and_deepen_preserve_sparse_ranks_and_depth() {
-    let titles =
-        titles().map_with_keys(|row, _| [(row["rank"].as_i64().unwrap(), row["title"].clone())]);
+    let titles = titles().map_with_keys(|row, _| [(row["rank"].as_i64().unwrap(), row["title"].clone())]);
     assert_eq!(
         titles.clone().into_json(),
         json!({"1":"Alpha Guide","2":"Beta Guide","3":"Gamma Guide","4":"Delta Guide"})
@@ -52,12 +51,7 @@ fn keyed_mapping_and_deepen_preserve_sparse_ranks_and_depth() {
 #[test]
 fn flatten_keeps_group_order_and_respects_depth_and_keys() {
     let groups = titles()
-        .map_to_group(|row, _| {
-            Some((
-                Key::from_group_value(&row["category"]).unwrap(),
-                row["title"].clone(),
-            ))
-        })
+        .map_to_group(|row, _| Some((Key::from_group_value(&row["category"]).unwrap(), row["title"].clone())))
         .into_json_values();
     let expected = json!(["Alpha Guide", "Gamma Guide", "Beta Guide", "Delta Guide"]);
     assert_eq!(groups.clone().flatten(None).into_json(), expected);
@@ -71,10 +65,7 @@ fn flatten_keeps_group_order_and_respects_depth_and_keys() {
     );
 
     let nested = rows(json!([[[["keep"]]]]));
-    assert_eq!(
-        nested.clone().flatten(Some(1)).into_json(),
-        json!([[["keep"]]])
-    );
+    assert_eq!(nested.clone().flatten(Some(1)).into_json(), json!([[["keep"]]]));
     assert_eq!(nested.flatten(Some(2)).into_json(), json!([["keep"]]));
     assert_eq!(
         rows(json!([[1, 2], [3]])).flatten(Some(0)).into_json(),
@@ -174,10 +165,7 @@ fn first_and_last_keep_falsy_values() {
 fn filtering_uniqueness_and_grouping_use_document_source_fields() {
     let docs = titles();
     let public = docs.filter(|row, _| row["category"] == "public");
-    assert_eq!(
-        public.keys().cloned().collect::<Vec<_>>(),
-        [Key::from(0), Key::from(2)]
-    );
+    assert_eq!(public.keys().cloned().collect::<Vec<_>>(), [Key::from(0), Key::from(2)]);
     assert_eq!(
         public.map(|row, _| row["title"].clone()).into_json(),
         json!(["Alpha Guide", "Gamma Guide"])
@@ -193,13 +181,7 @@ fn filtering_uniqueness_and_grouping_use_document_source_fields() {
             }
         })
         .into_json(),
-        json!([
-            "Alpha Guide",
-            "public",
-            "Beta Guide",
-            "Gamma Guide",
-            "Delta Guide"
-        ])
+        json!(["Alpha Guide", "public", "Beta Guide", "Gamma Guide", "Delta Guide"])
     );
     assert_eq!(
         docs.unique_by("category")
@@ -236,10 +218,7 @@ fn group_by_distinguishes_null_from_missing_and_skips_scalar_rows() {
         groups.keys().cloned().collect::<Vec<_>>(),
         [Key::from(""), Key::from("public")]
     );
-    assert_eq!(
-        groups.get("").unwrap(),
-        &[json!({"title":"A","category":null})]
-    );
+    assert_eq!(groups.get("").unwrap(), &[json!({"title":"A","category":null})]);
     assert_eq!(groups.get("public").unwrap().len(), 2);
     assert_eq!(
         data.unique_by("category")
@@ -262,10 +241,7 @@ fn decimals_remain_distinct_and_signed_zeros_share_a_group() {
     );
     assert_eq!(
         prices
-            .map_to_group(|row, _| Some((
-                Key::from_group_value(&row["price"]).unwrap(),
-                row["price"].clone()
-            )))
+            .map_to_group(|row, _| Some((Key::from_group_value(&row["price"]).unwrap(), row["price"].clone())))
             .into_json(),
         json!({"1.25":[1.25,1.25],"1.75":[1.75]})
     );
@@ -286,24 +262,17 @@ fn decimals_remain_distinct_and_signed_zeros_share_a_group() {
 fn dictionary_and_group_callbacks_produce_ordered_results() {
     let docs = titles();
     assert_eq!(
-        docs.map_to_dictionary(|row, _| (
-            row["title"].as_str().unwrap().to_owned(),
-            row["rank"].clone()
-        ))
-        .into_json(),
+        docs.map_to_dictionary(|row, _| (row["title"].as_str().unwrap().to_owned(), row["rank"].clone()))
+            .into_json(),
         json!({"Alpha Guide":1,"Beta Guide":2,"Gamma Guide":3,"Delta Guide":4})
     );
     assert_eq!(
-        docs.map_to_group(|row, _| Some((
-            row["category"].as_str().unwrap().to_owned(),
-            row["title"].clone()
-        )))
-        .into_json(),
+        docs.map_to_group(|row, _| Some((row["category"].as_str().unwrap().to_owned(), row["title"].clone())))
+            .into_json(),
         json!({"public":["Alpha Guide","Gamma Guide"],"private":["Beta Guide","Delta Guide"]})
     );
-    let grouped = rows(json!(["x"])).map_to_group(|value, _| {
-        Some((Key::from_group_value(&Value::Null).unwrap(), value.clone()))
-    });
+    let grouped =
+        rows(json!(["x"])).map_to_group(|value, _| Some((Key::from_group_value(&Value::Null).unwrap(), value.clone())));
     assert_eq!(grouped.into_json(), json!({"":["x"]}));
 }
 

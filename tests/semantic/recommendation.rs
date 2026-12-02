@@ -38,9 +38,7 @@ fn recommendation_seed_plans_preserve_windows_and_missing_data() {
             .is_empty()
     );
     assert!(
-        recommendation
-            .make(Engine::Elasticsearch, &fields, &[])
-            .unwrap()["query"]
+        recommendation.make(Engine::Elasticsearch, &fields, &[]).unwrap()["query"]
             .get("match_none")
             .is_some()
     );
@@ -100,14 +98,9 @@ async fn live_recommendations_and_reranking_keep_engine_identity_and_scores() {
         (Engine::OpenSearch, "SIGMIE_TEST_OPENSEARCH"),
     ] {
         let client = Client::new(&std::env::var(env).unwrap(), engine).unwrap();
-        let stamps = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let stamps = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let index = format!("sigmie-provider-rank-{}-{stamps}", std::process::id());
-        let mut body = Analysis::default()
-            .try_index_body_for(&props, 1, 0, engine)
-            .unwrap();
+        let mut body = Analysis::default().try_index_body_for(&props, 1, 0, engine).unwrap();
         body["mappings"]["properties"]["_embeddings"] = embedding_mapping(&fields, engine).unwrap();
         if engine == Engine::OpenSearch {
             body["settings"]["knn"] = json!(true);
@@ -119,19 +112,28 @@ async fn live_recommendations_and_reranking_keep_engine_identity_and_scores() {
             .with_semantic_fields(fields.clone())
             .with_embedding_provider("default", provider.clone())
             .with_refresh(Refresh::WaitFor);
-        collection.merge(&[
-            Document::new(json!({"title":"Notebook","category":"stationery","price":80})).with_id(seed),
-            Document::new(json!({"title":"Notebook refill","category":"stationery","price":30})).with_id("refill"),
-            Document::new(json!({"title":"Laptop case","category":"electronics","price":100})).with_id("case"),
-            Document::new(json!({"title":"Wireless Earbuds","category":"electronics","price":150})).with_id("wireless-earbuds"),
-            Document::new(json!({"title":"Wireless Earbuds 2","category":"electronics","price":150})).with_id("wireless-earbuds-2"),
-            Document::new(json!({"title":"Wireless Earbuds 3","category":"electronics","price":150})).with_id("wireless-earbuds-3"),
-            Document::new(json!({"title":"Laravel PHP web framework","category":"software","experience":[
+        collection
+            .merge(&[
+                Document::new(json!({"title":"Notebook","category":"stationery","price":80})).with_id(seed),
+                Document::new(json!({"title":"Notebook refill","category":"stationery","price":30})).with_id("refill"),
+                Document::new(json!({"title":"Laptop case","category":"electronics","price":100})).with_id("case"),
+                Document::new(json!({"title":"Wireless Earbuds","category":"electronics","price":150}))
+                    .with_id("wireless-earbuds"),
+                Document::new(json!({"title":"Wireless Earbuds 2","category":"electronics","price":150}))
+                    .with_id("wireless-earbuds-2"),
+                Document::new(json!({"title":"Wireless Earbuds 3","category":"electronics","price":150}))
+                    .with_id("wireless-earbuds-3"),
+                Document::new(
+                    json!({"title":"Laravel PHP web framework","category":"software","experience":[
                 "Staff Engineer at Sigmie from 2020 to 2024 in Search: Built Elasticsearch relevance",
-                "Developer at Acme from 2018 to 2020: Built Laravel APIs"]})).with_id("php"),
-            Document::new(json!({"title":"React JavaScript library","category":"software"})).with_id("react"),
-            Document::new(json!({"title":"Django Python web framework","category":"software"})).with_id("django"),
-        ]).await.unwrap();
+                "Developer at Acme from 2018 to 2020: Built Laravel APIs"]}),
+                )
+                .with_id("php"),
+                Document::new(json!({"title":"React JavaScript library","category":"software"})).with_id("react"),
+                Document::new(json!({"title":"Django Python web framework","category":"software"})).with_id("django"),
+            ])
+            .await
+            .unwrap();
 
         let recommendation = Recommendation {
             fields: vec![("title".into(), 1.)],
@@ -142,9 +144,7 @@ async fn live_recommendations_and_reranking_keep_engine_identity_and_scores() {
         };
         let seed_doc = collection.get(seed).await.unwrap().unwrap();
         let stored_seed = json!({"_id":seed,"_source":seed_doc.source});
-        let make = recommendation
-            .make(engine, &fields, &[stored_seed])
-            .unwrap();
+        let make = recommendation.make(engine, &fields, &[stored_seed]).unwrap();
         assert_eq!(make["size"], 1001);
         let planned = client.search(&index, &make).await.unwrap();
         assert_eq!(planned.raw()["hits"]["hits"][0]["_id"], "refill");
@@ -174,12 +174,10 @@ async fn live_recommendations_and_reranking_keep_engine_identity_and_scores() {
             assert_eq!(hits.len(), 2);
             assert!(hits.iter().all(|hit| hit["_id"] != "wireless-earbuds"));
             if mmr.is_none() {
-                assert!(hits.iter().all(|hit| {
-                    hit["_id"]
-                        .as_str()
-                        .unwrap()
-                        .starts_with("wireless-earbuds-")
-                }));
+                assert!(
+                    hits.iter()
+                        .all(|hit| { hit["_id"].as_str().unwrap().starts_with("wireless-earbuds-") })
+                );
             }
         }
 
@@ -209,15 +207,11 @@ async fn live_recommendations_and_reranking_keep_engine_identity_and_scores() {
         );
         assert!(expected["_rerank_score"].is_f64());
         response["hits"].as_object_mut().unwrap().remove("total");
-        rank.rerank_response(&mut response, &reranker, 0.5)
-            .await
-            .unwrap();
+        rank.rerank_response(&mut response, &reranker, 0.5).await.unwrap();
         assert_eq!(response["hits"]["hits"].as_array().unwrap().len(), 2);
         let mut empty = json!({"hits":{"hits":[]}});
         assert!(rank.run(&[], &reranker).await.unwrap().is_empty());
-        rank.rerank_response(&mut empty, &reranker, 0.)
-            .await
-            .unwrap();
+        rank.rerank_response(&mut empty, &reranker, 0.).await.unwrap();
         assert_eq!(empty, json!({"hits":{"hits":[]}}));
         let blank = Rerank {
             query: Some("   ".into()),
@@ -226,10 +220,7 @@ async fn live_recommendations_and_reranking_keep_engine_identity_and_scores() {
         assert_eq!(blank.run(&docs, &reranker).await.unwrap(), docs);
         let mut response = engine_hits.raw().clone();
         let untouched = response.clone();
-        blank
-            .rerank_response(&mut response, &reranker, 0.)
-            .await
-            .unwrap();
+        blank.rerank_response(&mut response, &reranker, 0.).await.unwrap();
         assert_eq!(response, untouched);
         let only_php = docs.into_iter().find(|hit| hit["_id"] == "php").unwrap();
         let mut legacy = json!({"hits":{"hits":[only_php]}});
@@ -244,11 +235,7 @@ async fn live_recommendations_and_reranking_keep_engine_identity_and_scores() {
         {
             let calls = reranker.0.lock().unwrap();
             let payload = &calls.last().unwrap().0[0];
-            assert!(
-                payload.contains(
-                    "Staff Engineer at Sigmie from 2020 to 2024: Built Elasticsearch relevance"
-                )
-            );
+            assert!(payload.contains("Staff Engineer at Sigmie from 2020 to 2024: Built Elasticsearch relevance"));
             assert!(payload.contains("Developer at Acme from 2018 to 2020: Built Laravel APIs"));
         }
         client.delete_index(&index).await.unwrap();
@@ -275,10 +262,7 @@ fn recommendation_seed_plans_pass_exact_vectors_through_to_script_score() {
         let query = &queries[0];
         assert_eq!(query["size"], 20);
         let exact = &query["query"]["bool"]["must"][1]["bool"]["should"][1]["nested"];
-        assert_eq!(
-            exact["path"],
-            "_embeddings.title.exact_dims256_cosine_script"
-        );
+        assert_eq!(exact["path"], "_embeddings.title.exact_dims256_cosine_script");
         assert_eq!(
             exact["query"]["function_score"]["script_score"]["script"]["params"]["query_vector"],
             json!(vec![0.25; 256])

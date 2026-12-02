@@ -51,12 +51,7 @@ fn golden_sorts_and_facets() {
         assert_eq!(json!(r.errors), expected["errors"], "{input}");
     }
     for ex in fixtures["facets"].as_array().unwrap() {
-        let r = parse_facets(
-            &p,
-            ex["facets"].as_str().unwrap(),
-            ex["filter"].as_str().unwrap(),
-        )
-        .unwrap();
+        let r = parse_facets(&p, ex["facets"].as_str().unwrap(), ex["filter"].as_str().unwrap()).unwrap();
         assert_eq!(json!(r.selection), ex["filter_string"], "{ex}");
         assert_eq!(json!(r.selection_errors), ex["filter_errors"], "{ex}");
         assert_eq!(r.aggregations, ex["aggs"], "{ex}");
@@ -107,10 +102,7 @@ fn golden_high_level_requests() {
     assert_eq!(p.to_raw(), f["facet_properties"]);
     let mut s = Search::new(&p);
     s.facets = "keyword count text".into();
-    assert_eq!(
-        s.query("").make_facet_search().unwrap(),
-        f["search_stats_facets"]
-    );
+    assert_eq!(s.query("").make_facet_search().unwrap(), f["search_stats_facets"]);
     assert_eq!(
         Search::new(&p).query("sport").make_search().unwrap()["query"],
         f["search_keyword_only"]
@@ -118,8 +110,7 @@ fn golden_high_level_requests() {
 }
 #[test]
 fn upstream_offline_parser_calls() {
-    let fixture: Value =
-        serde_json::from_str(include_str!("../parity/search/parsers.json")).unwrap();
+    let fixture: Value = serde_json::from_str(include_str!("../parity/search/parsers.json")).unwrap();
     let mut failures = vec![];
     for row in fixture["records"].as_array().unwrap() {
         let schema = &fixture["schemas"][row["schema"].as_str().unwrap()];
@@ -152,14 +143,10 @@ fn upstream_offline_parser_calls() {
         let error = match got {
             Err(_) if row["rejected"] == true => None,
             Err(error) => Some(format!("$/value: parser rejected the input: {error}")),
-            Ok(got) if row["rejected"] == true => {
-                Some(format!("$/rejected: expected parser rejection, got {got}"))
-            }
+            Ok(got) if row["rejected"] == true => Some(format!("$/rejected: expected parser rejection, got {got}")),
             Ok(got) => {
                 let difference = if row["action"] == "sort" {
-                    json_fixture::diff_with(
-                        &row["value"], &got["value"], "/value", &parser_parity::php_sort_number,
-                    )
+                    json_fixture::diff_with(&row["value"], &got["value"], "/value", &parser_parity::php_sort_number)
                 } else {
                     json_fixture::diff(&row["value"], &got["value"], "/value")
                 };
@@ -175,8 +162,7 @@ fn upstream_offline_parser_calls() {
 
 #[test]
 fn specialized_field_queries_and_mappings() {
-    let oracle: Value =
-        serde_json::from_str(include_str!("../parity/search/requests.json")).unwrap();
+    let oracle: Value = serde_json::from_str(include_str!("../parity/search/requests.json")).unwrap();
     let fields = [
         ("boost", "boost"),
         ("id", "identifier"),
@@ -210,10 +196,10 @@ fn specialized_field_queries_and_mappings() {
         s.query("Hello World");
         let body = s.make_search().unwrap();
         if body["query"] != oracle["queries"][name] {
-            let a = &body["query"]["function_score"]["query"]["bool"]["must"][1]["bool"]["should"]
-                [0]["bool"]["should"][0]["function_score"]["query"];
-            let b = &oracle["queries"][name]["function_score"]["query"]["bool"]["must"][1]["bool"]
-                ["should"][0]["bool"]["should"][0]["function_score"]["query"];
+            let a = &body["query"]["function_score"]["query"]["bool"]["must"][1]["bool"]["should"][0]["bool"]["should"]
+                [0]["function_score"]["query"];
+            let b = &oracle["queries"][name]["function_score"]["query"]["bool"]["must"][1]["bool"]["should"][0]["bool"]
+                ["should"][0]["function_score"]["query"];
             failures.push(format!("{name} actual {a} expected {b}"));
         }
     }
@@ -221,8 +207,7 @@ fn specialized_field_queries_and_mappings() {
 }
 #[test]
 fn nested_facet_scopes() {
-    let oracle: Value =
-        serde_json::from_str(include_str!("../parity/search/requests.json")).unwrap();
+    let oracle: Value = serde_json::from_str(include_str!("../parity/search/requests.json")).unwrap();
     let props = Properties::new([
         Field::new("brand", "keyword"),
         Field::container(
@@ -260,8 +245,7 @@ fn nested_facet_scopes() {
 }
 #[test]
 fn upstream_field_validation() {
-    let oracle: Value =
-        serde_json::from_str(include_str!("../parity/search/validation.json")).unwrap();
+    let oracle: Value = serde_json::from_str(include_str!("../parity/search/validation.json")).unwrap();
     let mut failures = vec![];
     for row in oracle.as_array().unwrap() {
         let f = Field::raw(row["name"].as_str().unwrap(), row["mapping"].clone());
@@ -292,8 +276,7 @@ fn upstream_field_validation() {
 #[test]
 fn upstream_analysis_restoration() {
     use sigmie::search::analysis::{Component, restore_definition};
-    let oracle: Value =
-        serde_json::from_str(include_str!("../parity/search/restore.json")).unwrap();
+    let oracle: Value = serde_json::from_str(include_str!("../parity/search/restore.json")).unwrap();
     let mut failures = vec![];
     for row in oracle.as_array().unwrap() {
         let input = &row["input"];
@@ -306,9 +289,7 @@ fn upstream_analysis_restoration() {
                 "char_filter" => Component::CharFilter,
                 _ => Component::TokenFilter,
             };
-            let alias = if row["case"]
-                == "AnalysisAddressedTest::a_filter_type_named_two_stays_registered"
-            {
+            let alias = if row["case"] == "AnalysisAddressedTest::a_filter_type_named_two_stays_registered" {
                 Some(match ty {
                     "filter" => "trim",
                     "tokenizer" => "whitespace",
@@ -335,10 +316,7 @@ fn upstream_analysis_restoration() {
             }
         };
         if got != row["output"] {
-            failures.push(format!(
-                "{} expected {} got {got}",
-                row["case"], row["output"]
-            ));
+            failures.push(format!("{} expected {} got {got}", row["case"], row["output"]));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -369,9 +347,7 @@ fn raw_query_numbers_and_script_params() {
     ] {
         let clause = query::raw(raw).unwrap();
         assert_eq!(
-            STANDARD
-                .decode(clause["wrapper"]["query"].as_str().unwrap())
-                .unwrap(),
+            STANDARD.decode(clause["wrapper"]["query"].as_str().unwrap()).unwrap(),
             raw.as_bytes()
         );
     }
@@ -382,12 +358,8 @@ fn raw_query_numbers_and_script_params() {
     );
     let params = json!({"\0key":3,"key":"\0key","x":1.0});
     assert_eq!(
-        query::function_score(
-            query::match_all(),
-            "params.get(params.key)",
-            params.clone(),
-            "replace"
-        )["function_score"]["script_score"]["script"]["params"],
+        query::function_score(query::match_all(), "params.get(params.key)", params.clone(), "replace")["function_score"]
+            ["script_score"]["script"]["params"],
         params
     );
     assert_eq!(
@@ -412,12 +384,7 @@ fn query_clause_options_and_suggesters() {
         query::geo_distance("pin", "10km", json!(51.49), json!(13.77))["geo_distance"]["pin"],
         json!({"lat":51.49,"lon":13.77})
     );
-    for kind in [
-        "match",
-        "match_bool_prefix",
-        "match_phrase",
-        "match_phrase_prefix",
-    ] {
+    for kind in ["match", "match_bool_prefix", "match_phrase", "match_phrase_prefix"] {
         assert!(
             query::text(kind, "brand", "New York", None)[kind]["brand"]
                 .get("analyzer")
@@ -449,10 +416,7 @@ fn query_clause_options_and_suggesters() {
         }
         .build("title", 5, None)
     };
-    let raw = query::suggest(
-        Some("0"),
-        [("text".into(), term()), ("other".into(), term())],
-    );
+    let raw = query::suggest(Some("0"), [("text".into(), term()), ("other".into(), term())]);
     assert_eq!(raw["text"]["text"], "0");
     assert_eq!(raw["other"]["text"], "0");
     assert_eq!(raw["text"]["term"]["field"], "title");
@@ -465,11 +429,7 @@ fn large_filter_lists_and_nested_fields() {
     let schema = Properties::new([
         Field::new("sku", "keyword"),
         Field::new("status", "keyword"),
-        Field::container(
-            "variants",
-            "nested",
-            Properties::new([Field::new("sku", "keyword")]),
-        ),
+        Field::container("variants", "nested", Properties::new([Field::new("sku", "keyword")])),
     ]);
     let list = (1..=30000)
         .map(|id| format!(r#""id-{id}""#))
@@ -478,28 +438,18 @@ fn large_filter_lists_and_nested_fields() {
     for (input, position, kind, field) in [
         (format!("sku:[{list}]"), 0, "terms", "sku"),
         (format!("_id:[{list}]"), 0, "ids", "values"),
-        (
-            format!("status:'open' AND\nsku:[{list}]"),
-            1,
-            "terms",
-            "sku",
-        ),
+        (format!("status:'open' AND\nsku:[{list}]"), 1, "terms", "sku"),
     ] {
         let body = parse_filter(&schema, &input).unwrap().strict().unwrap();
-        let values = body["bool"]["must"][position][kind][field]
-            .as_array()
-            .unwrap();
+        let values = body["bool"]["must"][position][kind][field].as_array().unwrap();
         assert_eq!(values.len(), 30000);
         assert_eq!(values.last().unwrap(), "id-30000");
     }
     let values = (1..=3000).map(|id| format!("s{id}")).collect::<Vec<_>>();
-    let raw = parse_filter(
-        &schema,
-        &format!("variants:{{ sku:[{}] }}", values.join(",")),
-    )
-    .unwrap()
-    .strict()
-    .unwrap();
+    let raw = parse_filter(&schema, &format!("variants:{{ sku:[{}] }}", values.join(",")))
+        .unwrap()
+        .strict()
+        .unwrap();
     assert_eq!(
         raw["bool"]["must"][0]["nested"]["query"]["bool"]["must"][0]["terms"]["variants.sku"],
         json!(values)
@@ -548,17 +498,11 @@ fn merged_nested_matches_and_totals() {
         Properties::new([Field::new("comment", "text")]),
     )]);
     let mut search = Search::new(&props);
-    search
-        .inner_hits
-        .request(&props, &["reviews.comment"], 2)
-        .unwrap();
+    search.inner_hits.request(&props, &["reviews.comment"], 2).unwrap();
     search.query("hello").query("world");
     let body = search.make_search().unwrap();
     fn names(raw: &Value, out: &mut Vec<String>) {
-        if let Some(s) = raw
-            .pointer("/nested/inner_hits/name")
-            .and_then(Value::as_str)
-        {
+        if let Some(s) = raw.pointer("/nested/inner_hits/name").and_then(Value::as_str) {
             out.push(s.into());
         }
         match raw {
@@ -615,11 +559,7 @@ fn test_mapped_epoch_fields_accept_fractional_timestamps() {
             .validate_document(&json!({"released":"9223372036854775.808"}))
             .is_err()
     );
-    assert!(
-        props
-            .validate_document(&json!({"archived":1.1234567}))
-            .is_err()
-    );
+    assert!(props.validate_document(&json!({"archived":1.1234567})).is_err());
 }
 
 #[test]
@@ -658,10 +598,7 @@ fn metric_bucket_and_pipeline_aggregation_bodies() {
         A::range_filter("0", Default::default()).to_raw(),
         json!({"filter":{"range":{"0":{}}}})
     );
-    assert_eq!(
-        A::nested("items").to_raw(),
-        json!({"nested":{"path":"items"}})
-    );
+    assert_eq!(A::nested("items").to_raw(), json!({"nested":{"path":"items"}}));
     let nested = A::nested("items")
         .child("low", A::field("min", "items.price"))
         .child("high", A::field("max", "items.price"))
@@ -711,10 +648,7 @@ fn metric_bucket_and_pipeline_aggregation_bodies() {
         .meta("0", json!("keep"))
         .to_raw();
     assert_eq!(selector["meta"], json!({"0":"keep"}));
-    assert_eq!(
-        selector["bucket_selector"]["buckets_path"],
-        json!({"0":"sales>total"})
-    );
+    assert_eq!(selector["bucket_selector"]["buckets_path"], json!({"0":"sales>total"}));
     for (agg, kind) in [
         (A::terms("tag"), "terms"),
         (A::multi_terms(&["a", "b"]), "multi_terms"),
@@ -742,10 +676,7 @@ fn page_and_price_facet_responses() {
     let response = json!({"hits":{"total":{"value":9007199254740993_u64,"relation":"eq"},"hits":[]},
         "aggregations":{"price":{"price_histogram":{"buckets":[{"key":0.0,"doc_count":4},{"key":0.5,"doc_count":7}]}}}});
     let result = search.format_response(&response, None, 200).unwrap();
-    assert_eq!(
-        result["facets"]["price"]["histogram"],
-        json!({"0":4,"0.5":7})
-    );
+    assert_eq!(result["facets"]["price"]["histogram"], json!({"0":4,"0.5":7}));
     assert_eq!(result["total_pages"], 4503599627370497_u64);
     search.unique_by("price", 0);
     let collapsed = search.format_response(&response, None, 200).unwrap();
@@ -759,9 +690,7 @@ fn page_and_price_facet_responses() {
 fn html_highlight_keeps_original_tags() {
     let props = Properties::new([Field::new("body", "html"), Field::new("group", "keyword")]);
     let mut search = Search::new(&props);
-    search
-        .unique_by("group", 2)
-        .highlighting(&["body"], "<em>", "</em>");
+    search.unique_by("group", 2).highlighting(&["body"], "<em>", "</em>");
     let highlight = json!({"body":["<b><em>Hello</b></em>","<em>hi<a title='a>b'>there</a></em>","<em>left<!--comment-->right</em>"]});
     let raw = json!({"hits":{"hits":[{"highlight":highlight,"inner_hits":{"top":{"hits":{"hits":[{"highlight":highlight}]}}}}]}});
     let formatted = search.format_response(&raw, None, 200).unwrap();
@@ -794,10 +723,7 @@ fn wildcard_directory_separators() {
         .unwrap()
         .strict()
         .unwrap();
-    assert_eq!(
-        raw["bool"]["must"][0]["wildcard"]["path"]["value"],
-        r"C:\\Users\\Ada*"
-    );
+    assert_eq!(raw["bool"]["must"][0]["wildcard"]["path"]["value"], r"C:\\Users\\Ada*");
 }
 
 #[test]
@@ -809,9 +735,8 @@ fn custom_field_queries_and_fixed_filters() {
     let captured = original.clone();
     let props = Properties::new([
         Field::new("sku", "keyword").with_queries(move |_, _, _| vec![captured.clone()]),
-        Field::new("title", "text").with_queries(|_, name, text| {
-            vec![query::match_query(name, text, None, None, Some("0"))]
-        }),
+        Field::new("title", "text")
+            .with_queries(|_, name, text| vec![query::match_query(name, text, None, None, Some("0"))]),
     ]);
     let mut search = Search::new(&props);
     search.query("book");
@@ -823,8 +748,7 @@ fn custom_field_queries_and_fixed_filters() {
     let hard = &must[0]["bool"]["filter"][0]["bool"]["filter"];
     assert_eq!(hard[0]["bool"]["should"].as_array().unwrap().len(), 2);
     assert_eq!(hard[1], query::term("location", "local"));
-    let generated = &must[1]["bool"]["should"][0]["bool"]["should"][0]["function_score"]["query"]["bool"]
-        ["should"];
+    let generated = &must[1]["bool"]["should"][0]["bool"]["should"][0]["function_score"]["query"]["bool"]["should"];
     assert_eq!(generated[1], json!({"bool":{"boost":4,"must":[original]}}));
     assert_eq!(generated[2]["match"]["title"]["fuzziness"], "0");
     assert!(
@@ -838,10 +762,7 @@ fn custom_field_queries_and_fixed_filters() {
 #[test]
 // PHP SearchCorrectnessTest::test_a_custom_metric_and_facet_can_share_a_name
 fn custom_metric_and_facet_collisions() {
-    let props = Properties::new([
-        Field::new("brand", "keyword"),
-        Field::new("rating", "integer"),
-    ]);
+    let props = Properties::new([Field::new("brand", "keyword"), Field::new("rating", "integer")]);
     let mut search = Search::new(&props);
     search.facets = "brand".into();
     search.aggregations.insert(
@@ -867,11 +788,17 @@ fn custom_metric_and_facet_collisions() {
 
 #[test]
 fn formats_mixed_multi_search_responses_and_rejects_failed_slots() {
-    use sigmie::{engine::Engine, search::{MultiSearch, Properties, Search}};
+    use sigmie::{
+        engine::Engine,
+        search::{MultiSearch, Properties, Search},
+    };
     let properties = Properties::default();
     let mut batch = MultiSearch::new();
-    batch.add("characters","keyword",Search::new(&properties))
-        .raw("characters","all",json!({"query":{"match_all":{}}}));
+    batch.add("characters", "keyword", Search::new(&properties)).raw(
+        "characters",
+        "all",
+        json!({"query":{"match_all":{}}}),
+    );
     let hit = json!({"_id":"1","_source":{"name":"Mickey"}});
     let raw = json!({"responses":[
         {"hits":{"hits":[hit],"total":{"value":1,"relation":"eq"}}},
@@ -883,38 +810,56 @@ fn formats_mixed_multi_search_responses_and_rejects_failed_slots() {
     let second = results.entries()[1].value();
     assert_eq!(results.entries()[0].value()["hits"][0]["_source"]["name"], "Mickey");
     assert_eq!(second["total"], 2);
-    assert_eq!(second["processing_time_ms"],3);
-    assert_eq!(second["_shards"],raw["responses"][1]["_shards"]);
-    assert_eq!(second["timed_out"],false);
-    assert_eq!(second["hits"].as_array().unwrap().len(),2);
-    assert_eq!(second["hits"][1]["fields"],json!({}));
-    assert_eq!(second["hits"][1]["inner_hits"]["comments"]["hits"]["hits"][0],
-        json!({"_source":{},"highlight":{}}));
+    assert_eq!(second["processing_time_ms"], 3);
+    assert_eq!(second["_shards"], raw["responses"][1]["_shards"]);
+    assert_eq!(second["timed_out"], false);
+    assert_eq!(second["hits"].as_array().unwrap().len(), 2);
+    assert_eq!(second["hits"][1]["fields"], json!({}));
+    assert_eq!(
+        second["hits"][1]["inner_hits"]["comments"]["hits"]["hits"][0],
+        json!({"_source":{},"highlight":{}})
+    );
     assert!(results.entries().get(2).is_none());
-    for failure in [json!({"timed_out":true}),json!({"status":404}),json!({"error":{"type":"missing"}})] {
+    for failure in [
+        json!({"timed_out":true}),
+        json!({"status":404}),
+        json!({"error":{"type":"missing"}}),
+    ] {
         let mut failed = raw.clone();
         failed["responses"][1] = failure;
         assert!(batch.format_response(Engine::OpenSearch, &failed).is_err());
     }
-    assert!(batch.format_response(Engine::Elasticsearch,&json!({"responses":[]})).is_err());
+    assert!(
+        batch
+            .format_response(Engine::Elasticsearch, &json!({"responses":[]}))
+            .is_err()
+    );
 }
 
 #[test]
 // PHP UnionTermsTest::it_keeps_declared_fields_in_params_and_uses_fixed_script_source
 fn union_terms_uses_the_same_script_for_arbitrary_field_names() {
     use sigmie::search::aggregation::Aggregation;
-    let names = ["champion_country","runner_up's country"];
-    let result = Aggregation::union_terms(&names).option("size",json!(5))
-        .option("order",json!({"metric":"desc"})).child("metric",Aggregation::field("sum","prize")).to_raw();
+    let names = ["champion_country", "runner_up's country"];
+    let result = Aggregation::union_terms(&names)
+        .option("size", json!(5))
+        .option("order", json!({"metric":"desc"}))
+        .child("metric", Aggregation::field("sum", "prize"))
+        .to_raw();
     let terms = &result["terms"];
-    assert_eq!(terms["script"]["params"]["fields"],json!(names));
+    assert_eq!(terms["script"]["params"]["fields"], json!(names));
     let source = terms["script"]["source"].as_str().unwrap();
     assert!(source.contains("params.fields"));
-    assert_eq!(terms["script"]["source"],Aggregation::union_terms(&["different"]).to_raw()["terms"]["script"]["source"]);
-    for name in names { assert!(!source.contains(name)); }
-    assert_eq!(terms["size"],5);
-    assert_eq!(terms["order"],json!({"metric":"desc"}));
-    assert_eq!(result["aggs"]["metric"]["sum"]["field"],"prize");
+    assert_eq!(
+        terms["script"]["source"],
+        Aggregation::union_terms(&["different"]).to_raw()["terms"]["script"]["source"]
+    );
+    for name in names {
+        assert!(!source.contains(name));
+    }
+    assert_eq!(terms["size"], 5);
+    assert_eq!(terms["order"], json!({"metric":"desc"}));
+    assert_eq!(result["aggs"]["metric"]["sum"]["field"], "prize");
 }
 
 #[test]
@@ -935,9 +880,13 @@ fn stored_hybrid_template_parameters_and_source() {
     template.search.retrieve = Some(vec!["@_embeddings_東京".into()]);
     template.semantic_threshold = 0.9999999999999999;
     for name in ["東京", "cost[net]"] {
-        template.semantic_fields.push(SemanticField::new(name, [
-            VectorField::accuracy(1, 128).unwrap(), VectorField::accuracy(1, 256).unwrap(),
-        ]));
+        template.semantic_fields.push(SemanticField::new(
+            name,
+            [
+                VectorField::accuracy(1, 128).unwrap(),
+                VectorField::accuracy(1, 256).unwrap(),
+            ],
+        ));
     }
     let source = template.stored_script().unwrap();
     let source = source["script"]["source"].as_str().unwrap();
@@ -953,12 +902,16 @@ fn stored_hybrid_template_parameters_and_source() {
     let params = SearchTemplate::params(json!({
         "query_string":" \t\u{a0}", "_embeddings_東京":vec![1.0;128],
         "_embeddings_cost[net]":"  CAFÉ  ","_embeddings_blank":"\0\u{2003}"
-    })).unwrap();
+    }))
+    .unwrap();
     assert_eq!(params["query_string"], "");
     assert_eq!(params["_embeddings_blank"], "");
     assert_eq!(params["_embeddings_cost[net]"], "  CAFÉ  ");
     assert_eq!(params["_sigmie_lowercase"]["_embeddings_cost[net]"], "  café  ");
-    assert_eq!(params["_sigmie_embedding_dimensions"], json!({"_embeddings_東京":{"128":true}}));
+    assert_eq!(
+        params["_sigmie_embedding_dimensions"],
+        json!({"_embeddings_東京":{"128":true}})
+    );
 }
 
 #[path = "search/aggregation.rs"]

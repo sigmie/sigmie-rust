@@ -9,41 +9,25 @@ use super::fakes::FakeEmbeddings;
 async fn independent_examples_contribute_to_each_centroid() {
     let provider = FakeEmbeddings::new(384, 2, false);
     let mut classification = Classification::default();
-    classification
-        .labels(["accountant", "trainer", "sales"])
-        .examples([
-            Example::new("accountant", "financial reporting ledger tax"),
-            Example::new("accountant", "bookkeeping gaap xero analysis"),
-            Example::new("accountant", "senior accountant financial reporting"),
-            Example::new("trainer", "coach trainer fitness personal training"),
-            Example::new("trainer", "onboarding workshops instructional learning"),
-            Example::new("sales", "account executive sales client retention"),
-            Example::new("sales", "sales pipeline quota revenue experienced"),
-        ]);
+    classification.labels(["accountant", "trainer", "sales"]).examples([
+        Example::new("accountant", "financial reporting ledger tax"),
+        Example::new("accountant", "bookkeeping gaap xero analysis"),
+        Example::new("accountant", "senior accountant financial reporting"),
+        Example::new("trainer", "coach trainer fitness personal training"),
+        Example::new("trainer", "onboarding workshops instructional learning"),
+        Example::new("sales", "account executive sales client retention"),
+        Example::new("sales", "sales pipeline quota revenue experienced"),
+    ]);
     for (label, input) in [
-        (
-            "accountant",
-            "accountant bookkeeping reconciliation financial",
-        ),
+        ("accountant", "accountant bookkeeping reconciliation financial"),
         ("trainer", "trainer wellness coach strength training"),
         ("sales", "outside sales client acquisition sales quota"),
     ] {
-        let result = classification
-            .input(input)
-            .classify(&provider)
-            .await
-            .unwrap();
+        let result = classification.input(input).classify(&provider).await.unwrap();
         assert_eq!(result.label, label);
         assert!(result.confidence > 0.7);
     }
-    assert!(
-        provider
-            .calls
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|call| call.inputs.len() <= 2)
-    );
+    assert!(provider.calls.lock().unwrap().iter().all(|call| call.inputs.len() <= 2));
 }
 
 #[tokio::test]
@@ -61,11 +45,7 @@ async fn classification_scores_only_eligible_examples_with_finite_confidence() {
         fn max_batch_size(&self) -> usize {
             1
         }
-        fn embed_batch<'a>(
-            &'a self,
-            inputs: &'a [EmbedInput],
-            _: EmbeddingMode,
-        ) -> ProviderFuture<'a, Vec<Vec<f64>>> {
+        fn embed_batch<'a>(&'a self, inputs: &'a [EmbedInput], _: EmbeddingMode) -> ProviderFuture<'a, Vec<Vec<f64>>> {
             Box::pin(async move {
                 self.calls
                     .lock()
@@ -80,11 +60,7 @@ async fn classification_scores_only_eligible_examples_with_finite_confidence() {
     }
 
     for (example, query, expected) in [
-        (
-            [1e200, 0.].as_slice(),
-            [1e200, 1e200].as_slice(),
-            0.5_f64.sqrt(),
-        ),
+        ([1e200, 0.].as_slice(), [1e200, 1e200].as_slice(), 0.5_f64.sqrt()),
         ([1.].as_slice(), [1., 0.].as_slice(), 0.),
     ] {
         let adapter = Fixed {
@@ -92,8 +68,7 @@ async fn classification_scores_only_eligible_examples_with_finite_confidence() {
             calls: Mutex::new(vec![]),
         };
         let mut plan = Classification::default();
-        plan.input("query")
-            .examples([Example::new("pet", "example")]);
+        plan.input("query").examples([Example::new("pet", "example")]);
         let result = plan.classify(&adapter).await.unwrap();
         assert_eq!(result.label, "pet");
         assert!((result.confidence - expected).abs() < 1e-12);

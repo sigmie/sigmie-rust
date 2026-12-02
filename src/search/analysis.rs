@@ -56,10 +56,7 @@ impl Analysis {
             let v: Vec<_> = if let Some(obj) = entries.as_object() {
                 obj.iter().map(|(k, v)| (k.clone(), v)).collect()
             } else if let Some(a) = entries.as_array() {
-                a.iter()
-                    .enumerate()
-                    .map(|(i, v)| (i.to_string(), v))
-                    .collect()
+                a.iter().enumerate().map(|(i, v)| (i.to_string(), v)).collect()
             } else if entries.is_null() {
                 vec![]
             } else {
@@ -72,11 +69,7 @@ impl Analysis {
         }
         let pipelines = out.raw.clone();
         for group in ["analyzer", "normalizer"] {
-            for pipeline in pipelines[group]
-                .as_object()
-                .into_iter()
-                .flat_map(|m| m.values())
-            {
+            for pipeline in pipelines[group].as_object().into_iter().flat_map(|m| m.values()) {
                 if let Some(tok) = pipeline["tokenizer"].as_str()
                     && matches!(tok, "standard" | "whitespace" | "keyword" | "letter")
                     && out.raw["tokenizer"].get(tok).is_none()
@@ -91,12 +84,7 @@ impl Analysis {
                     ("filter", Component::TokenFilter),
                     ("char_filter", Component::CharFilter),
                 ] {
-                    for name in pipeline[key]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                    {
+                    for name in pipeline[key].as_array().into_iter().flatten().filter_map(Value::as_str) {
                         if out.raw[key].get(name).is_some() {
                             continue;
                         }
@@ -104,17 +92,11 @@ impl Analysis {
                             ("analyzer", "char_filter", "html_strip") => "html_strip",
                             (_, "filter", "ascii_folding" | "asciifolding") => "asciifolding",
                             (_, "filter", "lowercase" | "uppercase" | "decimal_digit") => name,
-                            ("analyzer", "filter", "autocomplete_german_normalization") => {
-                                "german_normalization"
-                            }
+                            ("analyzer", "filter", "autocomplete_german_normalization") => "german_normalization",
                             ("analyzer", "filter", "trim" | "unique") => name,
                             _ => continue,
                         };
-                        out.register(
-                            section,
-                            name,
-                            restore_definition(section, &json!({"type":ty}), None)?,
-                        );
+                        out.register(section, name, restore_definition(section, &json!({"type":ty}), None)?);
                     }
                 }
             }
@@ -128,13 +110,7 @@ impl Analysis {
         self.raw[section.key()].get(name)
     }
 
-    pub fn remove_stage(
-        &mut self,
-        pipeline: Component,
-        name: &str,
-        stage: Component,
-        component: &str,
-    ) -> bool {
+    pub fn remove_stage(&mut self, pipeline: Component, name: &str, stage: Component, component: &str) -> bool {
         let Some(stages) = self
             .raw
             .get_mut(pipeline.key())
@@ -152,16 +128,11 @@ impl Analysis {
     /// Restore analysis from an index response or a settings object.
     pub fn from_settings(raw: &Value) -> Result<Self, String> {
         let settings = raw.get("settings").unwrap_or(raw);
-        let mut analysis = settings
-            .get("analysis")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        let mut analysis = settings.get("analysis").cloned().unwrap_or_else(|| json!({}));
         if let Some(index_analysis) = settings["index"].get("analysis") {
             merge_objects(&mut analysis, index_analysis);
         }
-        let object = settings
-            .as_object()
-            .ok_or("Expected an index settings object.")?;
+        let object = settings.as_object().ok_or("Expected an index settings object.")?;
         if let Some(flat) = object.get("index.analysis") {
             analysis = flat.clone();
         }
@@ -175,9 +146,7 @@ impl Analysis {
 
     /// Apply index settings, resolving named analysis groups before dotted overrides.
     pub fn configure(&mut self, settings: &Value) -> Result<&mut Self, String> {
-        let settings = settings
-            .as_object()
-            .ok_or("Expected an index settings object.")?;
+        let settings = settings.as_object().ok_or("Expected an index settings object.")?;
         let mut updated = self.raw.clone();
         for key in ["analysis", "index.analysis"] {
             if let Some(value) = settings.get(key) {
@@ -222,10 +191,7 @@ impl Analysis {
     }
 
     /// Add analysis definitions from field pipelines without replacing shared components.
-    pub fn register_field_components(
-        &mut self,
-        field_analysis: &Self,
-    ) -> Result<&mut Self, String> {
+    pub fn register_field_components(&mut self, field_analysis: &Self) -> Result<&mut Self, String> {
         let components = [
             Component::Tokenizer,
             Component::TokenFilter,
@@ -246,8 +212,7 @@ impl Analysis {
                 section,
                 Component::Tokenizer | Component::TokenFilter | Component::CharFilter
             ) && let Some(existing) = self.component(section, name)
-                && restore_definition(section, existing, None)?
-                    != restore_definition(section, definition, None)?
+                && restore_definition(section, existing, None)? != restore_definition(section, definition, None)?
             {
                 return Err(duplicate_component(section, name));
             }
@@ -257,13 +222,7 @@ impl Analysis {
         }
         Ok(self)
     }
-    pub fn analyzer(
-        &mut self,
-        name: &str,
-        tokenizer: &str,
-        chars: &[&str],
-        filters: &[&str],
-    ) -> &mut Self {
+    pub fn analyzer(&mut self, name: &str, tokenizer: &str, chars: &[&str], filters: &[&str]) -> &mut Self {
         self.register(
             Component::Analyzer,
             name,
@@ -291,18 +250,8 @@ impl Analysis {
             .expect("Invalid analysis settings")
     }
 
-    pub fn try_index_body(
-        &self,
-        props: &Properties,
-        shards: u32,
-        replicas: u32,
-    ) -> Result<Value, String> {
-        self.try_index_body_for(
-            props,
-            shards,
-            replicas,
-            crate::engine::Engine::Elasticsearch,
-        )
+    pub fn try_index_body(&self, props: &Properties, shards: u32, replicas: u32) -> Result<Value, String> {
+        self.try_index_body_for(props, shards, replicas, crate::engine::Engine::Elasticsearch)
     }
 
     pub fn try_index_body_for(
@@ -321,9 +270,9 @@ impl Analysis {
         if default["type"].as_str().is_some_and(|kind| kind != "custom")
             && (default.get("tokenizer").is_some()
                 || ["filter", "char_filter"].iter().any(|key| {
-                    default.get(*key).is_some_and(|stages| {
-                        stages.as_array().is_none_or(|stages| !stages.is_empty())
-                    })
+                    default
+                        .get(*key)
+                        .is_some_and(|stages| stages.as_array().is_none_or(|stages| !stages.is_empty()))
                 }))
         {
             return Err("The default analyzer must be custom to configure its pipeline.".into());
@@ -398,9 +347,7 @@ impl Analysis {
             .flatten()
             .filter_map(Value::as_str)
         {
-            let ty = self.raw["filter"][filter]["type"]
-                .as_str()
-                .unwrap_or(filter);
+            let ty = self.raw["filter"][filter]["type"].as_str().unwrap_or(filter);
             match ty {
                 "shingle"
                 | "ngram"
@@ -486,12 +433,7 @@ fn extend_section(target: &mut Value, source: &Value) -> Result<(), String> {
     if let Some(named) = source.as_object() {
         entries.extend(named.clone());
     } else if let Some(list) = source.as_array() {
-        entries.extend(
-            list.iter()
-                .cloned()
-                .enumerate()
-                .map(|(i, v)| (i.to_string(), v)),
-        );
+        entries.extend(list.iter().cloned().enumerate().map(|(i, v)| (i.to_string(), v)));
     } else {
         return Err("Expected named analysis components.".into());
     }
@@ -515,15 +457,9 @@ impl AnalyzerPipeline<'_> {
     pub fn char_filter(&mut self, name: &str, settings: Value) -> Result<&mut Self, String> {
         self.append(Component::CharFilter, name, settings)
     }
-    fn append(
-        &mut self,
-        kind: Component,
-        name: &str,
-        settings: Value,
-    ) -> Result<&mut Self, String> {
+    fn append(&mut self, kind: Component, name: &str, settings: Value) -> Result<&mut Self, String> {
         if let Some(existing) = self.analysis.component(kind, name)
-            && restore_definition(kind, existing, None)?
-                != restore_definition(kind, &settings, None)?
+            && restore_definition(kind, existing, None)? != restore_definition(kind, &settings, None)?
         {
             return Err(duplicate_component(kind, name));
         }
@@ -562,15 +498,8 @@ pub fn mapping_filter(pairs: &[(&str, &str)]) -> Value {
 }
 
 /// Build a component with an ordered list-valued engine option.
-pub fn list_component(
-    ty: &str,
-    option: &str,
-    values: impl IntoIterator<Item = impl AsRef<str>>,
-) -> Value {
-    let values: Vec<_> = values
-        .into_iter()
-        .map(|value| json!(value.as_ref()))
-        .collect();
+pub fn list_component(ty: &str, option: &str, values: impl IntoIterator<Item = impl AsRef<str>>) -> Value {
+    let values: Vec<_> = values.into_iter().map(|value| json!(value.as_ref())).collect();
     json!({"type":ty,(option):values})
 }
 
@@ -587,11 +516,7 @@ pub enum Synonym<'a> {
     Equivalent(&'a [&'a str]),
     To { from: &'a [&'a str], to: &'a str },
 }
-pub fn synonyms<'a, 'r: 'a>(
-    rules: impl IntoIterator<Item = &'a Synonym<'r>>,
-    graph: bool,
-    expand: bool,
-) -> Value {
+pub fn synonyms<'a, 'r: 'a>(rules: impl IntoIterator<Item = &'a Synonym<'r>>, graph: bool, expand: bool) -> Value {
     fn escape(s: &str) -> String {
         s.chars().fold(String::new(), |mut out, c| {
             if matches!(c, '\\' | ',' | '=' | '#') {
@@ -602,11 +527,7 @@ pub fn synonyms<'a, 'r: 'a>(
         })
     }
     fn terms(values: &[&str]) -> String {
-        values
-            .iter()
-            .map(|s| escape(s))
-            .collect::<Vec<_>>()
-            .join(", ")
+        values.iter().map(|s| escape(s)).collect::<Vec<_>>().join(", ")
     }
     let rules: Vec<_> = rules
         .into_iter()
@@ -625,8 +546,7 @@ impl Analysis {
                 continue;
             };
             if field.kind() == "name"
-                && let Some(prefix) =
-                    field.mapping["fields"][field.name_prefix_subfield()]["analyzer"].as_str()
+                && let Some(prefix) = field.mapping["fields"][field.name_prefix_subfield()]["analyzer"].as_str()
                 && prefix.starts_with("name_text_field_analyzer_")
                 && self.component(Component::Analyzer, prefix).is_none()
             {
@@ -649,11 +569,7 @@ impl Analysis {
                 }
                 "email" => {
                     let id = format!("{name}_pattern");
-                    self.register(
-                        Component::Tokenizer,
-                        &id,
-                        json!({"type":"pattern","pattern":"(@|\\.)"}),
-                    );
+                    self.register(Component::Tokenizer, &id, json!({"type":"pattern","pattern":"(@|\\.)"}));
                     self.analyzer(name, &id, &[], &["lowercase"]);
                 }
                 "searchable_number" => {
@@ -666,19 +582,18 @@ impl Analysis {
                     self.analyzer(name, "standard", &[&id], &["lowercase"]);
                 }
                 "h_t_m_l" => {
-                    self.analyzer(
-                        name,
-                        "standard",
-                        &["html_strip"],
-                        &["trim", "lowercase", "unique"],
-                    );
+                    self.analyzer(name, "standard", &["html_strip"], &["trim", "lowercase", "unique"]);
                 }
                 "name" => {
                     let id = format!("{name}_ngram");
                     let mut grams = name.rsplit('_').take(2).map(|p| p.parse::<u32>().ok());
                     let max = grams.next().flatten().unwrap_or(5);
                     let min = grams.next().flatten().unwrap_or(4);
-                    self.register(Component::TokenFilter,&id,json!({"type":"ngram","min_gram":min,"max_gram":max,"preserve_original":false}));
+                    self.register(
+                        Component::TokenFilter,
+                        &id,
+                        json!({"type":"ngram","min_gram":min,"max_gram":max,"preserve_original":false}),
+                    );
                     self.analyzer(name, "whitespace", &[], &[&id, "lowercase"]);
                 }
                 _ => (),
@@ -688,11 +603,7 @@ impl Analysis {
 }
 
 /// Rebuild one saved definition. A registered type alias can supply its canonical engine name.
-pub fn restore_definition(
-    section: Component,
-    raw: &Value,
-    canonical_type: Option<&str>,
-) -> Result<Value, String> {
+pub fn restore_definition(section: Component, raw: &Value, canonical_type: Option<&str>) -> Result<Value, String> {
     let mut def = raw
         .as_object()
         .cloned()
@@ -700,11 +611,7 @@ pub fn restore_definition(
     if let Some(ty) = canonical_type {
         def.insert("type".into(), json!(ty));
     }
-    let ty = def
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("custom")
-        .to_owned();
+    let ty = def.get("type").and_then(Value::as_str).unwrap_or("custom").to_owned();
     let defaults = match (section, ty.as_str()) {
         (Component::Tokenizer, "pattern") => json!({"pattern":r"\W+"}),
         (Component::Tokenizer, "simple_pattern" | "simple_pattern_split") => json!({"pattern":""}),
@@ -742,9 +649,7 @@ pub fn restore_definition(
             let list: Vec<_> = if csv.is_empty() {
                 vec![]
             } else {
-                csv.split(',')
-                    .map(|s| s.trim_matches(|c| c as u32 <= 32))
-                    .collect()
+                csv.split(',').map(|s| s.trim_matches(|c| c as u32 <= 32)).collect()
             };
             def.insert(key.into(), json!(list));
         }

@@ -22,7 +22,7 @@ pub use index::{AliasAction, ListedIndex};
 pub use lifecycle::{IndexMetadata, ManagedIndex};
 pub use pit::{PointInTime, Scan};
 pub use rebuild::IndexRebuild;
-pub use response::{response_value, EngineError, Error, Hit, RequestDetails, SearchResponse, SearchTotal};
 pub use resources::LegacyIndexTemplate;
+pub use response::{EngineError, Error, Hit, RequestDetails, SearchResponse, SearchTotal, response_value};
 pub use transport::{Client, Engine, MultiSearchRequest};
 pub use update::IndexUpdateTask;

@@ -14,13 +14,23 @@ async fn node_rotation_shares_health_across_clones_and_keeps_http_errors_live() 
     let (second, b) = serve(vec![(200, "", br#"{"node":"b"}"#.to_vec())]);
     let offline = tokio::net::TcpSocket::new_v4().unwrap();
     offline.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let settings = format!("{}, {}/Elastic, {}", offline.local_addr().unwrap(), first.replace("http:", "HTTP:"), second);
+    let settings = format!(
+        "{}, {}/Elastic, {}",
+        offline.local_addr().unwrap(),
+        first.replace("http:", "HTTP:"),
+        second
+    );
     let client = Client::from_hosts(settings.split(','), Engine::Elasticsearch).unwrap();
     assert!(matches!(client.info().await, Err(Error::Transport(cause)) if cause.is_connect()));
     assert!(!client.clone().is_connected().await);
     assert_eq!(client.info().await.unwrap()["node"], "b");
     assert_eq!(client.clone().info().await.unwrap()["node"], "a");
-    assert!(a.join().unwrap().iter().all(|request| request.line == "GET /Elastic/ HTTP/1.1"));
+    assert!(
+        a.join()
+            .unwrap()
+            .iter()
+            .all(|request| request.line == "GET /Elastic/ HTTP/1.1")
+    );
     assert_eq!(b.join().unwrap()[0].line, "GET / HTTP/1.1");
 }
 
@@ -46,7 +56,11 @@ async fn interrupted_response_body_keeps_the_node_available() {
         for body in ["{", "{}"] {
             let (mut stream, _) = listener.accept().unwrap();
             read_request(&mut stream);
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{body}").unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{body}"
+            )
+            .unwrap();
         }
     });
     assert!(matches!(client.info().await, Err(Error::Transport(cause)) if !cause.is_connect()));
@@ -89,10 +103,7 @@ async fn test_search_reads_an_encoded_gzip_response() {
     );
     let result = client.search("movies", &json!({})).await.unwrap();
     assert_eq!(result.total().unwrap().value, 1);
-    assert_eq!(
-        result.hits().unwrap()[0].document.id.as_deref(),
-        Some("one")
-    );
+    assert_eq!(result.hits().unwrap()[0].document.id.as_deref(), Some("one"));
     assert!(
         server.join().unwrap()[0]
             .headers
@@ -117,16 +128,10 @@ async fn test_response_reports_invalid_gzip() {
 #[tokio::test]
 async fn test_an_unfollowed_redirect_is_a_failed_request() {
     // HttpAddressedTest::test_an_unfollowed_redirect_is_a_failed_request
-    let (client, server) = fixture_with_headers(
-        Engine::Elasticsearch,
-        vec![(307, "Location: /other\r\n", Vec::new())],
-    );
+    let (client, server) = fixture_with_headers(Engine::Elasticsearch, vec![(307, "Location: /other\r\n", Vec::new())]);
     let error = client.search("movies", &json!({})).await.unwrap_err();
     assert_eq!(error.status(), Some(307));
-    assert_eq!(
-        server.join().unwrap()[0].line,
-        "POST /movies/_search HTTP/1.1"
-    );
+    assert_eq!(server.join().unwrap()[0].line, "POST /movies/_search HTTP/1.1");
 }
 
 #[tokio::test]
@@ -145,7 +150,9 @@ async fn dispatched_errors_keep_the_uri_original_response_and_exact_request_numb
     let client = Client::new(&format!("{endpoint}/proxy"), Engine::Elasticsearch).unwrap();
     let body = json!({"query":{"term":{"serial":u64::MAX}}});
     let error = client.search("movies", &body).await.unwrap_err();
-    let Error::Engine(error) = error else { panic!("expected an engine error") };
+    let Error::Engine(error) = error else {
+        panic!("expected an engine error")
+    };
     assert_eq!(error.response_body.as_deref(), Some(REJECTED));
     assert_eq!(error.status, 403);
     let request = error.request.unwrap();
@@ -153,13 +160,23 @@ async fn dispatched_errors_keep_the_uri_original_response_and_exact_request_numb
     assert_eq!(request.uri, format!("{endpoint}/proxy/movies/_search"));
     assert_eq!(request.body, Some(body.clone()));
 
-    let error = client.multi_search(&[MultiSearchRequest::new("movies", body.clone())]).await.unwrap_err();
-    let Error::Engine(error) = error else { panic!("expected an engine error") };
+    let error = client
+        .multi_search(&[MultiSearchRequest::new("movies", body.clone())])
+        .await
+        .unwrap_err();
+    let Error::Engine(error) = error else {
+        panic!("expected an engine error")
+    };
     assert_eq!(error.request.unwrap().body, Some(json!([{"index":"movies"},body])));
 
     let operation = sigmie::engine::BulkOperation::Delete { id: "1".into() };
-    let error = client.bulk("movies", &[operation], Refresh::None, false).await.unwrap_err();
-    let Error::Engine(error) = error else { panic!("expected an engine error") };
+    let error = client
+        .bulk("movies", &[operation], Refresh::None, false)
+        .await
+        .unwrap_err();
+    let Error::Engine(error) = error else {
+        panic!("expected an engine error")
+    };
     assert_eq!(error.request.unwrap().body, Some(json!([{"delete":{"_id":"1"}}])));
     let requests = server.join().unwrap();
     assert_eq!(requests[0].line, "POST /proxy/movies/_search HTTP/1.1");
@@ -175,20 +192,34 @@ async fn wire_json_and_ndjson_keep_numeric_keys_objects_and_integral_floats() {
     // HttpAddressedTest::update_posts_the_given_document_body
     // HttpTest::json_request_has_correct_content_type_header
     // HttpTest::nd_request_has_correct_content_type_header_and_new_line_delimiter
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (200,r#"{"items":[{"index":{"_id":"1","status":201}}]}"#),
-        (200,r#"{"_id":"1","result":"updated"}"#),
-    ]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, r#"{"items":[{"index":{"_id":"1","status":201}}]}"#),
+            (200, r#"{"_id":"1","result":"updated"}"#),
+        ],
+    );
     let source = json!({"0":"value","empty":{},"integral":32.0,"unsigned":u64::MAX});
-    let bulk = sigmie::engine::BulkOperation::Index { id: None, source: source.clone() };
+    let bulk = sigmie::engine::BulkOperation::Index {
+        id: None,
+        source: source.clone(),
+    };
     client.bulk("movies", &[bulk], Refresh::None, false).await.unwrap();
     let update = json!({"doc":source});
-    client.update_document("movies","1",&update,Refresh::None).await.unwrap();
-    let [bulk, write]: [Request;2] = server.join().unwrap().try_into().ok().unwrap();
+    client
+        .update_document("movies", "1", &update, Refresh::None)
+        .await
+        .unwrap();
+    let [bulk, write]: [Request; 2] = server.join().unwrap().try_into().ok().unwrap();
     assert_eq!(bulk.ndjson(), [json!({"index":{}}), update["doc"].clone()]);
     assert!(bulk.body.contains(r#""integral":32.0"#));
     assert!(bulk.body.contains("18446744073709551615"));
-    assert!(write.headers.iter().any(|header| header == "content-type: application/json\r\n"));
+    assert!(
+        write
+            .headers
+            .iter()
+            .any(|header| header == "content-type: application/json\r\n")
+    );
     assert_eq!(write.json(), update);
 }
 
@@ -201,28 +232,53 @@ async fn wire_paths_keep_literal_hashes_lists_and_explicit_realtime() {
     // HttpAddressedTest::a_search_index_list_keeps_the_comma
     // HttpAddressedTest::opening_a_point_in_time_sends_no_body
     // HttpAddressedTest::an_empty_pit_index_stays_on_the_cluster_host
-    let (client,server) = fixture(Engine::Elasticsearch,&[
-        (200,r#"{"_id":"id#1","result":"updated"}"#),
-        (200,r#"{"hits":{"total":0,"hits":[]}}"#),
-        (200,"[]"),
-        (200,r#"{"docs":[{"_id":"1","found":true,"_source":{"title":"Movie"}}]}"#),
-        (200,r#"{"id":"global"}"#),
-        (200,r#"{"succeeded":true,"num_freed":1}"#),
-    ]);
-    client.update_document("movies","id#1",&json!({"doc":{"title":"Movie"}}),Refresh::Immediate).await.unwrap();
-    client.search("movies*,other#archive",&json!({})).await.unwrap();
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, r#"{"_id":"id#1","result":"updated"}"#),
+            (200, r#"{"hits":{"total":0,"hits":[]}}"#),
+            (200, "[]"),
+            (
+                200,
+                r#"{"docs":[{"_id":"1","found":true,"_source":{"title":"Movie"}}]}"#,
+            ),
+            (200, r#"{"id":"global"}"#),
+            (200, r#"{"succeeded":true,"num_freed":1}"#),
+        ],
+    );
+    client
+        .update_document("movies", "id#1", &json!({"doc":{"title":"Movie"}}), Refresh::Immediate)
+        .await
+        .unwrap();
+    client.search("movies*,other#archive", &json!({})).await.unwrap();
     client.list_indices("movies#*").await.unwrap();
-    let docs = client.multi_get("movies",&json!({"docs":[{"_id":"1","_source":{"includes":["title","year"]}}]}),Some(false)).await.unwrap();
+    let docs = client
+        .multi_get(
+            "movies",
+            &json!({"docs":[{"_id":"1","_source":{"includes":["title","year"]}}]}),
+            Some(false),
+        )
+        .await
+        .unwrap();
     assert_eq!(docs[0].source["title"], "Movie");
-    client.open_point_in_time("","1m").await.unwrap().close().await.unwrap();
+    client
+        .open_point_in_time("", "1m")
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
 
     let requests = server.join().unwrap();
     assert!(requests[0].line.starts_with("POST /movies/_update/id%231?"));
-    assert_eq!(requests[1].line,"POST /movies*,other%23archive/_search HTTP/1.1");
+    assert_eq!(requests[1].line, "POST /movies*,other%23archive/_search HTTP/1.1");
     assert!(requests[2].line.starts_with("GET /_cat/indices/movies%23*?"));
     assert!(requests[2].line.contains("docs.count"));
     assert_eq!(requests[3].line, "POST /movies/_mget?realtime=false HTTP/1.1");
-    assert_eq!(requests[3].json()["docs"][0]["_source"]["includes"], json!(["title","year"]));
+    assert_eq!(
+        requests[3].json()["docs"][0]["_source"]["includes"],
+        json!(["title", "year"])
+    );
     assert_eq!(requests[4].line, "POST /*/_pit?keep_alive=1m HTTP/1.1");
     assert!(requests[4].body.is_empty());
 }
@@ -250,10 +306,14 @@ async fn wire_errors_preserve_fractional_json_and_invalid_utf8_status() {
         }
     });
     let client = Client::new(&endpoint, Engine::Elasticsearch).unwrap();
-    let Error::Engine(error) = client.get_index("bad-json").await.unwrap_err() else { panic!("expected an engine error") };
+    let Error::Engine(error) = client.get_index("bad-json").await.unwrap_err() else {
+        panic!("expected an engine error")
+    };
     assert!(error.get("request.boost").unwrap().as_number().unwrap().is_f64());
     assert_eq!(error.payload, json!({"request":{"boost":1.0}}));
-    let Error::Engine(error) = client.get_index("bad-utf8").await.unwrap_err() else { panic!("expected an engine error") };
+    let Error::Engine(error) = client.get_index("bad-utf8").await.unwrap_err() else {
+        panic!("expected an engine error")
+    };
     assert_eq!(error.status, 502);
     assert_eq!(error.response_body.as_deref(), Some("bad � bytes"));
     server.join().unwrap();
@@ -264,7 +324,12 @@ async fn configured_async_client_keeps_headers_and_follows_redirects() {
     // HttpAddressedTest::test_async_query_uses_the_configured_client
     // HttpAddressedTest::test_async_query_rejects_when_transport_cannot_start_the_request
     let (endpoint, server) = serve_requests(2, |request| {
-        assert!(request.headers.iter().any(|header| header == "x-request-group: reports\r\n"));
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|header| header == "x-request-group: reports\r\n")
+        );
         if request.line.contains("/movies/") {
             (307, "Location: /reports/_search\r\n", Vec::new())
         } else {
@@ -279,20 +344,39 @@ async fn configured_async_client_keeps_headers_and_follows_redirects() {
     let response = client.search("movies", &json!({})).await.unwrap();
     assert_eq!(response.total().unwrap().value, 3);
     server.join().unwrap();
-    assert!(matches!(client.search("movies", &json!({})).await, Err(Error::Transport(_))));
-    assert!(matches!(client.search("movies", &json!({})).await, Err(Error::NoLiveNodes)));
+    assert!(matches!(
+        client.search("movies", &json!({})).await,
+        Err(Error::Transport(_))
+    ));
+    assert!(matches!(
+        client.search("movies", &json!({})).await,
+        Err(Error::NoLiveNodes)
+    ));
 
-    let replies = [(404,""),(404,""),(503,r#"{"error":{"reason":"offline"}}"#),(200,r#"{"hits":{"total":3}}"#)];
-    let (client,server) = fixture(Engine::Elasticsearch,&replies);
+    let replies = [
+        (404, ""),
+        (404, ""),
+        (503, r#"{"error":{"reason":"offline"}}"#),
+        (200, r#"{"hits":{"total":3}}"#),
+    ];
+    let (client, server) = fixture(Engine::Elasticsearch, &replies);
     let strict = client.clone().with_http_errors(true);
     assert!(!client.index_exists("missing").await.unwrap());
     let missing = strict.index_exists("missing").await.unwrap_err();
-    assert!(matches!(missing,Error::Transport(_)));
-    assert_eq!(missing.status(),Some(404));
-    let unavailable = strict.search("movies",&json!({})).await.unwrap_err();
-    assert_eq!(unavailable.status(),Some(503));
-    assert!(matches!(unavailable,Error::Transport(_)));
-    assert_eq!(strict.search("movies",&json!({})).await.unwrap().total().unwrap().value,3);
-    assert_eq!(server.join().unwrap().len(),4);
-
+    assert!(matches!(missing, Error::Transport(_)));
+    assert_eq!(missing.status(), Some(404));
+    let unavailable = strict.search("movies", &json!({})).await.unwrap_err();
+    assert_eq!(unavailable.status(), Some(503));
+    assert!(matches!(unavailable, Error::Transport(_)));
+    assert_eq!(
+        strict
+            .search("movies", &json!({}))
+            .await
+            .unwrap()
+            .total()
+            .unwrap()
+            .value,
+        3
+    );
+    assert_eq!(server.join().unwrap().len(), 4);
 }

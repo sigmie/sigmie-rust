@@ -14,11 +14,7 @@ fn normalizers(mapping: &Value) -> Value {
             n[name] = json!({"type":"custom","filter":["lowercase"]});
         }
         for children in ["properties", "fields"] {
-            for child in field[children]
-                .as_object()
-                .into_iter()
-                .flat_map(|o| o.values())
-            {
+            for child in field[children].as_object().into_iter().flat_map(|o| o.values()) {
                 visit(child, n);
             }
         }
@@ -34,8 +30,11 @@ fn php_analytics_number(path: &str, expected: &Value, actual: &Value) -> bool {
     let path: Vec<_> = path.split('/').collect();
     let metric = matches!(
         path.as_slice(),
-        ["", "ok", "avg" | "max" | "min" | "sum" | "value" | "previous" | "change_pct"]
-            | ["", "ok", "percentiles", _]
+        [
+            "",
+            "ok",
+            "avg" | "max" | "min" | "sum" | "value" | "previous" | "change_pct"
+        ] | ["", "ok", "percentiles", _]
             | ["", "ok", "hits", "hits", _, "_score"]
             | ["", "ok", "hits", "max_score"]
             | ["", "ok", "result", "value" | "previous"]
@@ -83,11 +82,7 @@ async fn replay(client: &Client, index_name: &str, row: &Value) -> Result<Value,
         .merge(&docs)
         .await
         .unwrap();
-    let private = row["private"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap());
+    let private = row["private"].as_array().unwrap().iter().map(|v| v.as_str().unwrap());
     let tools = IndexTools::new(&index)
         .with_private_fields(private)
         .with_base_filters(row["scope"].as_str().unwrap())
@@ -97,9 +92,7 @@ async fn replay(client: &Client, index_name: &str, row: &Value) -> Result<Value,
         .await
         .map_err(|e| e.to_string());
     if let Ok(value) = &mut result
-        && let Some(hits) = value
-            .pointer_mut("/hits/hits")
-            .and_then(Value::as_array_mut)
+        && let Some(hits) = value.pointer_mut("/hits/hits").and_then(Value::as_array_mut)
     {
         for hit in hits {
             hit.as_object_mut().unwrap().remove("_index");
@@ -118,10 +111,7 @@ async fn php_tool_results() {
         .unwrap()
         .as_nanos();
     let mut failures = Vec::new();
-    for (i, line) in include_str!("../../parity/analytics/tool.jsonl")
-        .lines()
-        .enumerate()
-    {
+    for (i, line) in include_str!("../../parity/analytics/tool.jsonl").lines().enumerate() {
         let row: Value = serde_json::from_str(line).unwrap();
         let name = format!("sigmie-analytics-tool-{}-{nonce}-{i}", std::process::id());
         let res = replay(&client, &name, &row).await;
@@ -177,10 +167,7 @@ fn metadata_uses_public_fields_and_encodes_examples() {
             assert!(prop["type"].as_array().unwrap().contains(&json!("null")));
         }
     }
-    assert_eq!(
-        schema["properties"]["widget"]["enum"],
-        json!(AnalyticsRequest::WIDGETS)
-    );
+    assert_eq!(schema["properties"]["widget"]["enum"], json!(AnalyticsRequest::WIDGETS));
     for (key, min, max) in [
         ("limit", 1, Some(100)),
         ("hit_limit", 1, Some(100)),
@@ -227,8 +214,10 @@ fn metadata_uses_public_fields_and_encodes_examples() {
         );
     }
     let d = tools.description(IndexTool::Analytics);
-    assert!(d.lines().any(|line| line
-        == r"Keyword fields for `group_by` / `row_field` / `col_field` / `id_field`: order\state"));
+    assert!(
+        d.lines()
+            .any(|line| line == r"Keyword fields for `group_by` / `row_field` / `col_field` / `id_field`: order\state")
+    );
     assert!(d.contains("meta.observed_at") && d.contains("meta.score"));
     assert!(d.contains("Timeline fields for `date_field`: created_at"));
     for phrase in [
@@ -259,10 +248,7 @@ fn metadata_uses_public_fields_and_encodes_examples() {
             assert_eq!(rows[0]["filter"], "order\\state:'a'");
         }
         if args["widget"] == "union_breakdown" {
-            assert_eq!(
-                args["group_by_fields"],
-                "order\\state,<second_keyword_field>"
-            );
+            assert_eq!(args["group_by_fields"], "order\\state,<second_keyword_field>");
         }
         assert!(!value.contains("salary") && !value.contains("story"));
     }
@@ -278,7 +264,8 @@ fn recipe_recognizes_unicode_spaced_output_fields() {
     ]);
     let recipe = sigmie::analytics::QueryRecipe::from_array(&json!({
         "dataset":"events", "template":{"widget":"table","date_field":"created_at","fields":"עיר,　τιμή"}
-    })).unwrap();
+    }))
+    .unwrap();
     recipe.validate_against(&properties).unwrap();
 }
 
@@ -303,7 +290,9 @@ fn metric_response_edges() {
         (-100.0, -150.0, Some(-50.0)),
         (100.0, 50.0, Some(-50.0)),
     ] {
-        let row=kpi.extract_delta(&json!({"amount":{"current":{"metric":{"value":current}},"previous":{"metric":{"value":previous}}}}));
+        let row = kpi.extract_delta(
+            &json!({"amount":{"current":{"metric":{"value":current}},"previous":{"metric":{"value":previous}}}}),
+        );
         assert_eq!(row["change_pct"], json!(expected));
     }
     let stats = NumericSummary {
@@ -314,8 +303,12 @@ fn metric_response_edges() {
         field: "amount",
         kind: SummaryKind::Stats,
     };
-    assert_eq!(stats.extract(&json!({"amount":{"stats":{"count":2,"min":1e308,"max":1e308,"avg":"Infinity","sum":"Infinity"}}})),
-        json!({"type":"stats","field":"amount","count":2,"min":1e308,"max":1e308,"avg":null,"sum":null}));
+    assert_eq!(
+        stats.extract(
+            &json!({"amount":{"stats":{"count":2,"min":1e308,"max":1e308,"avg":"Infinity","sum":"Infinity"}}})
+        ),
+        json!({"type":"stats","field":"amount","count":2,"min":1e308,"max":1e308,"avg":null,"sum":null})
+    );
     let pct = NumericSummary {
         kind: SummaryKind::Percentiles(&[0., 1.]),
         ..stats
@@ -377,10 +370,9 @@ fn histogram_measurements_keep_occupied_bands() {
 
 #[tokio::test]
 #[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
-async fn analytics_windows_count_only_representable_instants()
--> Result<(), Box<dyn std::error::Error>> {
-    use sigmie::analytics::{AnalyticsWindow, WindowFormat, Kpi, Interval, Metric, Trend, Widget};
+async fn analytics_windows_count_only_representable_instants() -> Result<(), Box<dyn std::error::Error>> {
     use chrono::TimeZone;
+    use sigmie::analytics::{AnalyticsWindow, Interval, Kpi, Metric, Trend, Widget, WindowFormat};
     let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?, Engine::Elasticsearch)?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -433,13 +425,22 @@ async fn analytics_windows_count_only_representable_instants()
         Ok::<_,Box<dyn std::error::Error>>((delta,days,hours,trends,date_only,expanded))
     }.await;
     client.delete_index(&name).await?;
-    let (delta, days, hours, trends, date_only,expanded) = result?;
-    assert_eq!(date_only["events"]["value"],1);
-    let series=date_only["series"]["series"].as_array().unwrap();
-    assert_eq!(series.len(),24);assert_eq!(series[0]["value"],1);
-    assert_eq!(series.iter().map(|p|p["value"].as_u64().unwrap()).sum::<u64>(),1);
-    assert_eq!(expanded["events"]["value"],1);
-    assert_eq!(expanded["series"]["series"].as_array().unwrap().iter().map(|p|p["value"].as_u64().unwrap()).collect::<Vec<_>>(),[1,0]);
+    let (delta, days, hours, trends, date_only, expanded) = result?;
+    assert_eq!(date_only["events"]["value"], 1);
+    let series = date_only["series"]["series"].as_array().unwrap();
+    assert_eq!(series.len(), 24);
+    assert_eq!(series[0]["value"], 1);
+    assert_eq!(series.iter().map(|p| p["value"].as_u64().unwrap()).sum::<u64>(), 1);
+    assert_eq!(expanded["events"]["value"], 1);
+    assert_eq!(
+        expanded["series"]["series"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["value"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [1, 0]
+    );
     assert_eq!(delta["value"].as_f64(), Some(110.0));
     assert_eq!(delta["previous"].as_f64(), Some(1.0));
     let series = days["series"].as_array().unwrap();
@@ -450,10 +451,7 @@ async fn analytics_windows_count_only_representable_instants()
         .collect();
     assert_eq!(
         nonzero,
-        [
-            ("2024-01-01T00:00:00.000Z", 10.),
-            ("2024-01-31T00:00:00.000Z", 100.)
-        ]
+        [("2024-01-01T00:00:00.000Z", 10.), ("2024-01-31T00:00:00.000Z", 100.)]
     );
     assert_eq!(hours["result"]["value"].as_f64(), Some(10.));
     assert_eq!(hours["hits"]["hits"].as_array().unwrap().len(), 1);
@@ -489,11 +487,7 @@ async fn dashboard_widgets_share_sales_but_apply_their_own_filters_and_windows()
     );
     let index = SigmieIndex::new(client.clone(), &name, properties)?;
     client
-        .create_index(
-            &name,
-            &json!({"number_of_replicas":0}),
-            &json!({"properties":mapping}),
-        )
+        .create_index(&name, &json!({"number_of_replicas":0}), &json!({"properties":mapping}))
         .await?;
     let result = async {
         let docs = [
@@ -569,15 +563,15 @@ async fn dashboard_widgets_share_sales_but_apply_their_own_filters_and_windows()
     }
     .await;
     client.delete_index(&name).await?;
-    let (totals, scoped, hits,ranked,percentiles) = result?;
+    let (totals, scoped, hits, ranked, percentiles) = result?;
     for response in percentiles {
         let start = response.find("\"percentiles\":{").unwrap();
         let body = &response[start..];
-        let positions=["\"90\":","\"12.5\":","\"100\":","\"0\":"].map(|key|body.find(key).unwrap());
-        assert!(positions.is_sorted(),"{body}");
+        let positions = ["\"90\":", "\"12.5\":", "\"100\":", "\"0\":"].map(|key| body.find(key).unwrap());
+        assert!(positions.is_sorted(), "{body}");
     }
-    assert_eq!(ranked["top"]["rows"][0]["key"],"A");
-    assert_eq!(ranked["top"]["rows"][0]["value"].as_f64(),Some(370.));
+    assert_eq!(ranked["top"]["rows"][0]["key"], "A");
+    assert_eq!(ranked["top"]["rows"][0]["value"].as_f64(), Some(370.));
     assert_eq!(hits["result"]["value"].as_f64(), Some(450.));
     assert_eq!(hits["hits"]["total"]["value"], 3);
     assert_eq!(hits["hits"]["hits"].as_array().unwrap().len(), 2);
@@ -620,8 +614,7 @@ async fn dashboard_widgets_share_sales_but_apply_their_own_filters_and_windows()
 
 #[tokio::test]
 #[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
-async fn analytics_preserves_typed_group_keys_and_finite_extrema()
--> Result<(), Box<dyn std::error::Error>> {
+async fn analytics_preserves_typed_group_keys_and_finite_extrema() -> Result<(), Box<dyn std::error::Error>> {
     let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?, Engine::Elasticsearch)?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -637,37 +630,58 @@ async fn analytics_preserves_typed_group_keys_and_finite_extrema()
     );
     let index = SigmieIndex::new(client.clone(), &name, properties)?;
     client
-        .create_index(
-            &name,
-            &json!({"number_of_replicas":0}),
-            &json!({"properties":mapping}),
-        )
+        .create_index(&name, &json!({"number_of_replicas":0}), &json!({"properties":mapping}))
         .await?;
-    let result=async {
-        let docs=[
+    let result = async {
+        let docs = [
             json!({"at":"2024-01-01","day":"2024-01-02","active":false,"second":2.5,"amount":1e308}),
             json!({"at":"2024-01-01","day":"2024-01-02","active":false,"first":2,"amount":1e308}),
             json!({"at":"2024-01-01","day":"2024-01-01","active":false,"second":2.0}),
             json!({"at":"2024-01-01","active":true,"first":2,"second":2.0}),
-        ].map(Document::new);
-        client.collection(&name).with_refresh(Refresh::Immediate).merge(&docs).await?;
-        let mut results=std::collections::BTreeMap::new();
-        for field in ["day","active"] {
-            for (widget,arg) in [
-                ("breakdown",json!({"group_by":field})),("grouped_trend",json!({"group_by":field})),("heatmap",json!({"row_field":field,"col_field":field})),
+        ]
+        .map(Document::new);
+        client
+            .collection(&name)
+            .with_refresh(Refresh::Immediate)
+            .merge(&docs)
+            .await?;
+        let mut results = std::collections::BTreeMap::new();
+        for field in ["day", "active"] {
+            for (widget, arg) in [
+                ("breakdown", json!({"group_by":field})),
+                ("grouped_trend", json!({"group_by":field})),
+                ("heatmap", json!({"row_field":field,"col_field":field})),
             ] {
-                let mut args=json!({"widget":widget,"date_field":"at","from":"2024-01-01","to":"2024-01-02","metric":"count"});
+                let mut args =
+                    json!({"widget":widget,"date_field":"at","from":"2024-01-01","to":"2024-01-02","metric":"count"});
                 args.as_object_mut().unwrap().extend(arg.as_object().unwrap().clone());
-                results.insert(format!("{field}_{widget}"),AnalyticsRequest::from_array(args.as_object().unwrap().clone())?.execute(&index).await?);
+                results.insert(
+                    format!("{field}_{widget}"),
+                    AnalyticsRequest::from_array(args.as_object().unwrap().clone())?
+                        .execute(&index)
+                        .await?,
+                );
             }
         }
-        for (widget,arg) in [("stats",json!({"field":"amount"})),("union_breakdown",json!({"group_by_fields":["first","second"],"metric":"count"}))] {
-            let mut args=json!({"widget":widget,"date_field":"at","from":"2024-01-01","to":"2024-01-02"});
+        for (widget, arg) in [
+            ("stats", json!({"field":"amount"})),
+            (
+                "union_breakdown",
+                json!({"group_by_fields":["first","second"],"metric":"count"}),
+            ),
+        ] {
+            let mut args = json!({"widget":widget,"date_field":"at","from":"2024-01-01","to":"2024-01-02"});
             args.as_object_mut().unwrap().extend(arg.as_object().unwrap().clone());
-            results.insert(widget.to_string(),AnalyticsRequest::from_array(args.as_object().unwrap().clone())?.execute(&index).await?);
+            results.insert(
+                widget.to_string(),
+                AnalyticsRequest::from_array(args.as_object().unwrap().clone())?
+                    .execute(&index)
+                    .await?,
+            );
         }
-        Ok::<_,Box<dyn std::error::Error>>(results)
-    }.await;
+        Ok::<_, Box<dyn std::error::Error>>(results)
+    }
+    .await;
     client.delete_index(&name).await?;
     let results = result?;
     let values = |rows: &Value, column: &str| {
@@ -680,25 +694,16 @@ async fn analytics_preserves_typed_group_keys_and_finite_extrema()
     for (field, expected) in [
         (
             "day",
-            vec![
-                json!("2024-01-02T00:00:00.000Z"),
-                json!("2024-01-01T00:00:00.000Z"),
-            ],
+            vec![json!("2024-01-02T00:00:00.000Z"), json!("2024-01-01T00:00:00.000Z")],
         ),
         ("active", vec![json!(false), json!(true)]),
     ] {
-        assert_eq!(
-            values(&results[&format!("{field}_breakdown")]["rows"], "key"),
-            expected
-        );
+        assert_eq!(values(&results[&format!("{field}_breakdown")]["rows"], "key"), expected);
         let rows = &results[&format!("{field}_heatmap")]["rows"];
         assert_eq!(values(rows, "key"), expected);
         assert_eq!(values(&rows[0]["cells"], "key"), [expected[0].clone()]);
         assert_eq!(
-            values(
-                &results[&format!("{field}_grouped_trend")]["groups"],
-                "group"
-            ),
+            values(&results[&format!("{field}_grouped_trend")]["groups"], "group"),
             expected
         );
     }
@@ -734,11 +739,7 @@ async fn widget_results(
     );
     let index = SigmieIndex::new(client.clone(), &name, properties)?;
     client
-        .create_index(
-            &name,
-            &json!({"number_of_replicas":0}),
-            &json!({"properties":mapping}),
-        )
+        .create_index(&name, &json!({"number_of_replicas":0}), &json!({"properties":mapping}))
         .await?;
     let result = async {
         let docs = docs.into_iter().map(Document::new).collect::<Vec<_>>();
@@ -764,8 +765,7 @@ async fn widget_results(
 
 #[tokio::test]
 #[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
-async fn structured_request_values_reach_widgets_with_php_normalization()
--> Result<(), Box<dyn std::error::Error>> {
+async fn structured_request_values_reach_widgets_with_php_normalization() -> Result<(), Box<dyn std::error::Error>> {
     let mapping = json!({
         "date": {"type": "date"},
         "product": {"type": "integer"},
@@ -803,23 +803,21 @@ async fn structured_request_values_reach_widgets_with_php_normalization()
     assert_eq!(grouped["bucket_aliases"], json!({"Combined": [0, 1]}));
     assert_eq!(grouped["rows"][0]["key"], "Combined");
     assert_eq!(grouped["rows"][0]["value"].as_f64(), Some(30.0));
-    assert_eq!(grouped["metrics"], json!([
-        {"key": "revenue", "label": "Revenue", "metric": "sum", "field": "amount"},
-    ]));
+    assert_eq!(
+        grouped["metrics"],
+        json!([
+            {"key": "revenue", "label": "Revenue", "metric": "sum", "field": "amount"},
+        ])
+    );
     Ok(())
 }
 
 #[tokio::test]
 #[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
-async fn calendar_windows_select_the_same_instants_in_each_widget()
--> Result<(), Box<dyn std::error::Error>> {
+async fn calendar_windows_select_the_same_instants_in_each_widget() -> Result<(), Box<dyn std::error::Error>> {
     use chrono::{Datelike, Months};
     let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).date_naive();
-    let last_month = now
-        .with_day(1)
-        .unwrap()
-        .checked_sub_months(Months::new(1))
-        .unwrap();
+    let last_month = now.with_day(1).unwrap().checked_sub_months(Months::new(1)).unwrap();
     let docs = vec![
         json!({"named":now.to_string(),"amount":100}),
         json!({"named":last_month.to_string(),"amount":40}),
@@ -831,7 +829,8 @@ async fn calendar_windows_select_the_same_instants_in_each_widget()
     ];
     let mut widgets = vec![];
     for widget in ["kpi", "kpi_delta"] {
-        widgets.push(json!({"widget":widget,"date_field":"named","range":"this_month","metric":"sum","field":"amount"}));
+        widgets
+            .push(json!({"widget":widget,"date_field":"named","range":"this_month","metric":"sum","field":"amount"}));
     }
     for widget in ["trend", "grouped_trend"] {
         let mut args = json!({"widget":widget,"date_field":"at","from":"2024-01-02T12:00:00Z","to":"2024-01-03T12:00:00Z","metric":"sum","field":"amount"});
@@ -866,8 +865,7 @@ async fn calendar_windows_select_the_same_instants_in_each_widget()
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|b| b["value"].as_f64() == Some(100.)
-                    && b["label"].as_str().unwrap().starts_with(date))
+                .any(|b| b["value"].as_f64() == Some(100.) && b["label"].as_str().unwrap().starts_with(date))
         );
     }
     assert_eq!(out[6]["value"], 1);
@@ -880,8 +878,7 @@ async fn calendar_windows_select_the_same_instants_in_each_widget()
 
 #[tokio::test]
 #[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
-async fn aliases_merge_before_ranking_and_preserve_counts() -> Result<(), Box<dyn std::error::Error>>
-{
+async fn aliases_merge_before_ranking_and_preserve_counts() -> Result<(), Box<dyn std::error::Error>> {
     let mut docs = vec![];
     for (product, amount) in [
         ("A", 100),
@@ -913,24 +910,15 @@ async fn aliases_merge_before_ranking_and_preserve_counts() -> Result<(), Box<dy
     assert_eq!(ranked[0]["value"].as_f64(), Some(370.));
     assert_eq!(ranked[1]["key"], "Combined C");
     assert_eq!(ranked[1]["value"].as_f64(), Some(350.));
-    assert_eq!(
-        ranked[1]["source_keys"],
-        json!(["Combined C", "C", "Old C"])
-    );
+    assert_eq!(ranked[1]["source_keys"], json!(["Combined C", "C", "Old C"]));
     assert_eq!(
         ranked[1]["population"],
         json!({"document_count":2,"value_count":2,"field":"amount"})
     );
     let blank = results[1]["rows"].as_array().unwrap();
     assert_eq!(blank.len(), 2);
-    assert_eq!(
-        (&blank[0]["key"], &blank[0]["count"]),
-        (&json!("Blank"), &json!(2))
-    );
-    assert_eq!(
-        (&blank[1]["key"], &blank[1]["count"]),
-        (&json!("other"), &json!(1))
-    );
+    assert_eq!((&blank[0]["key"], &blank[0]["count"]), (&json!("Blank"), &json!(2)));
+    assert_eq!((&blank[1]["key"], &blank[1]["count"]), (&json!("other"), &json!(1)));
     for group in &results[2..] {
         assert_eq!(group["rows"][0]["value"], 1);
         assert_eq!(
@@ -943,8 +931,7 @@ async fn aliases_merge_before_ranking_and_preserve_counts() -> Result<(), Box<dy
 
 #[tokio::test]
 #[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
-async fn count_uses_documents_across_rankings_and_pipelines()
--> Result<(), Box<dyn std::error::Error>> {
+async fn count_uses_documents_across_rankings_and_pipelines() -> Result<(), Box<dyn std::error::Error>> {
     let docs = vec![
         json!({"at":["2024-01-01T00:00:00Z","2024-01-01T01:00:00Z","2024-01-01T02:00:00Z"],"group":"a","other":"a"}),
         json!({"at":"2024-01-01","group":"b","other":"b"}),
@@ -1040,11 +1027,10 @@ async fn nested_widget_validation_describes_the_unreadable_field() {
         if args.get("date_field").is_none() {
             args["date_field"] = json!("date");
         }
-        if args.get("metric").is_none() && args["widget"] != "retention" { args["metric"]=json!("count"); }
+        if args.get("metric").is_none() && args["widget"] != "retention" {
+            args["metric"] = json!("count");
+        }
         let request = AnalyticsRequest::from_array(args.as_object().unwrap().clone()).unwrap();
-        assert_eq!(
-            request.execute(&index).await.unwrap_err().to_string(),
-            message
-        );
+        assert_eq!(request.execute(&index).await.unwrap_err().to_string(), message);
     }
 }

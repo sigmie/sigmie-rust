@@ -13,18 +13,27 @@ use crate::search::Properties;
 
 pub(super) enum Snapshot {
     Missing,
-    Found { source: Value, index: String, revision: Revision },
+    Found {
+        source: Value,
+        index: String,
+        revision: Revision,
+    },
 }
 
 impl Snapshot {
     pub(super) fn write(&self, id: String, source: Value) -> BulkOperation {
         match self {
             Self::Missing => BulkOperation::Create { id: Some(id), source },
-            Self::Found { source: before, index, revision } => {
+            Self::Found {
+                source: before,
+                index,
+                revision,
+            } => {
                 let mut changes = Vec::new();
                 source_changes(before, &source, &mut Vec::new(), &mut changes);
                 BulkOperation::Update {
-                    id, revision: Some(revision.clone()),
+                    id,
+                    revision: Some(revision.clone()),
                     body: json!({"script":{"source": APPLY_CHANGES, "params":{"index":index,"changes":changes}}}),
                 }
             }
@@ -47,7 +56,9 @@ for (def change : params.changes) {
 }"#;
 
 fn source_changes<'a>(before: &'a Value, after: &'a Value, path: &mut Vec<&'a str>, changes: &mut Vec<Value>) {
-    if before == after { return; }
+    if before == after {
+        return;
+    }
     if let (Some(old), Some(new)) = (before.as_object(), after.as_object()) {
         for (key, value) in new {
             path.push(key);
@@ -73,7 +84,13 @@ pub(super) fn merge_source(current: &mut Value, patch: &Value, properties: Optio
         return;
     };
     for (key, value) in new {
-        let field = properties.and_then(|props| props.0.iter().find(|f| f.name == *key).or_else(|| props.resolve(key).map(|(f, _)| f)));
+        let field = properties.and_then(|props| {
+            props
+                .0
+                .iter()
+                .find(|f| f.name == *key)
+                .or_else(|| props.resolve(key).map(|(f, _)| f))
+        });
         let atomic = field.is_some_and(|field| field.ty().ends_with("_range") || field.ty() == "geo_point");
         if !atomic && let Some(previous) = old.get_mut(key) {
             merge_source(previous, value, field.map(|f| &f.children));
@@ -86,31 +103,61 @@ pub(super) fn merge_source(current: &mut Value, patch: &Value, properties: Optio
 impl Collection {
     pub(super) async fn snapshots(&self, ids: &[&str]) -> Result<HashMap<String, Snapshot>, Error> {
         let mut snapshots = HashMap::new();
-        if ids.is_empty() { return Ok(snapshots); }
+        if ids.is_empty() {
+            return Ok(snapshots);
+        }
         let body = json!({"ids":ids});
-        let mut response = self.client.send(Method::POST, &target(&self.index, "_mget")?, &[], Body::Json(&body)).await?;
+        let mut response = self
+            .client
+            .send(Method::POST, &target(&self.index, "_mget")?, &[], Body::Json(&body))
+            .await?;
         let first = &response.json["docs"][0]["error"];
         if first["type"] == "illegal_argument_exception"
-            && first["reason"].as_str().is_some_and(|reason| reason.contains("has more than one index associated with it"))
+            && first["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("has more than one index associated with it"))
             && let Some(aliases) = self.client.get_alias(&self.index).await?
-            && let Some((index, definition)) = aliases.as_object().into_iter().flatten().find(|(_, def)| {
-                def["aliases"][&self.index]["is_write_index"] == true
-            })
+            && let Some((index, definition)) = aliases
+                .as_object()
+                .into_iter()
+                .flatten()
+                .find(|(_, def)| def["aliases"][&self.index]["is_write_index"] == true)
         {
             let alias = &definition["aliases"][&self.index];
-            let routing: Vec<_> = alias.get("index_routing").or_else(|| alias.get("routing"))
-                .and_then(Value::as_str).map(|value| ("routing",value)).into_iter().collect();
-            response = self.client.send(Method::POST, &target(index, "_mget")?, &routing, Body::Json(&body)).await?;
+            let routing: Vec<_> = alias
+                .get("index_routing")
+                .or_else(|| alias.get("routing"))
+                .and_then(Value::as_str)
+                .map(|value| ("routing", value))
+                .into_iter()
+                .collect();
+            response = self
+                .client
+                .send(Method::POST, &target(index, "_mget")?, &routing, Body::Json(&body))
+                .await?;
         }
-        let items = response.json["docs"].as_array().filter(|items| items.len() == ids.len())
-            .ok_or(Error::InvalidResponse("patch multi-get item count differs from request"))?;
+        let items = response.json["docs"]
+            .as_array()
+            .filter(|items| items.len() == ids.len())
+            .ok_or(Error::InvalidResponse(
+                "patch multi-get item count differs from request",
+            ))?;
         for (id, item) in ids.iter().copied().zip(items) {
             if !item["error"].is_null() {
-                if !self.require_alias && item["error"]["type"] == "index_not_found_exception" { continue; }
-                let status = item["status"].as_u64().and_then(|n| u16::try_from(n).ok()).unwrap_or(response.status);
+                if !self.require_alias && item["error"]["type"] == "index_not_found_exception" {
+                    continue;
+                }
+                let status = item["status"]
+                    .as_u64()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .unwrap_or(response.status);
                 return Err(engine_error(status, item.clone()));
             }
-            if item["_id"] != id { return Err(Error::InvalidResponse("patch multi-get returned a different document ID")); }
+            if item["_id"] != id {
+                return Err(Error::InvalidResponse(
+                    "patch multi-get returned a different document ID",
+                ));
+            }
             let snapshot = match item["found"].as_bool() {
                 Some(false) => Snapshot::Missing,
                 Some(true) => {
@@ -118,11 +165,21 @@ impl Collection {
                         engine_error(400, json!({"type":"illegal_argument_exception","reason":format!("Cannot patch document '{id}' without _source.")}))
                     })?;
                     let revision = Revision {
-                        sequence_number: item["_seq_no"].as_u64().ok_or(Error::InvalidResponse("missing patch sequence number"))?,
-                        primary_term: item["_primary_term"].as_u64().ok_or(Error::InvalidResponse("missing patch primary term"))?,
+                        sequence_number: item["_seq_no"]
+                            .as_u64()
+                            .ok_or(Error::InvalidResponse("missing patch sequence number"))?,
+                        primary_term: item["_primary_term"]
+                            .as_u64()
+                            .ok_or(Error::InvalidResponse("missing patch primary term"))?,
                     };
-                    let index = item["_index"].as_str().ok_or(Error::InvalidResponse("missing patch write index"))?;
-                    Snapshot::Found { source: source.clone(), revision, index: index.into() }
+                    let index = item["_index"]
+                        .as_str()
+                        .ok_or(Error::InvalidResponse("missing patch write index"))?;
+                    Snapshot::Found {
+                        source: source.clone(),
+                        revision,
+                        index: index.into(),
+                    }
                 }
                 None => return Err(Error::InvalidResponse("missing patch multi-get found flag")),
             };

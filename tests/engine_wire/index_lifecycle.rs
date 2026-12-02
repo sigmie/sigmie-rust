@@ -7,20 +7,37 @@ use crate::loopback::{Request, fixture, serve_requests};
 
 #[tokio::test]
 async fn named_index_validates_every_alias_target_before_deletion() {
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (200, ""), (200, r#"{"a":{"aliases":{"catalog":{}}},"b":{"aliases":{"catalog":{}}}}"#),
-        (200, r#"{"acknowledged":true}"#), (200, r#"{"acknowledged":true}"#),
-        (200, r#"{"a":{"aliases":{"catalog":{}}},"z":{"aliases":{"unrelated":{}}}}"#),
-    ]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, ""),
+            (
+                200,
+                r#"{"a":{"aliases":{"catalog":{}}},"b":{"aliases":{"catalog":{}}}}"#,
+            ),
+            (200, r#"{"acknowledged":true}"#),
+            (200, r#"{"acknowledged":true}"#),
+            (
+                200,
+                r#"{"a":{"aliases":{"catalog":{}}},"z":{"aliases":{"unrelated":{}}}}"#,
+            ),
+        ],
+    );
     let index = sigmie::SigmieIndex::new(client, "catalog", sigmie::search::Properties::default()).unwrap();
     assert!(index.exists().await.unwrap());
     index.delete().await.unwrap();
     assert!(matches!(index.delete().await, Err(Error::InvalidResponse(_))));
     let requests = server.join().unwrap();
-    assert_eq!(requests.iter().map(|r| r.line.as_str()).collect::<Vec<_>>(), [
-        "HEAD /catalog HTTP/1.1", "GET /catalog HTTP/1.1",
-        "DELETE /a HTTP/1.1", "DELETE /b HTTP/1.1", "GET /catalog HTTP/1.1",
-    ]);
+    assert_eq!(
+        requests.iter().map(|r| r.line.as_str()).collect::<Vec<_>>(),
+        [
+            "HEAD /catalog HTTP/1.1",
+            "GET /catalog HTTP/1.1",
+            "DELETE /a HTTP/1.1",
+            "DELETE /b HTTP/1.1",
+            "GET /catalog HTTP/1.1",
+        ]
+    );
 }
 
 #[tokio::test]
@@ -124,10 +141,7 @@ async fn test_a_rollover_with_unmet_conditions_returns_its_status() {
         .unwrap();
     assert_eq!(result["rolled_over"], false);
     assert_eq!(result["new_index"], "rollover-000002");
-    assert_eq!(
-        server.join().unwrap()[0].line,
-        "POST /rollover/_rollover HTTP/1.1"
-    );
+    assert_eq!(server.join().unwrap()[0].line, "POST /rollover/_rollover HTTP/1.1");
 }
 
 fn packed_update() -> Value {
@@ -187,7 +201,10 @@ async fn lifecycle_terminal_task_failure_reports_unblock_failure() {
     let (client, server) = fixture(
         Engine::Elasticsearch,
         &[
-            (200, r#"{"completed":true,"response":{"failures":[{"status":400,"cause":{"type":"mapper_parsing_exception"}}],"timed_out":false}}"#),
+            (
+                200,
+                r#"{"completed":true,"response":{"failures":[{"status":400,"cause":{"type":"mapper_parsing_exception"}}],"timed_out":false}}"#,
+            ),
             (200, &source),
             (403, r#"{"error":{"type":"security_exception"}}"#),
         ],
@@ -221,13 +238,19 @@ async fn lifecycle_missing_or_malformed_task_leaves_source_blocked() {
         ],
     );
     let task = sigmie::engine::IndexUpdateTask::unpack(client.clone(), &packed_update()).unwrap();
-    assert!(matches!(sigmie::engine::IndexUpdateTask::unpack(client, &json!({})), Err(Error::InvalidInput(_))));
+    assert!(matches!(
+        sigmie::engine::IndexUpdateTask::unpack(client, &json!({})),
+        Err(Error::InvalidInput(_))
+    ));
     assert_eq!(task.is_completed().await.unwrap_err().status(), Some(404));
     assert!(matches!(task.is_completed().await, Err(Error::InvalidResponse(_))));
     assert_eq!(task.wait_and_finish(3).await.err().unwrap().status(), Some(403));
     let requests = server.join().unwrap();
     assert_eq!(requests[0].line, "GET /_tasks/node%3A1 HTTP/1.1");
-    assert_eq!(requests[3].line, "GET /_tasks/node%3A1?wait_for_completion=true&timeout=1s HTTP/1.1");
+    assert_eq!(
+        requests[3].line,
+        "GET /_tasks/node%3A1?wait_for_completion=true&timeout=1s HTTP/1.1"
+    );
 }
 
 #[tokio::test]
@@ -243,7 +266,10 @@ async fn lifecycle_create_if_absent_resolves_alias_creation_races() {
         }
         responses.push((200, existing));
         let (client, server) = fixture(Engine::Elasticsearch, &responses);
-        let index = client.create_managed_index_if_absent("movies", &definition).await.unwrap();
+        let index = client
+            .create_managed_index_if_absent("movies", &definition)
+            .await
+            .unwrap();
         assert_eq!(index.metadata().name, "created-elsewhere");
         assert_eq!(server.join().unwrap().len(), responses.len());
     }
@@ -253,17 +279,20 @@ async fn lifecycle_create_if_absent_resolves_alias_creation_races() {
 async fn lifecycle_serverless_rebuild_uses_nested_refresh_without_shard_counts() {
     // IndexAddressedTest::test_audit_serverless_rebuild_does_not_restore_replicas
     // IndexAddressedTest::test_audit_rebuild_uses_nested_refresh_configuration
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (404, "{}"),
-        (404, ""),
-        (200, "{}"),
-        (200, r#"{"acknowledged":true}"#),
-    ]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[(404, "{}"), (404, ""), (200, "{}"), (200, r#"{"acknowledged":true}"#)],
+    );
     let definition = sigmie::engine::IndexDefinition::new(
         &json!({"index":{"number_of_replicas":"2","number_of_shards":1,"refresh_interval":"4s"}}),
         &json!({}),
-    ).unwrap();
-    let rebuild = client.with_serverless().start_rebuild("movies", &definition).await.unwrap();
+    )
+    .unwrap();
+    let rebuild = client
+        .with_serverless()
+        .start_rebuild("movies", &definition)
+        .await
+        .unwrap();
     let requests = server.join().unwrap();
     assert_eq!(requests[3].line, format!("PUT /{} HTTP/1.1", rebuild.name()));
     let body = requests[3].json();
@@ -287,34 +316,56 @@ async fn lifecycle_wait_retries_real_engine_timeout_statuses_and_promotes_on_las
     let live = r#"{"dest":{"aliases":{"movies":{}},"mappings":{},"settings":{}}}"#;
     let ack = r#"{"acknowledged":true}"#;
     for (engine, timeout) in [(Engine::Elasticsearch, 429), (Engine::OpenSearch, 500)] {
-        let (client, server) = fixture(engine, &[
-            (200, old),
-            (timeout, r#"{"error":{"type":"timeout_exception"}}"#),
-            (200, r#"{"completed":true,"response":{"failures":[],"timed_out":false,"updated":0}}"#),
-            (200, old),
-            (200, ack),
-            (200, old),
-            (200, &locked),
-            (200, ack),
-            (200, &retired),
-            (200, ack),
-            (200, live),
-        ]);
+        let (client, server) = fixture(
+            engine,
+            &[
+                (200, old),
+                (timeout, r#"{"error":{"type":"timeout_exception"}}"#),
+                (
+                    200,
+                    r#"{"completed":true,"response":{"failures":[],"timed_out":false,"updated":0}}"#,
+                ),
+                (200, old),
+                (200, ack),
+                (200, old),
+                (200, &locked),
+                (200, ack),
+                (200, &retired),
+                (200, ack),
+                (200, live),
+            ],
+        );
         let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed_update()).unwrap();
         assert_eq!(task.wait_and_finish(2).await.unwrap().metadata().name, "dest");
         let requests = server.join().unwrap();
-        let task_requests = requests.iter().filter(|request| request.line.starts_with("GET /_tasks")).collect::<Vec<_>>();
+        let task_requests = requests
+            .iter()
+            .filter(|request| request.line.starts_with("GET /_tasks"))
+            .collect::<Vec<_>>();
         assert_eq!(task_requests.len(), 2);
-        assert!(task_requests.iter().all(|request| request.line.contains("wait_for_completion=true&timeout=1s")));
-        let actions = requests.iter().filter(|request| request.line == "POST /_aliases HTTP/1.1")
-            .map(Request::json).collect::<Vec<_>>();
+        assert!(
+            task_requests
+                .iter()
+                .all(|request| request.line.contains("wait_for_completion=true&timeout=1s"))
+        );
+        let actions = requests
+            .iter()
+            .filter(|request| request.line == "POST /_aliases HTTP/1.1")
+            .map(Request::json)
+            .collect::<Vec<_>>();
         assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0]["actions"][0]["remove"], json!({"index":"source","alias":"movies","must_exist":true}));
+        assert_eq!(
+            actions[0]["actions"][0]["remove"],
+            json!({"index":"source","alias":"movies","must_exist":true})
+        );
         assert_eq!(actions[0]["actions"][1]["remove"]["alias"], owner);
-        assert_eq!(actions[0]["actions"][3]["add"], json!({
-            "index":"dest","alias":"movies","is_write_index":true,
-            "filter":{"term":{"serial":u64::MAX}},
-        }));
+        assert_eq!(
+            actions[0]["actions"][3]["add"],
+            json!({
+                "index":"dest","alias":"movies","is_write_index":true,
+                "filter":{"term":{"serial":u64::MAX}},
+            })
+        );
     }
 }
 
@@ -322,12 +373,18 @@ async fn lifecycle_wait_retries_real_engine_timeout_statuses_and_promotes_on_las
 async fn lifecycle_settings_must_be_acknowledged_before_cutover() {
     // IndexAddressedTest::test_update_does_not_promote_an_index_when_settings_are_unacknowledged
     let old = r#"{"source":{"aliases":{"movies":{}}}}"#;
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (200, old),
-        (200, r#"{"completed":true,"response":{"failures":[],"timed_out":false}}"#),
-        (200, old),
-        (200, "{}"),
-    ]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, old),
+            (
+                200,
+                r#"{"completed":true,"response":{"failures":[],"timed_out":false}}"#,
+            ),
+            (200, old),
+            (200, "{}"),
+        ],
+    );
     let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed_update()).unwrap();
     assert!(matches!(task.finish().await, Err(Error::Engine(_))));
     assert_eq!(server.join().unwrap()[3].line, "PUT /dest/_settings HTTP/1.1");
@@ -356,7 +413,8 @@ fn lifecycle_index_definition_matches_normalized_settings_and_mapping() {
             "index.routing.allocation.include._tier_preference":["data_hot","data_content"],
         }),
         &mappings,
-    ).unwrap();
+    )
+    .unwrap();
     assert_eq!(definition.settings()["number_of_replicas"], 0);
     assert!(!definition.settings().contains_key("creation_date_string"));
     assert!(!definition.settings().contains_key("version.created"));
@@ -400,23 +458,25 @@ async fn lifecycle_resolves_one_index_by_its_physical_response_key() {
 async fn lifecycle_alias_creation_requires_acknowledgement() {
     // IndexAddressedTest::test_audit_alias_creation_rejects_missing_acknowledgement
     let (client, server) = fixture(Engine::Elasticsearch, &[(200, "{}")]);
-    assert!(matches!(client.create_alias("source", "movies").await, Err(Error::Engine(_))));
+    assert!(matches!(
+        client.create_alias("source", "movies").await,
+        Err(Error::Engine(_))
+    ));
     assert_eq!(server.join().unwrap()[0].line, "PUT /source/_alias/movies HTTP/1.1");
 }
 
 #[tokio::test]
 async fn lifecycle_bulk_creation_keeps_required_replicas() {
     // IndexAddressedTest::test_bulk_index_creation_respects_required_active_shard_copies
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (404, "{}"),
-        (404, ""),
-        (200, "{}"),
-        (200, r#"{"acknowledged":true}"#),
-    ]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[(404, "{}"), (404, ""), (200, "{}"), (200, r#"{"acknowledged":true}"#)],
+    );
     let definition = sigmie::engine::IndexDefinition::new(
         &json!({"index":{"number_of_replicas":2,"write":{"wait_for_active_shards":"2"}}}),
         &json!({}),
-    ).unwrap();
+    )
+    .unwrap();
     client.start_rebuild("movies", &definition).await.unwrap();
     let requests = server.join().unwrap();
     assert_eq!(requests[3].json()["settings"]["number_of_replicas"], 2);
@@ -427,8 +487,14 @@ async fn lifecycle_async_copy_requires_a_task_id() {
     // IndexAddressedTest::test_starting_an_update_requires_a_reindex_task_id
     let (client, server) = fixture(Engine::Elasticsearch, &[(200, "{}")]);
     let body = json!({"source":{"index":"source"},"dest":{"index":"dest"}});
-    assert!(matches!(client.reindex(&body, false).await, Err(Error::InvalidResponse(_))));
-    assert_eq!(server.join().unwrap()[0].line, "POST /_reindex?wait_for_completion=false HTTP/1.1");
+    assert!(matches!(
+        client.reindex(&body, false).await,
+        Err(Error::InvalidResponse(_))
+    ));
+    assert_eq!(
+        server.join().unwrap()[0].line,
+        "POST /_reindex?wait_for_completion=false HTTP/1.1"
+    );
 }
 
 #[tokio::test]
@@ -438,7 +504,11 @@ async fn rebuild_resume_orders_creation_dates_and_abort_checks_acknowledgement()
     // IndexAddressedTest::test_abort_succeeds_when_the_rebuild_index_is_already_missing
     let row = |name: &str, created: &str| {
         let hash = ring::digest::digest(&ring::digest::SHA256, name.as_bytes());
-        let hash = hash.as_ref().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let hash = hash
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
         let pending = format!(".sigmie-rebuild-pending-{hash}");
         json!({
             "aliases":{pending:{"is_hidden":true}},
@@ -449,17 +519,24 @@ async fn rebuild_resume_orders_creation_dates_and_abort_checks_acknowledgement()
     let earlier = "movies_20241103015959000000";
     let later = "movies_20241103010000000000";
     let pending = json!({earlier:row(earlier,"1730613599000"),later:row(later,"1730613600000")}).to_string();
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (200,&pending), (200,r#"{"acknowledged":false}"#),
-        (404,r#"{"error":{"type":"index_not_found_exception"}}"#),
-    ]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, &pending),
+            (200, r#"{"acknowledged":false}"#),
+            (404, r#"{"error":{"type":"index_not_found_exception"}}"#),
+        ],
+    );
     let rebuild = client.rebuilding("movies").await.unwrap().unwrap();
     assert_eq!(rebuild.name(), later);
     assert!(rebuild.abort().await.is_err());
     rebuild.abort().await.unwrap();
 
     let requests = server.join().unwrap();
-    assert_eq!(requests[0].line, "GET /movies_*?expand_wildcards=open%2Chidden&allow_no_indices=true HTTP/1.1");
+    assert_eq!(
+        requests[0].line,
+        "GET /movies_*?expand_wildcards=open%2Chidden&allow_no_indices=true HTTP/1.1"
+    );
     assert_eq!(requests[1].line, "POST /_aliases HTTP/1.1");
     assert_eq!(requests[2].line, requests[1].line);
     assert_eq!(requests[2].json()["actions"][0]["remove"]["index"], later);
@@ -469,12 +546,19 @@ async fn rebuild_resume_orders_creation_dates_and_abort_checks_acknowledgement()
 async fn write_blocks_and_deletes_require_engine_acknowledgements() {
     // IndexAddressedTest::test_disabling_writes_requires_acknowledgement_by_all_shards
     // HttpAddressedTest::test_delete_reports_unacknowledged_deletion
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (200,r#"{"acknowledged":true,"shards_acknowledged":false,"indices":[{"name":"source","blocked":true}]}"#),
-        (200,r#"{"acknowledged":false,"shards_acknowledged":true}"#),
-        (200,r#"{"acknowledged":true,"shards_acknowledged":true}"#),
-        (200,r#"{"acknowledged":true}"#), (200,r#"{"acknowledged":false}"#),
-    ]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (
+                200,
+                r#"{"acknowledged":true,"shards_acknowledged":false,"indices":[{"name":"source","blocked":true}]}"#,
+            ),
+            (200, r#"{"acknowledged":false,"shards_acknowledged":true}"#),
+            (200, r#"{"acknowledged":true,"shards_acknowledged":true}"#),
+            (200, r#"{"acknowledged":true}"#),
+            (200, r#"{"acknowledged":false}"#),
+        ],
+    );
     assert!(client.block_writes("source").await.is_err());
     assert!(client.block_writes("source").await.is_err());
     client.block_writes("source").await.unwrap();
@@ -492,13 +576,32 @@ async fn write_blocks_and_deletes_require_engine_acknowledgements() {
 async fn create_if_absent_rejects_an_occupied_physical_name_and_propagates_permissions() {
     // IndexAddressedTest::test_create_if_not_exists_propagates_permission_errors
     // IndexAddressedTest::test_create_if_not_exists_reports_a_conflicting_physical_index
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (403,r#"{"error":{"type":"security_exception"}}"#),
-        (200,r#"{"01":{"aliases":{},"mappings":{},"settings":{}}}"#),
-    ]);
-    let definition = sigmie::engine::IndexDefinition::new(&json!({}),&json!({})).unwrap();
-    assert_eq!(client.create_managed_index_if_absent("movies", &definition).await.err().unwrap().status(), Some(403));
-    assert!(client.create_managed_index_if_absent("01", &definition).await.err().unwrap().to_string().contains("physical index"));
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (403, r#"{"error":{"type":"security_exception"}}"#),
+            (200, r#"{"01":{"aliases":{},"mappings":{},"settings":{}}}"#),
+        ],
+    );
+    let definition = sigmie::engine::IndexDefinition::new(&json!({}), &json!({})).unwrap();
+    assert_eq!(
+        client
+            .create_managed_index_if_absent("movies", &definition)
+            .await
+            .err()
+            .unwrap()
+            .status(),
+        Some(403)
+    );
+    assert!(
+        client
+            .create_managed_index_if_absent("01", &definition)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("physical index")
+    );
     let requests = server.join().unwrap();
     assert_eq!(requests[0].line, "GET /movies HTTP/1.1");
     assert_eq!(requests[1].line, "GET /01 HTTP/1.1");
@@ -508,17 +611,29 @@ async fn create_if_absent_rejects_an_occupied_physical_name_and_propagates_permi
 async fn physical_index_deletion_deduplicates_an_alias_and_its_target() {
     // HttpAddressedTest::test_deleting_an_alias_and_its_physical_index_deletes_once
     let row = r#"{"movies_2026":{"aliases":{"movies":{}},"mappings":{},"settings":{}}}"#;
-    let (client,server) = fixture(Engine::Elasticsearch,&[(200,row),(200,row),(200,r#"{"acknowledged":true}"#)]);
-    client.delete_indices(&["movies","movies_2026"]).await.unwrap();
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[(200, row), (200, row), (200, r#"{"acknowledged":true}"#)],
+    );
+    client.delete_indices(&["movies", "movies_2026"]).await.unwrap();
     let requests = server.join().unwrap();
-    assert_eq!(requests.iter().map(|request| request.line.as_str()).collect::<Vec<_>>(), [
-        "GET /movies HTTP/1.1","GET /movies_2026 HTTP/1.1","DELETE /movies_2026 HTTP/1.1"
-    ]);
+    assert_eq!(
+        requests.iter().map(|request| request.line.as_str()).collect::<Vec<_>>(),
+        [
+            "GET /movies HTTP/1.1",
+            "GET /movies_2026 HTTP/1.1",
+            "DELETE /movies_2026 HTTP/1.1"
+        ]
+    );
 }
 
 fn marker(prefix: &str, name: &str) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256,name.as_bytes());
-    let hash=digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let digest = ring::digest::digest(&ring::digest::SHA256, name.as_bytes());
+    let hash = digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     format!(".sigmie-{prefix}-{hash}")
 }
 
@@ -539,34 +654,49 @@ async fn incomplete_or_failed_tasks_keep_the_source_alias_and_restore_writes_whe
     // IndexUpdateTest::test_task_polling_surfaces_async_reindex_failures_and_restores_writes
     // IndexUpdateTest::test_lifecycle_failed_async_result_keeps_source_live_and_writable
     let old = r#"{"source":{"aliases":{"movies":{}}}}"#;
-    let (client,server) = fixture(Engine::Elasticsearch,&[(200,old),(200,r#"{"completed":false}"#)]);
-    let mut missing_task=packed_update();
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200, old), (200, r#"{"completed":false}"#)]);
+    let mut missing_task = packed_update();
     missing_task.as_object_mut().unwrap().remove("task");
-    assert!(matches!(sigmie::engine::IndexUpdateTask::unpack(client.clone(),&missing_task),Err(Error::InvalidInput(_))));
-    let task=sigmie::engine::IndexUpdateTask::unpack(client,&packed_update()).unwrap();
+    assert!(matches!(
+        sigmie::engine::IndexUpdateTask::unpack(client.clone(), &missing_task),
+        Err(Error::InvalidInput(_))
+    ));
+    let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed_update()).unwrap();
     assert!(task.finish().await.err().unwrap().to_string().contains("still running"));
-    assert_eq!(server.join().unwrap().len(),2);
+    assert_eq!(server.join().unwrap().len(), 2);
 
-    let owner=marker("update-source","dest");
-    let marked=json!({"source":{"aliases":{owner.clone():{"is_hidden":true}}}}).to_string();
+    let owner = marker("update-source", "dest");
+    let marked = json!({"source":{"aliases":{owner.clone():{"is_hidden":true}}}}).to_string();
     for result in [
         json!({"failures":[{"cause":{"type":"mapper_parsing_exception"}}]}),
         json!({"failures":[],"canceled":"by user request"}),
         json!({"failures":[],"updated":1}),
     ] {
-        let reply=json!({"completed":true,"response":result}).to_string();
-        let (client,server)=fixture(Engine::Elasticsearch,&[
-            (200,old),(200,&reply),(200,&marked),
-            (200,r#"{"acknowledged":true}"#),(200,r#"{"acknowledged":true}"#),
-            (200,old),
-        ]);
-        let task=sigmie::engine::IndexUpdateTask::unpack(client.clone(),&packed_update()).unwrap();
+        let reply = json!({"completed":true,"response":result}).to_string();
+        let (client, server) = fixture(
+            Engine::Elasticsearch,
+            &[
+                (200, old),
+                (200, &reply),
+                (200, &marked),
+                (200, r#"{"acknowledged":true}"#),
+                (200, r#"{"acknowledged":true}"#),
+                (200, old),
+            ],
+        );
+        let task = sigmie::engine::IndexUpdateTask::unpack(client.clone(), &packed_update()).unwrap();
         assert!(task.finish().await.is_err());
-        assert_eq!(client.resolve_index("movies").await.unwrap().unwrap().name,"source");
-        let requests=server.join().unwrap();
-        assert_eq!(requests[3].line,format!("PUT /{owner}/_settings HTTP/1.1"));
-        assert_eq!(requests[3].json(),json!({"index":{"blocks.write":false}}));
-        assert!(requests[4].json()["actions"].as_array().unwrap().iter().all(|action| action["remove"].is_object()));
+        assert_eq!(client.resolve_index("movies").await.unwrap().unwrap().name, "source");
+        let requests = server.join().unwrap();
+        assert_eq!(requests[3].line, format!("PUT /{owner}/_settings HTTP/1.1"));
+        assert_eq!(requests[3].json(), json!({"index":{"blocks.write":false}}));
+        assert!(
+            requests[4].json()["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|action| action["remove"].is_object())
+        );
         assert!(!requests.iter().any(|request| request.line.starts_with("DELETE ")));
     }
 }
@@ -576,20 +706,30 @@ async fn pending_rebuild_rejects_changed_sources_or_incompatible_filters() {
     // IndexAddressedTest::test_cutover_refuses_an_unexpected_alias_target
     // IndexAddressedTest::test_rebuild_rejects_source_indices_with_different_alias_filters
     // IndexUpdateTest::test_lifecycle_rebuild_rejects_a_swap_that_lost_its_source
-    let pending = pending_rebuild(&["one","two"]);
+    let pending = pending_rebuild(&["one", "two"]);
     let sources = r#"{"one":{"aliases":{"movies":{}}},"two":{"aliases":{"movies":{}}}}"#;
-    for (response,expected,extra) in [
-        (r#"{"one":{"aliases":{"movies":{}}}}"#,"changed before cutover",false),
-        (r#"{"one":{"aliases":{"movies":{}}},"two":{"aliases":{"movies":{}}},"additional":{"aliases":{"movies":{}}}}"#,"changed before cutover",false),
-        (r#"{"one":{"aliases":{"movies":{"filter":{"term":{"year":1999}}}}},"two":{"aliases":{"movies":{"filter":{"term":{"year":2003}}}}}}"#,"different alias filters",true),
+    for (response, expected, extra) in [
+        (r#"{"one":{"aliases":{"movies":{}}}}"#, "changed before cutover", false),
+        (
+            r#"{"one":{"aliases":{"movies":{}}},"two":{"aliases":{"movies":{}}},"additional":{"aliases":{"movies":{}}}}"#,
+            "changed before cutover",
+            false,
+        ),
+        (
+            r#"{"one":{"aliases":{"movies":{"filter":{"term":{"year":1999}}}}},"two":{"aliases":{"movies":{"filter":{"term":{"year":2003}}}}}}"#,
+            "different alias filters",
+            true,
+        ),
     ] {
-        let mut replies=vec![(200,pending.as_str()),(200,response),(200,response)];
-        if extra { replies.push((200,sources)); }
-        let (client,server)=fixture(Engine::Elasticsearch,&replies);
-        let rebuild=client.rebuilding("movies").await.unwrap().unwrap();
-        let error=rebuild.finish(0).await.err().unwrap();
-        assert!(error.to_string().contains(expected),"{error}");
-        let requests=server.join().unwrap();
+        let mut replies = vec![(200, pending.as_str()), (200, response), (200, response)];
+        if extra {
+            replies.push((200, sources));
+        }
+        let (client, server) = fixture(Engine::Elasticsearch, &replies);
+        let rebuild = client.rebuilding("movies").await.unwrap().unwrap();
+        let error = rebuild.finish(0).await.err().unwrap();
+        assert!(error.to_string().contains(expected), "{error}");
+        let requests = server.join().unwrap();
         assert!(requests.iter().all(|request| request.line.starts_with("GET ")));
     }
 }
@@ -600,31 +740,49 @@ async fn rebuild_compares_numeric_targets_as_strings_and_moves_equal_filters_ato
     // IndexUpdateTest::test_lifecycle_rebuild_compares_numeric_index_names_as_strings
     // IndexUpdateTest::test_lifecycle_rebuild_restores_configured_refresh_interval
     const TARGET: &str = "movies_20241103015959000000";
-    let pending=pending_rebuild(&["01","1"]);
-    let aliases=r#"{"01":{"aliases":{"movies":{"filter":{"range":{"price":{"gt":10,"lt":50}}}}}},"1":{"aliases":{"movies":{"filter":{"range":{"price":{"lt":50,"gt":10}}}}}}}"#;
-    let found=r#"{"01":{"aliases":{"movies":{}}},"1":{"aliases":{"movies":{}}}}"#;
-    let retained=marker("retired",TARGET);
-    let first=json!({"01":{"aliases":{retained.clone():{}}}}).to_string();
-    let second=json!({"1":{"aliases":{retained:{}}}}).to_string();
-    let live=json!({TARGET:{"aliases":{"movies":{}},"settings":{"index":{"refresh_interval":"30s"}},"mappings":{}}}).to_string();
-    let ack=r#"{"acknowledged":true}"#;
-    let (client,server)=fixture(Engine::Elasticsearch,&[
-        (200,&pending),(200,aliases),(200,aliases),(200,found),
-        (200,"{}"),(200,r#"{"count":0}"#),(200,ack),
-        (200,aliases),(200,found),(200,ack),
-        (200,&first),(200,ack),(200,&second),(200,ack),(200,&live),
-    ]);
-    let rebuild=client.rebuilding("movies").await.unwrap().unwrap();
-    let index=rebuild.finish(0).await.unwrap();
-    assert_eq!(index.metadata().name,TARGET);
-    let requests=server.join().unwrap();
-    assert_eq!(requests[6].json()["refresh_interval"],"30s");
-    let actions=requests[9].json();
-    assert_eq!(actions["actions"][0]["remove"]["index"],"01");
-    assert_eq!(actions["actions"][1]["remove"]["index"],"1");
-    assert_eq!(actions["actions"][3]["add"]["filter"],json!({"range":{"price":{"gt":10,"lt":50}}}));
-    assert_eq!(requests[11].line,"DELETE /01 HTTP/1.1");
-    assert_eq!(requests[13].line,"DELETE /1 HTTP/1.1");
+    let pending = pending_rebuild(&["01", "1"]);
+    let aliases = r#"{"01":{"aliases":{"movies":{"filter":{"range":{"price":{"gt":10,"lt":50}}}}}},"1":{"aliases":{"movies":{"filter":{"range":{"price":{"lt":50,"gt":10}}}}}}}"#;
+    let found = r#"{"01":{"aliases":{"movies":{}}},"1":{"aliases":{"movies":{}}}}"#;
+    let retained = marker("retired", TARGET);
+    let first = json!({"01":{"aliases":{retained.clone():{}}}}).to_string();
+    let second = json!({"1":{"aliases":{retained:{}}}}).to_string();
+    let live = json!({TARGET:{"aliases":{"movies":{}},"settings":{"index":{"refresh_interval":"30s"}},"mappings":{}}})
+        .to_string();
+    let ack = r#"{"acknowledged":true}"#;
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, &pending),
+            (200, aliases),
+            (200, aliases),
+            (200, found),
+            (200, "{}"),
+            (200, r#"{"count":0}"#),
+            (200, ack),
+            (200, aliases),
+            (200, found),
+            (200, ack),
+            (200, &first),
+            (200, ack),
+            (200, &second),
+            (200, ack),
+            (200, &live),
+        ],
+    );
+    let rebuild = client.rebuilding("movies").await.unwrap().unwrap();
+    let index = rebuild.finish(0).await.unwrap();
+    assert_eq!(index.metadata().name, TARGET);
+    let requests = server.join().unwrap();
+    assert_eq!(requests[6].json()["refresh_interval"], "30s");
+    let actions = requests[9].json();
+    assert_eq!(actions["actions"][0]["remove"]["index"], "01");
+    assert_eq!(actions["actions"][1]["remove"]["index"], "1");
+    assert_eq!(
+        actions["actions"][3]["add"]["filter"],
+        json!({"range":{"price":{"gt":10,"lt":50}}})
+    );
+    assert_eq!(requests[11].line, "DELETE /01 HTTP/1.1");
+    assert_eq!(requests[13].line, "DELETE /1 HTTP/1.1");
 }
 
 #[tokio::test]
@@ -632,42 +790,71 @@ async fn rebuild_abort_retries_its_owned_index_and_keeps_fill_failures() {
     // IndexUpdateTest::test_lifecycle_abort_can_retry_a_failed_delete
     // IndexUpdateTest::test_lifecycle_rebuild_reports_the_fill_error_if_abort_fails
     // IndexUpdateTest::test_lifecycle_rebuild_preserves_builder_after_failed_creation
-    let name="movies_20241103015959000000";
-    let pending=pending_rebuild(&[]);
-    let marked=json!({name:{"aliases":{(marker("rebuild-aborted",name)):{"is_hidden":true}}}}).to_string();
-    let (client,server)=fixture(Engine::Elasticsearch,&[
-        (200,&pending),(200,r#"{"acknowledged":true}"#),(200,&marked),
-        (200,r#"{"acknowledged":false}"#),
-        (404,r#"{"error":{"type":"aliases_not_found_exception"}}"#),
-        (200,&marked),(200,r#"{"acknowledged":true}"#),
-    ]);
-    let rebuild=client.rebuilding("movies").await.unwrap().unwrap();
+    let name = "movies_20241103015959000000";
+    let pending = pending_rebuild(&[]);
+    let marked = json!({name:{"aliases":{(marker("rebuild-aborted",name)):{"is_hidden":true}}}}).to_string();
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, &pending),
+            (200, r#"{"acknowledged":true}"#),
+            (200, &marked),
+            (200, r#"{"acknowledged":false}"#),
+            (404, r#"{"error":{"type":"aliases_not_found_exception"}}"#),
+            (200, &marked),
+            (200, r#"{"acknowledged":true}"#),
+        ],
+    );
+    let rebuild = client.rebuilding("movies").await.unwrap().unwrap();
     assert!(rebuild.abort().await.is_err());
     rebuild.abort().await.unwrap();
-    let requests=server.join().unwrap();
-    assert_eq!(requests[3].line,format!("DELETE /{name} HTTP/1.1"));
-    assert_eq!(requests[6].line,requests[3].line);
+    let requests = server.join().unwrap();
+    assert_eq!(requests[3].line, format!("DELETE /{name} HTTP/1.1"));
+    assert_eq!(requests[6].line, requests[3].line);
 
-    let definition=sigmie::engine::IndexDefinition::new(&json!({"number_of_replicas":1,"refresh_interval":"30s"}),&json!({})).unwrap();
-    let (client,server)=fixture(Engine::Elasticsearch,&[
-        (404,"{}"),(404,""),(200,"{}"),
-        (403,r#"{"error":{"type":"security_exception"}}"#),
-    ]);
-    assert_eq!(client.start_rebuild("movies",&definition).await.err().unwrap().status(),Some(403));
-    assert_eq!(definition.settings()["number_of_replicas"],1);
-    assert_eq!(definition.settings()["refresh_interval"],"30s");
-    assert_eq!(server.join().unwrap().len(),4);
+    let definition =
+        sigmie::engine::IndexDefinition::new(&json!({"number_of_replicas":1,"refresh_interval":"30s"}), &json!({}))
+            .unwrap();
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (404, "{}"),
+            (404, ""),
+            (200, "{}"),
+            (403, r#"{"error":{"type":"security_exception"}}"#),
+        ],
+    );
+    assert_eq!(
+        client
+            .start_rebuild("movies", &definition)
+            .await
+            .err()
+            .unwrap()
+            .status(),
+        Some(403)
+    );
+    assert_eq!(definition.settings()["number_of_replicas"], 1);
+    assert_eq!(definition.settings()["refresh_interval"], "30s");
+    assert_eq!(server.join().unwrap().len(), 4);
 
-    let (client,server)=fixture(Engine::Elasticsearch,&[
-        (404,"{}"),(404,""),(200,"{}"),(200,r#"{"acknowledged":true}"#),
-        (403,r#"{"error":{"type":"security_exception"}}"#),
-    ]);
-    let result=client.rebuild_index("movies",&definition,0,|_| async {
-        Err::<(),_>(Error::Validation("could not fill the index".into()))
-    }).await;
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (404, "{}"),
+            (404, ""),
+            (200, "{}"),
+            (200, r#"{"acknowledged":true}"#),
+            (403, r#"{"error":{"type":"security_exception"}}"#),
+        ],
+    );
+    let result = client
+        .rebuild_index("movies", &definition, 0, |_| async {
+            Err::<(), _>(Error::Validation("could not fill the index".into()))
+        })
+        .await;
     assert!(matches!(result,Err(Error::LifecycleRecovery {cause,recovery})
         if cause.to_string()=="could not fill the index" && recovery.status()==Some(403)));
-    assert_eq!(server.join().unwrap().len(),5);
+    assert_eq!(server.join().unwrap().len(), 5);
 }
 
 #[tokio::test]
@@ -676,17 +863,20 @@ async fn explicit_cleanup_handles_many_long_names_and_a_removed_index() {
     // ApiAssertionsExampleTest::test_cleanup_tolerates_an_index_removed_after_listing
     let prefix = format!("long-{}", "a".repeat(220));
     let names = (0..24).map(|pos| format!("{prefix}-{pos:02}")).collect::<Vec<_>>();
-    let definitions = names.iter().map(|name| json!({name:{"aliases":{},"settings":{},"mappings":{}}}).to_string()).collect::<Vec<_>>();
-    let mut replies = definitions.iter().map(|row| (200,row.as_str())).collect::<Vec<_>>();
-    replies.push((404,r#"{"error":{"type":"index_not_found_exception"}}"#));
-    replies.extend((1..24).map(|_| (200,r#"{"acknowledged":true}"#)));
-    let (client,server)=fixture(Engine::Elasticsearch,&replies);
-    let params=names.iter().map(String::as_str).collect::<Vec<_>>();
+    let definitions = names
+        .iter()
+        .map(|name| json!({name:{"aliases":{},"settings":{},"mappings":{}}}).to_string())
+        .collect::<Vec<_>>();
+    let mut replies = definitions.iter().map(|row| (200, row.as_str())).collect::<Vec<_>>();
+    replies.push((404, r#"{"error":{"type":"index_not_found_exception"}}"#));
+    replies.extend((1..24).map(|_| (200, r#"{"acknowledged":true}"#)));
+    let (client, server) = fixture(Engine::Elasticsearch, &replies);
+    let params = names.iter().map(String::as_str).collect::<Vec<_>>();
     client.delete_indices(&params).await.unwrap();
-    let requests=server.join().unwrap();
+    let requests = server.join().unwrap();
     assert_eq!(requests.len(), 48);
-    for (name,request) in names.iter().zip(&requests[24..]) {
-        assert_eq!(request.line,format!("DELETE /{name} HTTP/1.1"));
+    for (name, request) in names.iter().zip(&requests[24..]) {
+        assert_eq!(request.line, format!("DELETE /{name} HTTP/1.1"));
     }
 }
 
@@ -694,25 +884,38 @@ async fn explicit_cleanup_handles_many_long_names_and_a_removed_index() {
 async fn resumed_serverless_rebuilds_restore_the_default_interval_without_replicas() {
     // IndexAddressedTest::a_null_replica_count_is_omitted_from_the_settings
     // IndexUpdateTest::serverless_finish_omits_replicas_and_uses_5s_refresh_interval
-    const TARGET:&str="movies_20241103015959000000";
-    let mut pending:Value=serde_json::from_str(&pending_rebuild(&[])).unwrap();
-    let meta=pending[TARGET]["mappings"]["_meta"].as_object_mut().unwrap();
-    meta.insert("rebuild_replicas".into(),Value::Null);
+    const TARGET: &str = "movies_20241103015959000000";
+    let mut pending: Value = serde_json::from_str(&pending_rebuild(&[])).unwrap();
+    let meta = pending[TARGET]["mappings"]["_meta"].as_object_mut().unwrap();
+    meta.insert("rebuild_replicas".into(), Value::Null);
     meta.remove("rebuild_refresh");
-    let pending=pending.to_string();
-    let live=json!({TARGET:{"aliases":{"movies":{}},"mappings":{},"settings":{"index":{"refresh_interval":"5s"}}}}).to_string();
-    let (client,server)=fixture(Engine::Elasticsearch,&[
-        (200,&pending),(404,"{}"),(404,"{}"),
-        (200,"{}"),(200,r#"{"count":0}"#),(200,r#"{"acknowledged":true}"#),
-        (404,"{}"),(200,r#"{"acknowledged":true}"#),(200,&live),
-    ]);
-    let client=client.with_serverless();
-    let pending=client.rebuilding("movies").await.unwrap().unwrap();
-    let live=pending.finish(0).await.unwrap();
-    assert_eq!(live.metadata().get("settings.index.refresh_interval"),Some(&json!("5s")));
-    let requests=server.join().unwrap();
-    let settings=requests[5].json();
-    assert_eq!(settings["refresh_interval"],"5s");
+    let pending = pending.to_string();
+    let live = json!({TARGET:{"aliases":{"movies":{}},"mappings":{},"settings":{"index":{"refresh_interval":"5s"}}}})
+        .to_string();
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, &pending),
+            (404, "{}"),
+            (404, "{}"),
+            (200, "{}"),
+            (200, r#"{"count":0}"#),
+            (200, r#"{"acknowledged":true}"#),
+            (404, "{}"),
+            (200, r#"{"acknowledged":true}"#),
+            (200, &live),
+        ],
+    );
+    let client = client.with_serverless();
+    let pending = client.rebuilding("movies").await.unwrap().unwrap();
+    let live = pending.finish(0).await.unwrap();
+    assert_eq!(
+        live.metadata().get("settings.index.refresh_interval"),
+        Some(&json!("5s"))
+    );
+    let requests = server.join().unwrap();
+    let settings = requests[5].json();
+    assert_eq!(settings["refresh_interval"], "5s");
     assert!(settings.get("number_of_replicas").is_none());
 }
 
@@ -720,73 +923,94 @@ async fn resumed_serverless_rebuilds_restore_the_default_interval_without_replic
 async fn failed_refresh_or_async_submission_restores_owned_source_writes() {
     // IndexUpdateTest::test_lifecycle_update_does_not_copy_after_a_failed_source_refresh
     // IndexUpdateTest::test_lifecycle_async_start_failure_restores_writes_after_refreshing
-    for fail_refresh in [true,false] {
+    for fail_refresh in [true, false] {
         let mut destination = String::new();
         let mut owner = String::new();
         let mut blocked = false;
         let mut refreshed = false;
-        let (endpoint,server)=serve_requests(if fail_refresh {12} else {13},move |request| {
+        let (endpoint, server) = serve_requests(if fail_refresh { 12 } else { 13 }, move |request| {
             let raw = request.line.split_whitespace().collect::<Vec<_>>();
-            let (method,path)=(raw[0],raw[1].split('?').next().unwrap());
-            let mut status=200;
-            let response = match (method,path) {
-                ("GET","/movies") => {
-                    let aliases = if owner.is_empty() || !blocked {json!({"movies":{}})} else {json!({"movies":{},owner.clone():{"is_hidden":true}})};
+            let (method, path) = (raw[0], raw[1].split('?').next().unwrap());
+            let mut status = 200;
+            let response = match (method, path) {
+                ("GET", "/movies") => {
+                    let aliases = if owner.is_empty() || !blocked {
+                        json!({"movies":{}})
+                    } else {
+                        json!({"movies":{},owner.clone():{"is_hidden":true}})
+                    };
                     json!({"source":{"aliases":aliases,"settings":{"index":{"uuid":"source-uuid"}},"mappings":{}}})
-                },
-                ("GET","/source") => {
-                    let aliases = if owner.is_empty() {json!({"movies":{}})} else {json!({"movies":{},owner.clone():{"is_hidden":true}})};
+                }
+                ("GET", "/source") => {
+                    let aliases = if owner.is_empty() {
+                        json!({"movies":{}})
+                    } else {
+                        json!({"movies":{},owner.clone():{"is_hidden":true}})
+                    };
                     json!({"source":{"aliases":aliases,"settings":{"index":{"uuid":"source-uuid"}},"mappings":{}}})
-                },
-                ("PUT",path) if path.starts_with("/movies_") => {
+                }
+                ("PUT", path) if path.starts_with("/movies_") => {
                     destination = path[1..].into();
                     json!({"acknowledged":true,"shards_acknowledged":true})
-                },
-                ("POST","/_aliases") if owner.is_empty() => {
-                    let actions=request.json();
-                    assert_eq!(actions["actions"][0]["add"]["index"],"source");
-                    assert_eq!(actions["actions"][1]["add"]["index"],destination);
-                    owner=actions["actions"][0]["add"]["alias"].as_str().unwrap().into();
+                }
+                ("POST", "/_aliases") if owner.is_empty() => {
+                    let actions = request.json();
+                    assert_eq!(actions["actions"][0]["add"]["index"], "source");
+                    assert_eq!(actions["actions"][1]["add"]["index"], destination);
+                    owner = actions["actions"][0]["add"]["alias"].as_str().unwrap().into();
                     json!({"acknowledged":true})
-                },
-                ("GET",path) if path==format!("/{destination}/_settings") => json!({destination.clone():{"settings":{}}}),
-                ("PUT",path) if path==format!("/{owner}/_block/write") => {
-                    blocked=true;
+                }
+                ("GET", path) if path == format!("/{destination}/_settings") => {
+                    json!({destination.clone():{"settings":{}}})
+                }
+                ("PUT", path) if path == format!("/{owner}/_block/write") => {
+                    blocked = true;
                     json!({"acknowledged":true,"shards_acknowledged":true})
-                },
-                ("POST","/source/_refresh") => {
+                }
+                ("POST", "/source/_refresh") => {
                     assert!(blocked);
-                    refreshed=!fail_refresh;
+                    refreshed = !fail_refresh;
                     json!({"_shards":{"failed":u8::from(fail_refresh)}})
-                },
-                ("POST","/_reindex") => {
+                }
+                ("POST", "/_reindex") => {
                     assert!(refreshed && blocked, "reindex ran before source refresh");
-                    status=403;
+                    status = 403;
                     json!({"error":{"type":"security_exception"}})
-                },
-                ("GET",path) if path==format!("/_alias/{owner}") => json!({"source":{"aliases":{owner.clone():{}}}}),
-                ("PUT",path) if path==format!("/{owner}/_settings") => {
-                    assert_eq!(request.json(),json!({"index":{"blocks.write":false}}));
-                    blocked=false;
+                }
+                ("GET", path) if path == format!("/_alias/{owner}") => json!({"source":{"aliases":{owner.clone():{}}}}),
+                ("PUT", path) if path == format!("/{owner}/_settings") => {
+                    assert_eq!(request.json(), json!({"index":{"blocks.write":false}}));
+                    blocked = false;
                     json!({"acknowledged":true})
-                },
-                ("POST","/_aliases") => {
+                }
+                ("POST", "/_aliases") => {
                     assert!(!blocked);
-                    assert!(request.json()["actions"].as_array().unwrap().iter().all(|action| action["remove"].is_object()));
+                    assert!(
+                        request.json()["actions"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .all(|action| action["remove"].is_object())
+                    );
                     json!({"acknowledged":true})
-                },
-                _ => panic!("unexpected wire request: {}",request.line),
+                }
+                _ => panic!("unexpected wire request: {}", request.line),
             };
-            (status,"",response.to_string().into_bytes())
+            (status, "", response.to_string().into_bytes())
         });
-        let client=Client::new(&endpoint,Engine::Elasticsearch).unwrap();
-        let index=client.managed_index("movies").await.unwrap().unwrap();
-        let definition=sigmie::engine::IndexDefinition::new(&json!({"number_of_replicas":0}),&json!({})).unwrap();
-        let error=index.start_update(&definition).await.err().unwrap();
-        assert_eq!(error.status(),Some(if fail_refresh {200} else {403}));
-        assert_eq!(client.resolve_index("movies").await.unwrap().unwrap().name,"source");
-        let requests=server.join().unwrap();
-        assert_eq!(requests.iter().any(|request| request.line.starts_with("POST /_reindex")),!fail_refresh);
+        let client = Client::new(&endpoint, Engine::Elasticsearch).unwrap();
+        let index = client.managed_index("movies").await.unwrap().unwrap();
+        let definition = sigmie::engine::IndexDefinition::new(&json!({"number_of_replicas":0}), &json!({})).unwrap();
+        let error = index.start_update(&definition).await.err().unwrap();
+        assert_eq!(error.status(), Some(if fail_refresh { 200 } else { 403 }));
+        assert_eq!(client.resolve_index("movies").await.unwrap().unwrap().name, "source");
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .any(|request| request.line.starts_with("POST /_reindex")),
+            !fail_refresh
+        );
     }
 }
 
@@ -795,65 +1019,125 @@ async fn serverless_update_long_polls_once_and_restores_no_replica_override() {
     // IndexAddressedTest::a_serverless_update_accepts_null_replicas
     // IndexUpdateTest::test_lifecycle_wait_does_not_spend_all_attempts_before_the_task_can_finish
     // IndexUpdateTest::serverless_update_omits_replicas_and_uses_5s_refresh_interval
-    let mut packed=packed_update();
-    packed["requested_replicas"]=Value::Null;
-    let owner=marker("update-source","dest");
-    let retired=marker("retired","dest");
-    let locked=json!({"source":{"aliases":{"movies":{},owner.clone():{"is_hidden":true}}}}).to_string();
-    let marked=json!({"source":{"aliases":{retired:{}}}}).to_string();
-    let old=r#"{"source":{"aliases":{"movies":{}}}}"#;
-    let live=r#"{"dest":{"aliases":{"movies":{}},"mappings":{},"settings":{"index":{"refresh_interval":"5s"}}}}"#;
-    let responses=[
-        (200,old),(200,r#"{"completed":true,"response":{"failures":[],"timed_out":false,"created":1,"total":1}}"#),
-        (200,old),(200,r#"{"acknowledged":true}"#),
-        (200,old),(200,locked.as_str()),(200,r#"{"acknowledged":true}"#),
-        (200,marked.as_str()),(200,r#"{"acknowledged":true}"#),(200,live),
+    let mut packed = packed_update();
+    packed["requested_replicas"] = Value::Null;
+    let owner = marker("update-source", "dest");
+    let retired = marker("retired", "dest");
+    let locked = json!({"source":{"aliases":{"movies":{},owner.clone():{"is_hidden":true}}}}).to_string();
+    let marked = json!({"source":{"aliases":{retired:{}}}}).to_string();
+    let old = r#"{"source":{"aliases":{"movies":{}}}}"#;
+    let live = r#"{"dest":{"aliases":{"movies":{}},"mappings":{},"settings":{"index":{"refresh_interval":"5s"}}}}"#;
+    let responses = [
+        (200, old),
+        (
+            200,
+            r#"{"completed":true,"response":{"failures":[],"timed_out":false,"created":1,"total":1}}"#,
+        ),
+        (200, old),
+        (200, r#"{"acknowledged":true}"#),
+        (200, old),
+        (200, locked.as_str()),
+        (200, r#"{"acknowledged":true}"#),
+        (200, marked.as_str()),
+        (200, r#"{"acknowledged":true}"#),
+        (200, live),
     ];
-    let mut replies=responses.into_iter().map(|(status,body)|(status,body.as_bytes().to_vec())).collect::<Vec<_>>().into_iter();
-    let (endpoint,server)=serve_requests(10,move |request| {
+    let mut replies = responses
+        .into_iter()
+        .map(|(status, body)| (status, body.as_bytes().to_vec()))
+        .collect::<Vec<_>>()
+        .into_iter();
+    let (endpoint, server) = serve_requests(10, move |request| {
         if request.line.starts_with("GET /_tasks/") {
             assert!(request.line.contains("wait_for_completion=true&timeout=1s"));
             std::thread::sleep(Duration::from_millis(100));
         }
-        let (status,body)=replies.next().unwrap();
-        (status,"",body)
+        let (status, body) = replies.next().unwrap();
+        (status, "", body)
     });
-    let client=Client::new(&endpoint,Engine::Elasticsearch).unwrap().with_serverless();
-    let task=sigmie::engine::IndexUpdateTask::unpack(client,&packed).unwrap();
-    let result=task.wait_and_finish(1).await.unwrap();
-    assert_eq!(result.metadata().name,"dest");
-    let requests=server.join().unwrap();
-    assert_eq!(requests[3].json(),json!({"refresh_interval":"5s"}));
-    assert_eq!(requests.iter().filter(|request| request.line.starts_with("GET /_tasks/")).count(),1);
+    let client = Client::new(&endpoint, Engine::Elasticsearch).unwrap().with_serverless();
+    let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed).unwrap();
+    let result = task.wait_and_finish(1).await.unwrap();
+    assert_eq!(result.metadata().name, "dest");
+    let requests = server.join().unwrap();
+    assert_eq!(requests[3].json(), json!({"refresh_interval":"5s"}));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.line.starts_with("GET /_tasks/"))
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
 async fn completing_an_update_checks_alias_ownership_before_cutover() {
     // IndexAddressedTest::test_finishing_an_update_refuses_to_replace_an_occupied_new_alias
-    let task_success=r#"{"completed":true,"response":{"failures":[],"timed_out":false,"created":1,"total":1}}"#;
-    let reserved=r#"{"occupied":{"aliases":{"next":{}}}}"#;
-    let old=r#"{"source":{"aliases":{"movies":{}}}}"#;
-    let owner=marker("update-source","dest");
-    let locked=json!({"source":{"aliases":{owner:{}}}}).to_string();
-    let mut packed=packed_update();
-    packed["new_alias"]=json!("next");
-    let (client,server)=fixture(Engine::Elasticsearch,&[
-        (200,reserved),(200,task_success),(200,reserved),(200,r#"{"acknowledged":true}"#),
-        (200,old),(200,reserved),(200,&locked),
-    ]);
-    let task=sigmie::engine::IndexUpdateTask::unpack(client,&packed).unwrap();
-    assert!(task.finish().await.err().unwrap().to_string().contains("already in use"));
-    let requests=server.join().unwrap();
-    assert!(requests.iter().all(|request| !request.line.starts_with("POST /_aliases")));
+    let task_success = r#"{"completed":true,"response":{"failures":[],"timed_out":false,"created":1,"total":1}}"#;
+    let reserved = r#"{"occupied":{"aliases":{"next":{}}}}"#;
+    let old = r#"{"source":{"aliases":{"movies":{}}}}"#;
+    let owner = marker("update-source", "dest");
+    let locked = json!({"source":{"aliases":{owner:{}}}}).to_string();
+    let mut packed = packed_update();
+    packed["new_alias"] = json!("next");
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, reserved),
+            (200, task_success),
+            (200, reserved),
+            (200, r#"{"acknowledged":true}"#),
+            (200, old),
+            (200, reserved),
+            (200, &locked),
+        ],
+    );
+    let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed).unwrap();
+    assert!(
+        task.finish()
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("already in use")
+    );
+    let requests = server.join().unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.line.starts_with("POST /_aliases"))
+    );
 
-    let reassigned=r#"{"other":{"aliases":{"movies":{}}}}"#;
-    let (client,server)=fixture(Engine::Elasticsearch,&[
-        (200,reassigned),(200,task_success),(200,reassigned),(200,r#"{"acknowledged":true}"#),
-        (200,reassigned),(404,"{}"),(404,"{}"),(404,"{}"),
-    ]);
-    let task=sigmie::engine::IndexUpdateTask::unpack(client,&packed_update()).unwrap();
-    assert!(task.finish().await.err().unwrap().to_string().contains("changed before cutover"));
-    assert!(server.join().unwrap().iter().all(|request| !request.line.starts_with("POST /_aliases")));
+    let reassigned = r#"{"other":{"aliases":{"movies":{}}}}"#;
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, reassigned),
+            (200, task_success),
+            (200, reassigned),
+            (200, r#"{"acknowledged":true}"#),
+            (200, reassigned),
+            (404, "{}"),
+            (404, "{}"),
+            (404, "{}"),
+        ],
+    );
+    let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed_update()).unwrap();
+    assert!(
+        task.finish()
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("changed before cutover")
+    );
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .all(|request| !request.line.starts_with("POST /_aliases"))
+    );
 }
 
 #[tokio::test]
@@ -861,15 +1145,27 @@ async fn finishing_an_update_rejects_an_alias_reassigned_after_promotion() {
     // IndexAddressedTest::test_finished_update_rejects_a_subsequent_alias_target
     let dest = r#"{"dest":{"aliases":{"movies":{}}}}"#;
     let reassigned = r#"{"other":{"aliases":{"movies":{}},"mappings":{},"settings":{}}}"#;
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (200, dest),
-        (404, r#"{"error":{"type":"index_not_found_exception"}}"#),
-        (200, reassigned),
-    ]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, dest),
+            (404, r#"{"error":{"type":"index_not_found_exception"}}"#),
+            (200, reassigned),
+        ],
+    );
     let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed_update()).unwrap();
     let error = task.finish().await.err().unwrap();
-    assert!(error.to_string().contains("alias 'movies' no longer points to 'dest'"), "{error}");
-    assert!(server.join().unwrap().iter().all(|request| request.line.starts_with("GET ")));
+    assert!(
+        error.to_string().contains("alias 'movies' no longer points to 'dest'"),
+        "{error}"
+    );
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .all(|request| request.line.starts_with("GET "))
+    );
 }
 
 #[tokio::test]
@@ -896,7 +1192,13 @@ async fn rebuild_does_not_delete_when_alias_or_ownership_cannot_be_read() {
             rebuild.finish(0).await.err().unwrap()
         };
         assert!(matches!(error, Error::InvalidResponse(_) | Error::Engine(_)), "{error}");
-        assert!(server.join().unwrap().iter().all(|request| !request.line.starts_with("DELETE ")));
+        assert!(
+            server
+                .join()
+                .unwrap()
+                .iter()
+                .all(|request| !request.line.starts_with("DELETE "))
+        );
     }
 }
 
@@ -914,15 +1216,28 @@ async fn resolving_a_managed_alias_keeps_physical_name_and_raw_settings() {
     assert_eq!(index.alias(), "1");
     assert_eq!(index.metadata().name, "01");
     let definition = index.metadata().definition().unwrap();
-    assert_eq!(definition.settings(), &json!({
-        "number_of_shards":3,"number_of_replicas":0,"default_pipeline":"ingest",
-        "refresh_interval":"30s","max_ngram_diff":"3",
-    }).as_object().unwrap().clone());
+    assert_eq!(
+        definition.settings(),
+        &json!({
+            "number_of_shards":3,"number_of_replicas":0,"default_pipeline":"ingest",
+            "refresh_interval":"30s","max_ngram_diff":"3",
+        })
+        .as_object()
+        .unwrap()
+        .clone()
+    );
     let zero = sigmie::engine::IndexDefinition::new(&json!({"index":{"default_pipeline":"0"}}), &json!({})).unwrap();
     assert_eq!(zero.settings()["default_pipeline"], "0");
     assert!(matches!(client.managed_index("01").await, Err(Error::Lifecycle(_))));
-    assert_eq!(server.join().unwrap().iter().map(|request| request.line.as_str()).collect::<Vec<_>>(),
-        ["GET /1 HTTP/1.1", "GET /01 HTTP/1.1"]);
+    assert_eq!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .map(|request| request.line.as_str())
+            .collect::<Vec<_>>(),
+        ["GET /1 HTTP/1.1", "GET /01 HTTP/1.1"]
+    );
 }
 
 #[tokio::test]
@@ -975,8 +1290,17 @@ async fn synchronous_update_rejects_an_alias_reassigned_after_cutover() {
     let mut index = client.managed_index("movies").await.unwrap().unwrap();
     let definition = sigmie::engine::IndexDefinition::new(&json!({"number_of_replicas":0}), &json!({})).unwrap();
     let error = index.update(&definition).await.err().unwrap();
-    assert!(error.to_string().contains("alias 'movies' no longer points to"), "{error}");
-    assert!(server.join().unwrap().iter().all(|request| !request.line.starts_with("DELETE ")));
+    assert!(
+        error.to_string().contains("alias 'movies' no longer points to"),
+        "{error}"
+    );
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .all(|request| !request.line.starts_with("DELETE "))
+    );
 }
 
 #[tokio::test]
@@ -989,8 +1313,16 @@ async fn rebuild_resume_excludes_the_live_destination_from_retirement() {
     let rebuild = client.rebuilding("movies").await.unwrap().unwrap();
     let finished = rebuild.finish(0).await.unwrap();
     assert_eq!(finished.metadata().name, name);
-    assert_eq!(server.join().unwrap().iter().map(|request| request.line.as_str()).skip(1).collect::<Vec<_>>(),
-        ["GET /_alias/movies HTTP/1.1", "GET /movies HTTP/1.1"]);
+    assert_eq!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .map(|request| request.line.as_str())
+            .skip(1)
+            .collect::<Vec<_>>(),
+        ["GET /_alias/movies HTTP/1.1", "GET /movies HTTP/1.1"]
+    );
 }
 
 #[tokio::test]
@@ -998,32 +1330,57 @@ async fn slower_rebuild_remains_pending_if_a_newer_generation_has_taken_the_alia
     // IndexAddressedTest::a_slower_rebuild_leaves_its_index_behind
     let pending = pending_rebuild(&["old"]);
     let other = r#"{"fast":{"aliases":{"movies":{}}}}"#;
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (200, &pending), (200, other), (200, other), (200, &pending),
-    ]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[(200, &pending), (200, other), (200, other), (200, &pending)],
+    );
     let slow = client.rebuilding("movies").await.unwrap().unwrap();
-    assert!(slow.finish(1).await.err().unwrap().to_string().contains("changed before cutover"));
+    assert!(
+        slow.finish(1)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("changed before cutover")
+    );
     assert_eq!(client.rebuilding("movies").await.unwrap().unwrap().name(), slow.name());
-    assert!(server.join().unwrap().iter().all(|request| request.line.starts_with("GET ")));
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .all(|request| request.line.starts_with("GET "))
+    );
 }
 
 #[tokio::test]
 async fn packed_update_retains_task_identity_and_hits_poll_limit() {
     // IndexUpdateTest::index_update_task_pack_unpack_and_timeout_paths_after_elasticsearch_hit
     let live = r#"{"source":{"aliases":{"movies":{}}}}"#;
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (200, r#"{"completed":false}"#), (200, live), (200, r#"{"completed":false}"#),
-    ]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, r#"{"completed":false}"#),
+            (200, live),
+            (200, r#"{"completed":false}"#),
+        ],
+    );
     let mut originally = packed_update();
     originally["requested_replicas"] = json!(2);
     let original = sigmie::engine::IndexUpdateTask::unpack(client.clone(), &originally).unwrap();
     let packed = original.pack();
-    for field in ["source","dest","old_alias","new_alias","requested_replicas","task"] {
+    for field in ["source", "dest", "old_alias", "new_alias", "requested_replicas", "task"] {
         assert_eq!(packed[field], originally[field]);
     }
     let restored = sigmie::engine::IndexUpdateTask::unpack(client, &packed).unwrap();
     assert!(!restored.is_completed().await.unwrap());
     let error = restored.wait_and_finish(1).await.err().unwrap();
     assert!(error.to_string().contains("still running after 1 polls"));
-    assert!(server.join().unwrap().iter().all(|request| request.line.starts_with("GET ")));
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .all(|request| request.line.starts_with("GET "))
+    );
 }

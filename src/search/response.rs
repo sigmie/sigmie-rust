@@ -57,7 +57,11 @@ impl SearchOutput {
                 field: error["field"].as_str().map(str::to_owned),
             })
             .collect();
-        Ok(SearchResult { hits, diagnostics, output: self })
+        Ok(SearchResult {
+            hits,
+            diagnostics,
+            output: self,
+        })
     }
 }
 
@@ -121,16 +125,27 @@ pub(crate) fn check(v: &Value) -> Result<(), String> {
 /// Preserve object-shaped hit metadata when reading JSON exported from PHP arrays.
 fn normalize_hit_maps(hit: &mut Value) {
     for key in ["_source", "fields", "highlight", "inner_hits"] {
-        if let Some(value) = hit.get_mut(key) && value.is_array() {
-            let Value::Array(items) = value.take() else { unreachable!() };
-            *value = Value::Object(items.into_iter().enumerate()
-                .map(|(index, item)| (index.to_string(), item)).collect());
+        if let Some(value) = hit.get_mut(key)
+            && value.is_array()
+        {
+            let Value::Array(items) = value.take() else {
+                unreachable!()
+            };
+            *value = Value::Object(
+                items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, item)| (index.to_string(), item))
+                    .collect(),
+            );
         }
     }
     if let Some(groups) = hit.get_mut("inner_hits").and_then(Value::as_object_mut) {
         for group in groups.values_mut() {
             if let Some(hits) = group.pointer_mut("/hits/hits").and_then(Value::as_array_mut) {
-                for hit in hits { normalize_hit_maps(hit); }
+                for hit in hits {
+                    normalize_hit_maps(hit);
+                }
             }
         }
     }
@@ -139,7 +154,9 @@ fn normalize_hit_maps(hit: &mut Value) {
 pub(super) fn summary(response: &Value) -> Value {
     let hits = &response["hits"];
     let mut rows = hits["hits"].as_array().cloned().unwrap_or_default();
-    for hit in &mut rows { normalize_hit_maps(hit); }
+    for hit in &mut rows {
+        normalize_hit_maps(hit);
+    }
     let total = &hits["total"];
     let mut summary = json!({
         "hits": rows, "total": total.as_u64().or_else(|| total["value"].as_u64()),
@@ -148,7 +165,9 @@ pub(super) fn summary(response: &Value) -> Value {
         "processing_time_ms": response["took"].as_u64().unwrap_or(0),
     });
     for key in ["_shards", "terminated_early"] {
-        if let Some(value) = response.get(key) { summary[key] = value.clone(); }
+        if let Some(value) = response.get(key) {
+            summary[key] = value.clone();
+        }
     }
     summary
 }
@@ -171,10 +190,12 @@ pub(super) fn hide_vectors(hit: &mut Value) {
     }
 }
 fn named<'a>(map: &'a Value, key: &str) -> &'a Value {
-    map.get(key).or_else(|| {
-        let index = key.parse::<usize>().ok()?;
-        (index.to_string() == key).then(|| map.get(index)).flatten()
-    }).unwrap_or(&Value::Null)
+    map.get(key)
+        .or_else(|| {
+            let index = key.parse::<usize>().ok()?;
+            (index.to_string() == key).then(|| map.get(index)).flatten()
+        })
+        .unwrap_or(&Value::Null)
 }
 
 pub(super) fn facets(
@@ -188,12 +209,12 @@ pub(super) fn facets(
         let Some((field, nesting)) = properties.resolve(path) else {
             continue;
         };
-        let mut aggs = named(raw,aliases.get(path).unwrap_or(path));
+        let mut aggs = named(raw, aliases.get(path).unwrap_or(path));
         if nesting.is_some() {
             while let Some(n) = aggs.get("_nested") {
                 aggs = n;
             }
-            aggs = named(aggs,path);
+            aggs = named(aggs, path);
         }
         out[path] = facet(field, path, aggs, nesting.is_some())?;
     }
@@ -217,15 +238,11 @@ fn facet(field: &Field, path: &str, aggs: &Value, nested: bool) -> Result<Value,
         let mut out = json!({});
         let mut next: Option<f64> = None;
         for bucket in buckets {
-            let lower = bucket["key"]
-                .as_f64()
-                .ok_or("Missing numeric histogram key.")?;
+            let lower = bucket["key"].as_f64().ok_or("Missing numeric histogram key.")?;
             if let Some(width) = interval {
                 let step = (lower / width).round();
                 if let Some(mut i) = next {
-                    if step - i >= 100000.
-                        || out.as_object().unwrap().len() as f64 + (step - i) > 100000.
-                    {
+                    if step - i >= 100000. || out.as_object().unwrap().len() as f64 + (step - i) > 100000. {
                         return Err("Histogram exceeds 100,000 buckets. Use a larger interval.".into());
                     }
                     // Relative offsets prevent an unrepresentably large lower bound from stalling the loop.
@@ -255,12 +272,9 @@ fn facet(field: &Field, path: &str, aggs: &Value, nested: bool) -> Result<Value,
     }
     if matches!(field.ty(), "text" | "keyword") {
         let mut counts = json!({});
-        for bucket in named(aggs,path)["buckets"].as_array().into_iter().flatten() {
+        for bucket in named(aggs, path)["buckets"].as_array().into_iter().flatten() {
             if let Some(key) = bucket.get("key") {
-                counts[key
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| key.to_string())] = json!(count(bucket));
+                counts[key.as_str().map(str::to_owned).unwrap_or_else(|| key.to_string())] = json!(count(bucket));
             }
         }
         return Ok(counts);
@@ -271,10 +285,7 @@ fn facet(field: &Field, path: &str, aggs: &Value, nested: bool) -> Result<Value,
 pub(super) fn format_highlights(hit: &mut Value, properties: &Properties, options: &Value) {
     if let Some(fields) = hit.get_mut("highlight").and_then(Value::as_object_mut) {
         for (name, values) in fields {
-            if properties
-                .resolve(name)
-                .is_none_or(|(f, _)| f.kind() != "h_t_m_l")
-            {
+            if properties.resolve(name).is_none_or(|(f, _)| f.kind() != "h_t_m_l") {
                 continue;
             }
             let opts = &options["fields"][name];
@@ -285,8 +296,7 @@ pub(super) fn format_highlights(hit: &mut Value, properties: &Properties, option
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
             };
-            if let (Some(pre), Some(post), Some(fragments)) =
-                (tag("pre_tags"), tag("post_tags"), values.as_array_mut())
+            if let (Some(pre), Some(post), Some(fragments)) = (tag("pre_tags"), tag("post_tags"), values.as_array_mut())
             {
                 for fragment in fragments {
                     if let Some(text) = fragment.as_str() {

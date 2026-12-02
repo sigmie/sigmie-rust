@@ -1,5 +1,5 @@
-use crate::json_fixture::{diff, diff_with, php_integral_float, pointer_key};
 use super::parser_parity::{php_empty_array_as_object, php_facet_response};
+use crate::json_fixture::{diff, diff_with, php_integral_float, pointer_key};
 use serde_json::{Value, json};
 use sigmie::{
     engine::{BulkOperation, Client, Engine, Refresh},
@@ -25,11 +25,7 @@ fn strings(v: &Value) -> Vec<String> {
     v.as_array()
         .into_iter()
         .flatten()
-        .map(|s| {
-            s.as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| s.to_string())
-        })
+        .map(|s| s.as_str().map(str::to_owned).unwrap_or_else(|| s.to_string()))
         .collect()
 }
 
@@ -40,21 +36,15 @@ fn schema(row: &Value) -> Properties {
         fn reorder(field: &mut Field, parent: &str, order: &[String], disjunctive: &[String]) {
             let path = format!("{parent}{}", field.name);
             field.disjunctive = disjunctive.contains(&path);
-            field.children.0.sort_by_key(|child| {
-                order
-                    .iter()
-                    .position(|p| p == &format!("{path}.{}", child.name))
-            });
+            field
+                .children
+                .0
+                .sort_by_key(|child| order.iter().position(|p| p == &format!("{path}.{}", child.name)));
             for child in &mut field.children.0 {
                 reorder(child, &format!("{path}."), order, disjunctive);
             }
         }
-        reorder(
-            &mut f,
-            "",
-            &strings(&i["field_names"]),
-            &strings(&i["disjunctive"]),
-        );
+        reorder(&mut f, "", &strings(&i["field_names"]), &strings(&i["disjunctive"]));
         if let Some(custom) = i["custom"].get(&name) {
             let custom = custom.clone();
             f.with_queries(move |_, _, text| custom[text].as_array().cloned().unwrap_or_default())
@@ -68,10 +58,7 @@ fn schema(row: &Value) -> Properties {
 fn build<'a>(row: &Value, props: &'a Properties) -> Result<Search<'a>, String> {
     let i = &row["input"];
     let mut s = Search::new(props);
-    if i["engine"]
-        .as_str()
-        .is_some_and(|name| name.ends_with("Opensearch"))
-    {
+    if i["engine"].as_str().is_some_and(|name| name.ends_with("Opensearch")) {
         s.engine = Engine::OpenSearch;
     }
     s.autocompletion = i["autocompletion"] != false;
@@ -182,8 +169,7 @@ fn json_fixture_diff_reports_exact_values_and_only_allows_named_php_shapes() {
         diff(&expected, &actual, "/expected").as_deref(),
         Some("$/expected/facets: expected [], got {}"),
     );
-    let integer_error =
-        "$/expected/hits/0/_source/a~1b~0c: expected 9007199254740993, got 9007199254740992";
+    let integer_error = "$/expected/hits/0/_source/a~1b~0c: expected 9007199254740993, got 9007199254740992";
     assert_eq!(
         diff_with(&expected, &actual, "/expected", &php_search_response).as_deref(),
         Some(integer_error),
@@ -197,8 +183,15 @@ fn json_fixture_diff_reports_exact_values_and_only_allows_named_php_shapes() {
         diff_with(&expected, &rounded, "/expected", &php_search_response).as_deref(),
         Some("$/expected/hits/0/_score: expected 9007199254740993, got 9007199254740992.0"),
     );
-    assert!(diff_with(&json!({"max_score": 0.0000001}), &json!({"max_score": 0.0000002}),
-        "/expected", &php_search_response).is_some());
+    assert!(
+        diff_with(
+            &json!({"max_score": 0.0000001}),
+            &json!({"max_score": 0.0000002}),
+            "/expected",
+            &php_search_response
+        )
+        .is_some()
+    );
 }
 
 #[test]
@@ -224,19 +217,13 @@ fn captured_search_contracts() {
                 registry
                     .request(
                         &fields,
-                        &fields_requested
-                            .iter()
-                            .map(String::as_str)
-                            .collect::<Vec<_>>(),
+                        &fields_requested.iter().map(String::as_str).collect::<Vec<_>>(),
                         req["size"].as_u64().unwrap() as usize,
                     )
                     .unwrap();
             }
             let mut hit = json!({"inner_hits":inner["raw"]});
-            registry.format(
-                &mut hit,
-                &serde_json::from_value(inner["names"].clone()).unwrap(),
-            );
+            registry.format(&mut hit, &serde_json::from_value(inner["names"].clone()).unwrap());
             if let Some(d) = diff(&inner["matches"], &hit["_matches"], "/matches") {
                 errors.push(format!("{n} {} {d}", row["case"]));
             }
@@ -300,10 +287,7 @@ async fn search_contracts_on_elasticsearch() {
             let entry = datasets.entry(key).or_insert(name);
             let mut settings = data["settings"].clone();
             settings["number_of_replicas"] = json!(0);
-            if let Err(e) = client
-                .create_index(entry, &settings, &data["mapping"])
-                .await
-            {
+            if let Err(e) = client.create_index(entry, &settings, &data["mapping"]).await {
                 errors.push(format!("{n} {} creating index: {e:?}", row["case"]));
                 continue;
             }
@@ -367,32 +351,31 @@ async fn search_contracts_on_elasticsearch() {
                 formatted
             };
             if row["case"] == "SearchTest::test_a_search_without_properties_leaves_the_stored_vectors_out_of_the_hits" {
-                let mut cursor=search.lazy(&client,name,1).await.map_err(|e|e.to_string())?;
-                let hit=cursor.next_hit().await.map_err(|e|e.to_string())?.unwrap();
-                assert_eq!(hit["_source"].get("_embeddings").is_some(),search.retrieve_embeddings);
-                cursor.close().await.map_err(|e|e.to_string())?;
+                let mut cursor = search.lazy(&client, name, 1).await.map_err(|e| e.to_string())?;
+                let hit = cursor.next_hit().await.map_err(|e| e.to_string())?.unwrap();
+                assert_eq!(hit["_source"].get("_embeddings").is_some(), search.retrieve_embeddings);
+                cursor.close().await.map_err(|e| e.to_string())?;
             }
             if row["case"] == "SearchTest::test_lazy_search_omits_highlights_inside_collapsed_groups" {
-                let mut cursor=search.lazy(&client,name,1).await.map_err(|e|e.to_string())?;
-                let hit=cursor.next_hit().await.map_err(|e|e.to_string())?.unwrap();
-                let top=&hit["inner_hits"]["top"]["hits"]["hits"][0];
-                assert_eq!(top["_id"],"older");
+                let mut cursor = search.lazy(&client, name, 1).await.map_err(|e| e.to_string())?;
+                let hit = cursor.next_hit().await.map_err(|e| e.to_string())?.unwrap();
+                let top = &hit["inner_hits"]["top"]["hits"]["hits"][0];
+                assert_eq!(top["_id"], "older");
                 assert!(top.get("highlight").is_none());
-                cursor.close().await.map_err(|e|e.to_string())?;
-                let mut multi=sigmie::search::MultiSearch::new();
-                multi.add(name,"editions",search.clone());
-                let mut lazy=multi.lazy(&client);
-                let found=lazy.next_hit().await.map_err(|e|e.to_string())?.unwrap();
-                assert_eq!(top,&found.raw["inner_hits"]["top"]["hits"]["hits"][0]);
+                cursor.close().await.map_err(|e| e.to_string())?;
+                let mut multi = sigmie::search::MultiSearch::new();
+                multi.add(name, "editions", search.clone());
+                let mut lazy = multi.lazy(&client);
+                let found = lazy.next_hit().await.map_err(|e| e.to_string())?.unwrap();
+                assert_eq!(top, &found.raw["inner_hits"]["top"]["hits"]["hits"][0]);
             }
-            if row["case"] == "SearchTest::hits_expose_matches_per_nested_path" && !row["input"]["inner"].as_array().unwrap().is_empty() {
+            if row["case"] == "SearchTest::hits_expose_matches_per_nested_path"
+                && !row["input"]["inner"].as_array().unwrap().is_empty()
+            {
                 let hit = &actual["hits"][0];
                 let matches = |path| sigmie::search::InnerHits::matches(hit, path);
                 assert_eq!((matches("reviews").0, matches("reviews").1.len()), (10, 10));
-                assert_eq!(
-                    (matches("questions").0, matches("questions").1.len()),
-                    (7, 5)
-                );
+                assert_eq!((matches("questions").0, matches("questions").1.len()), (7, 5));
                 assert_eq!(matches("questions"), matches("questions.text"));
                 assert_eq!(matches("answers").0, 6);
                 assert_eq!(matches("missing"), (0, &[][..]));
@@ -439,10 +422,7 @@ async fn suggesters_and_ingest_pipeline() {
     );
     let pipeline = format!("{name}/titles");
     let processors = json!({"description":"0","processors":[{"set":{"field":"status","value":"indexed"}},{"script":{"source":"ctx.autocomplete = ctx.title + params.suffix","params":{"suffix":" search"}}}]});
-    client
-        .put_ingest_pipeline(&pipeline, &processors)
-        .await
-        .unwrap();
+    client.put_ingest_pipeline(&pipeline, &processors).await.unwrap();
     let simulated = client
         .simulate_ingest_pipeline(
             &pipeline,
@@ -459,17 +439,8 @@ async fn suggesters_and_ingest_pipeline() {
 
     let settings = json!({"number_of_shards":1,"number_of_replicas":0,"analysis":{"filter":{"grams":{"type":"shingle","min_shingle_size":2,"max_shingle_size":3}},"analyzer":{"phrase":{"type":"custom","tokenizer":"standard","filter":["lowercase","grams"]}}}});
     let mapping = json!({"properties":{"title":{"type":"text"},"completion":{"type":"completion"},"phrase":{"type":"text","analyzer":"phrase"},"fruit":{"type":"text"}}});
-    client
-        .create_index(&name, &settings, &mapping)
-        .await
-        .unwrap();
-    let titles = [
-        "Star Wars",
-        "Lorem",
-        "Star Trek",
-        "Starbucks",
-        "Starry Night",
-    ];
+    client.create_index(&name, &settings, &mapping).await.unwrap();
+    let titles = ["Star Wars", "Lorem", "Star Trek", "Starbucks", "Starry Night"];
     let phrases = [
         "nobel prize",
         "nobel prize",
@@ -478,11 +449,13 @@ async fn suggesters_and_ingest_pipeline() {
         "nobel night",
     ];
     let fruits = ["apple", "apple", "apple", "apply", ""];
-    let docs:Vec<_>=(0..titles.len()).map(|i|BulkOperation::Index{id:Some(i.to_string()),source:json!({"title":titles[i],"completion":titles[i],"phrase":phrases[i],"fruit":fruits[i]})}).collect();
-    client
-        .bulk(&name, &docs, Refresh::Immediate, false)
-        .await
-        .unwrap();
+    let docs: Vec<_> = (0..titles.len())
+        .map(|i| BulkOperation::Index {
+            id: Some(i.to_string()),
+            source: json!({"title":titles[i],"completion":titles[i],"phrase":phrases[i],"fruit":fruits[i]}),
+        })
+        .collect();
+    client.bulk(&name, &docs, Refresh::Immediate, false).await.unwrap();
     let terms = |mode: &str, sort: &str, field: &str, size, text: &str| {
         Suggester::Term {
             mode: mode.into(),
@@ -494,18 +467,9 @@ async fn suggesters_and_ingest_pipeline() {
         None,
         [
             ("0".into(), terms("always", "score", "title", 5, "stary")),
-            (
-                "missing".into(),
-                terms("missing", "frequency", "fruit", 1, "applf"),
-            ),
-            (
-                "popular".into(),
-                terms("popular", "score", "fruit", 1, "apply"),
-            ),
-            (
-                "always".into(),
-                terms("always", "score", "fruit", 1, "applf"),
-            ),
+            ("missing".into(), terms("missing", "frequency", "fruit", 1, "applf")),
+            ("popular".into(), terms("popular", "score", "fruit", 1, "apply")),
+            ("always".into(), terms("always", "score", "fruit", 1, "applf")),
             (
                 "phrase".into(),
                 Suggester::Phrase {
@@ -528,9 +492,7 @@ async fn suggesters_and_ingest_pipeline() {
         body["0"],
         json!({"term":{"field":"title","size":"5","sort":"score","suggest_mode":"always"},"text":"stary"})
     );
-    let found = client
-        .search(&name, &json!({"size":0,"suggest":body}))
-        .await;
+    let found = client.search(&name, &json!({"size":0,"suggest":body})).await;
     client.delete_index(&name).await.unwrap();
     let result = found.unwrap().into_raw();
     let options = |name: &str| {
@@ -592,7 +554,8 @@ fn response_paths_pagination_and_validation() {
         assert!(formatted["hits"][1].get("_score").is_none());
         assert!(response_value(&formatted, "facets.missing").is_none());
     }
-    let partial = json!({"timed_out":true,"aggregations":{"category":{"category":{"buckets":[{"key":"atlas","doc_count":1}]}}}});
+    let partial =
+        json!({"timed_out":true,"aggregations":{"category":{"category":{"buckets":[{"key":"atlas","doc_count":1}]}}}});
     search.facets = "category".into();
     assert!(search.format_response(&raw, Some(&partial), 200).is_err());
     assert!(search.format_response(&partial, None, 200).is_err());
@@ -603,36 +566,18 @@ fn response_paths_pagination_and_validation() {
     search.selection = "nonexistent:'x'".into();
     assert!(search.make_facet_search().is_err());
     for (name, size, message) in [
-        (
-            "title",
-            100,
-            "Field 'title' is not a nested field or inside one.",
-        ),
-        (
-            "reviews.missing",
-            100,
-            "Field 'reviews.missing' does not exist.",
-        ),
+        ("title", 100, "Field 'title' is not a nested field or inside one."),
+        ("reviews.missing", 100, "Field 'reviews.missing' does not exist."),
         ("reviews", 0, "Inner hits size must be at least 1."),
     ] {
-        assert_eq!(
-            search
-                .inner_hits
-                .request(&props, &[name], size)
-                .unwrap_err(),
-            message
-        );
+        assert_eq!(search.inner_hits.request(&props, &[name], size).unwrap_err(), message);
     }
 }
 
 #[tokio::test]
 #[ignore = "requires SIGMIE_TEST_OPENSEARCH"]
 async fn opensearch_collapsed_cursors_keep_rank_selection_and_missing_groups() {
-    let client = Client::new(
-        &std::env::var("SIGMIE_TEST_OPENSEARCH").unwrap(),
-        Engine::OpenSearch,
-    )
-    .unwrap();
+    let client = Client::new(&std::env::var("SIGMIE_TEST_OPENSEARCH").unwrap(), Engine::OpenSearch).unwrap();
     let name = format!(
         "sigmie-search-contract-os-{}-{}",
         std::process::id(),
@@ -665,10 +610,7 @@ async fn opensearch_collapsed_cursors_keep_rank_selection_and_missing_groups() {
         source,
     })
     .collect();
-    client
-        .bulk(&name, &docs, Refresh::Immediate, false)
-        .await
-        .unwrap();
+    client.bulk(&name, &docs, Refresh::Immediate, false).await.unwrap();
     let check = async {
         let mut search = Search::new(&props);
         search.filters = "status:'allowed'".into();
@@ -683,14 +625,9 @@ async fn opensearch_collapsed_cursors_keep_rank_selection_and_missing_groups() {
         assert_eq!(next["hits"][0]["_source"]["group"], "B");
         let mut groups = Vec::new();
         search
-            .each(&client, &name, 1, |hit| {
-                groups.push(hit["_source"]["group"].clone())
-            })
+            .each(&client, &name, 1, |hit| groups.push(hit["_source"]["group"].clone()))
             .await?;
-        assert_eq!(
-            groups,
-            vec![json!("C"), json!("B"), json!("A"), Value::Null]
-        );
+        assert_eq!(groups, vec![json!("C"), json!("B"), json!("A"), Value::Null]);
         Ok::<(), sigmie::engine::Error>(())
     }
     .await;
@@ -745,10 +682,7 @@ async fn heterogeneous_indices_and_oversized_highlights() {
             source: json!({"location":{"lat":40.71,"lon":-74.0},"reviews":[{"rating":2}],"body":"tür"}),
         },
     ];
-    client
-        .bulk(&first, &docs, Refresh::Immediate, false)
-        .await
-        .unwrap();
+    client.bulk(&first, &docs, Refresh::Immediate, false).await.unwrap();
     client
         .bulk(
             &second,
@@ -769,10 +703,7 @@ async fn heterogeneous_indices_and_oversized_highlights() {
         assert_eq!(multilingual.execute(&client, &both).await?["total"], 2);
         for (filter, mut ids) in [
             ("location:10km[52.52,13.4]", vec!["shared-id"]),
-            (
-                "NOT location:10km[52.52,13.4]",
-                vec!["new-york", "shared-id"],
-            ),
+            ("NOT location:10km[52.52,13.4]", vec!["new-york", "shared-id"]),
             ("reviews:{rating>3}", vec!["shared-id"]),
             ("NOT reviews:{rating>3}", vec!["new-york", "shared-id"]),
         ] {
@@ -792,8 +723,7 @@ async fn heterogeneous_indices_and_oversized_highlights() {
         }
         let mut s = Search::new(&props);
         s.retrieve = Some(vec![]);
-        s.query("needle")
-            .highlighting(&["body"], "<mark>", "</mark>");
+        s.query("needle").highlighting(&["body"], "<mark>", "</mark>");
         let found = s.execute(&client, &first).await?;
         assert_eq!(found["hits"][0]["_id"], "shared-id");
         assert!(
@@ -850,10 +780,7 @@ fn reusing_a_builder_and_its_clone() {
     changed
         .aggregations
         .insert("top".into(), json!({"max":{"field":"price"}}));
-    changed
-        .inner_hits
-        .request(&fields, &["reviews"], 3)
-        .unwrap();
+    changed.inner_hits.request(&fields, &["reviews"], 3).unwrap();
     let newer = changed.make_search().unwrap();
     assert_eq!(search.make_search().unwrap(), original);
     assert_eq!(newer["from"], 40);
@@ -872,8 +799,7 @@ fn reusing_a_builder_and_its_clone() {
         search.autocomplete_prefix = Some(value.into());
         let body = search.make_search().unwrap();
         assert_eq!(
-            body.pointer("/suggest/autocompletion/prefix")
-                .and_then(Value::as_str),
+            body.pointer("/suggest/autocompletion/prefix").and_then(Value::as_str),
             (!value.is_empty()).then_some(value)
         );
     }
@@ -890,10 +816,7 @@ fn editable_requests_grouped_results_and_context() {
         engine::{Document, Hit, response_value},
         search::MultiSearch,
     };
-    let props = Properties::new([
-        Field::new("brand", "category"),
-        Field::new("price", "number"),
-    ]);
+    let props = Properties::new([Field::new("brand", "category"), Field::new("price", "number")]);
     let mut search = Search::new(&props);
     search.facets = "brand".into();
     search.sort = "price:desc".into();
@@ -913,11 +836,7 @@ fn editable_requests_grouped_results_and_context() {
     assert!(raw["aggs"]["brand"].is_object() && raw["aggs"]["highest"].is_object());
 
     let mut batch = MultiSearch::new();
-    for (index, group) in [
-        ("books", "titles"),
-        ("magazines", "articles"),
-        ("albums", "titles"),
-    ] {
+    for (index, group) in [("books", "titles"), ("magazines", "articles"), ("albums", "titles")] {
         batch.raw(index, group, json!({}));
     }
     let raw = json!({"responses":[{"hits":{"total":5,"hits":[{"_id":"first","_source":{"title":"Atlas","year":2020}}]}},{"hits":{"total":{"value":5,"relation":"eq"},"hits":[{"_id":"second"}]}},{"hits":{"hits":[{"_id":"third"}]}}]});
@@ -943,11 +862,7 @@ fn editable_requests_grouped_results_and_context() {
     );
     let mut failed = raw.clone();
     failed["responses"][1] = json!({"status":400,"error":"bad search"});
-    assert!(
-        batch
-            .format_response(Engine::Elasticsearch, &failed)
-            .is_err()
-    );
+    assert!(batch.format_response(Engine::Elasticsearch, &failed).is_err());
     for (source, fields, expected) in [
         (
             result.hits()[0]["_source"].clone(),
@@ -987,10 +902,7 @@ fn editable_requests_grouped_results_and_context() {
         .compose(&[hit]);
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
     }
-    assert_eq!(
-        response_value(&groups, "titles.1._id"),
-        Some(&json!("third"))
-    );
+    assert_eq!(response_value(&groups, "titles.1._id"), Some(&json!("third")));
 }
 
 #[tokio::test]
@@ -1009,8 +921,7 @@ async fn template_defaults_render_with_literal_fields_and_delimiters() {
         Field::new("title", "text"),
         Field::new("category", "keyword"),
         Field::new("suggest", "completion"),
-        Field::new("sku", "keyword")
-            .with_queries(|_, _, text| vec![json!({"term":{"canonical_sku":{"value":text}}})]),
+        Field::new("sku", "keyword").with_queries(|_, _, text| vec![json!({"term":{"canonical_sku":{"value":text}}})]),
     ]);
     let render = |search| async {
         let template = SearchTemplate::new(search);
@@ -1025,15 +936,9 @@ async fn template_defaults_render_with_literal_fields_and_delimiters() {
     search.min_score = 1.0000000596046448;
     let rendered = render(search.clone()).await;
     assert_eq!(rendered["aggs"], json!({}));
-    assert_eq!(
-        rendered["suggest"]["autocompletion"]["completion"]["field"],
-        "suggest"
-    );
+    assert_eq!(rendered["suggest"]["autocompletion"]["completion"]["field"], "suggest");
     assert_eq!(rendered["suggest"]["autocompletion"]["prefix"], "lamp");
-    assert_eq!(
-        rendered["highlight"]["fields"]["title"]["pre_tags"],
-        json!(["{{"])
-    );
+    assert_eq!(rendered["highlight"]["fields"]["title"]["pre_tags"], json!(["{{"]));
     assert_eq!(rendered["min_score"], 1.0000000596046448);
     assert!(rendered["query"].to_string().contains("@sort(1)@endsort"));
     assert!(rendered["query"].to_string().contains("canonical_sku"));
@@ -1048,10 +953,7 @@ async fn template_defaults_render_with_literal_fields_and_delimiters() {
     assert!(rendered["aggs"].get("0").is_some());
     assert_eq!(rendered["_source"], false);
     assert!(rendered.get("suggest").is_none());
-    assert_eq!(
-        rendered["highlight"]["fields"]["title"]["pre_tags"],
-        json!(["<mark>"])
-    );
+    assert_eq!(rendered["highlight"]["fields"]["title"]["pre_tags"], json!(["<mark>"]));
     assert!(rendered["query"].to_string().contains("a$1b"));
     let props = Properties::new([
         Field::new("0", "text"),
@@ -1064,17 +966,9 @@ async fn template_defaults_render_with_literal_fields_and_delimiters() {
     let mut search = Search::new(&props);
     search.typo_fields = vec!["0".into()];
     search.fields = Some(vec!["00".into()]);
-    assert!(
-        !render(search.clone()).await["query"]
-            .to_string()
-            .contains("fuzziness")
-    );
+    assert!(!render(search.clone()).await["query"].to_string().contains("fuzziness"));
     search.fields = Some(vec!["0".into()]);
-    assert!(
-        render(search).await["query"]
-            .to_string()
-            .contains("AUTO:3,6")
-    );
+    assert!(render(search).await["query"].to_string().contains("AUTO:3,6"));
     let props = Properties::new([Field::raw(
         "0",
         json!({"type":"nested","properties":{"sku":{"type":"keyword"}}}),
@@ -1093,8 +987,16 @@ fn formatting_keeps_zero_histogram_bounds_and_reports_an_empty_error_list() {
     search.facets = "price:1".into();
     for (buckets, upper, expected) in [
         (json!([{"key":0,"doc_count":4}]), 10, json!({"0":4})),
-        (json!([{"key":0,"doc_count":4},{"key":1,"doc_count":2}]), 1, json!({"0":4,"1":2})),
-        (json!([{"key":0,"doc_count":4},{"key":50,"doc_count":9}]), 50, json!({"0":4,"50":9})),
+        (
+            json!([{"key":0,"doc_count":4},{"key":1,"doc_count":2}]),
+            1,
+            json!({"0":4,"1":2}),
+        ),
+        (
+            json!([{"key":0,"doc_count":4},{"key":50,"doc_count":9}]),
+            50,
+            json!({"0":4,"50":9}),
+        ),
     ] {
         let raw = json!({
             "took":1, "hits":{"total":{"value":1,"relation":"eq"},"hits":[]},
@@ -1111,20 +1013,37 @@ fn formatting_keeps_zero_histogram_bounds_and_reports_an_empty_error_list() {
 
 #[test]
 fn facet_output_preserves_diagnostics_and_field_order() {
-    let properties=Properties::new([Field::new("brand","keyword"),Field::new("עיר","keyword"),Field::new("色","keyword")]);
-    let facets=sigmie::search::parse_facets(&properties,"עיר\u{2009}色","").unwrap();
-    assert_eq!(facets.fields,["עיר","色"]);
-    let empty=json!({"hits":{"total":{"value":0},"hits":[]},"took":1});
-    let messages=|s:&Search<'_>|s.format_response(&empty,Some(&empty),200).unwrap()["errors"].as_array().unwrap().iter().map(|e|e["message"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    let mut search=Search::new(&properties);
-    search.facets="brand unknown_facet".into();
-    search.selection="unknown_filter:bad brand:Apple".into();
-    assert_eq!(messages(&search),["Facet field 'unknown_filter' was not found.","Field unknown_facet does not exist."]);
+    let properties = Properties::new([
+        Field::new("brand", "keyword"),
+        Field::new("עיר", "keyword"),
+        Field::new("色", "keyword"),
+    ]);
+    let facets = sigmie::search::parse_facets(&properties, "עיר\u{2009}色", "").unwrap();
+    assert_eq!(facets.fields, ["עיר", "色"]);
+    let empty = json!({"hits":{"total":{"value":0},"hits":[]},"took":1});
+    let messages = |s: &Search<'_>| {
+        s.format_response(&empty, Some(&empty), 200).unwrap()["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["message"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut search = Search::new(&properties);
+    search.facets = "brand unknown_facet".into();
+    search.selection = "unknown_filter:bad brand:Apple".into();
+    assert_eq!(
+        messages(&search),
+        [
+            "Facet field 'unknown_filter' was not found.",
+            "Field unknown_facet does not exist."
+        ]
+    );
     search.query("laptop");
-    search.filters="nonexistent:\"x\"".into();
-    search.facets="brand".into();
-    search.selection="brand:'Apple'".into();
-    assert_eq!(messages(&search)[0],"Field nonexistent does not exist.");
+    search.filters = "nonexistent:\"x\"".into();
+    search.facets = "brand".into();
+    search.selection = "brand:'Apple'".into();
+    assert_eq!(messages(&search)[0], "Field nonexistent does not exist.");
 }
 
 #[test]
@@ -1139,10 +1058,13 @@ fn raw_template_markers_preserve_unicode_per_occurrence_defaults_and_literals() 
         "unterminated_size":"@size(10)",
         "literal_marker":r#"@filters({"term":{"category":"@size(1)"}})@endfilters"#,
         "highlight":{"tag":"{{kept_as_text}}"}
-    })).unwrap();
+    }))
+    .unwrap();
     assert_eq!(source.matches("{{#query_string}}").count(), 3);
     for term in ["one", "two"] {
-        assert!(source.contains(&format!(r#"{{{{#query_string}}}}{{"term":{{"title":"{term}"}}}}{{{{/query_string}}}}"#)));
+        assert!(source.contains(&format!(
+            r#"{{{{#query_string}}}}{{"term":{{"title":"{term}"}}}}{{{{/query_string}}}}"#
+        )));
     }
     assert!(source.contains(r#"{{^filters}}{"term":{"category":"café"}}{{/filters}}"#));
     assert!(source.contains(r#"{{#query_string}}{"match":{"title":{"query":"a$1b"}}}{{/query_string}}"#));
@@ -1156,168 +1078,284 @@ fn raw_template_markers_preserve_unicode_per_occurrence_defaults_and_literals() 
 fn utility_runtime_builders_keep_engine_settings_vector_and_query_options() {
     use sigmie::search::{
         aggregation::Aggregation,
-        analysis::{Analysis,Component,mapping_filter},
+        analysis::{Analysis, Component, mapping_filter},
         query::{boosted, function_score, match_all, text},
     };
     use sigmie::semantic::{FieldKind, Similarity, Strategy, VectorField};
-    let category = Field::new("category","category");
-    let range = Field::new("span","range");
-    let properties = Properties::new([category,range]);
-    assert_eq!(properties.resolve("category").unwrap().0.sort_name("category").as_deref(),Some("category.sortable"));
-    let facets = sigmie::search::parse_facets(&properties,"span","").unwrap();
-    assert_eq!(facets.aggregations,json!([]));
-    assert_eq!(facets.errors[0]["field"],"span");
+    let category = Field::new("category", "category");
+    let range = Field::new("span", "range");
+    let properties = Properties::new([category, range]);
+    assert_eq!(
+        properties
+            .resolve("category")
+            .unwrap()
+            .0
+            .sort_name("category")
+            .as_deref(),
+        Some("category.sortable")
+    );
+    let facets = sigmie::search::parse_facets(&properties, "span", "").unwrap();
+    assert_eq!(facets.aggregations, json!([]));
+    assert_eq!(facets.errors[0]["field"], "span");
 
-    let mut analysis=Analysis::default();
-    analysis.configure(&json!({"default_pipeline":"ingest-pipeline","refresh_interval":"1s"})).unwrap();
-    analysis.register(Component::Analyzer,"simple",json!({"type":"simple"}));
-    analysis.register(Component::TokenFilter,"phrase_shingles",json!({"type":"shingle","min_shingle_size":2,"max_shingle_size":3}));
-    analysis.register(Component::TokenFilter,"normalization",json!({"type":"german_normalization"}));
-    let mut pipeline=analysis.pipeline("custom");
-    pipeline.token_filter("trim",json!({"type":"trim"})).unwrap();
-    pipeline.char_filter("mapping",mapping_filter(&[("a","b")])).unwrap();
-    assert!(analysis.remove_stage(Component::Analyzer,"custom",Component::TokenFilter,"trim"));
-    assert!(analysis.remove_stage(Component::Analyzer,"custom",Component::CharFilter,"mapping"));
-    let body=analysis.index_body(&properties,1,0);
-    let settings=&body["settings"];
-    assert_eq!((settings["number_of_shards"].as_u64(), settings["number_of_replicas"].as_u64()),(Some(1),Some(0)));
-    assert_eq!(settings["default_pipeline"],"ingest-pipeline");
-    assert_eq!(settings["refresh_interval"],"1s");
-    assert_eq!(settings["analysis"]["analyzer"]["simple"],json!({"type":"simple"}));
-    assert_eq!(settings["analysis"]["analyzer"]["custom"]["filter"],json!([]));
-    assert_eq!(settings["analysis"]["analyzer"]["custom"]["char_filter"],json!([]));
-    assert_eq!(settings["analysis"]["filter"]["phrase_shingles"]["max_shingle_size"],3);
-    assert_eq!(settings["analysis"]["filter"]["normalization"]["type"],"german_normalization");
+    let mut analysis = Analysis::default();
+    analysis
+        .configure(&json!({"default_pipeline":"ingest-pipeline","refresh_interval":"1s"}))
+        .unwrap();
+    analysis.register(Component::Analyzer, "simple", json!({"type":"simple"}));
+    analysis.register(
+        Component::TokenFilter,
+        "phrase_shingles",
+        json!({"type":"shingle","min_shingle_size":2,"max_shingle_size":3}),
+    );
+    analysis.register(
+        Component::TokenFilter,
+        "normalization",
+        json!({"type":"german_normalization"}),
+    );
+    let mut pipeline = analysis.pipeline("custom");
+    pipeline.token_filter("trim", json!({"type":"trim"})).unwrap();
+    pipeline.char_filter("mapping", mapping_filter(&[("a", "b")])).unwrap();
+    assert!(analysis.remove_stage(Component::Analyzer, "custom", Component::TokenFilter, "trim"));
+    assert!(analysis.remove_stage(Component::Analyzer, "custom", Component::CharFilter, "mapping"));
+    let body = analysis.index_body(&properties, 1, 0);
+    let settings = &body["settings"];
+    assert_eq!(
+        (
+            settings["number_of_shards"].as_u64(),
+            settings["number_of_replicas"].as_u64()
+        ),
+        (Some(1), Some(0))
+    );
+    assert_eq!(settings["default_pipeline"], "ingest-pipeline");
+    assert_eq!(settings["refresh_interval"], "1s");
+    assert_eq!(settings["analysis"]["analyzer"]["simple"], json!({"type":"simple"}));
+    assert_eq!(settings["analysis"]["analyzer"]["custom"]["filter"], json!([]));
+    assert_eq!(settings["analysis"]["analyzer"]["custom"]["char_filter"], json!([]));
+    assert_eq!(settings["analysis"]["filter"]["phrase_shingles"]["max_shingle_size"], 3);
+    assert_eq!(
+        settings["analysis"]["filter"]["normalization"]["type"],
+        "german_normalization"
+    );
 
-    let mut vector=VectorField::accuracy(1,128).unwrap();
-    assert_eq!(vector.strategy(),Strategy::Concatenate);
-    assert_eq!(vector.effective_similarity(&FieldKind::Text),Similarity::Cosine);
-    vector.similarity=Some(Similarity::Euclidean);
-    vector.m=Some(12);
-    vector.ef_construction=Some(123);
-    let semantic=sigmie::semantic::SemanticField::new("title",[vector]);
-    let mapping=sigmie::semantic::embedding_mapping(&[semantic],Engine::Elasticsearch).unwrap();
-    let raw = mapping["properties"]["title"]["properties"].as_object().unwrap().values().next().unwrap();
+    let mut vector = VectorField::accuracy(1, 128).unwrap();
+    assert_eq!(vector.strategy(), Strategy::Concatenate);
+    assert_eq!(vector.effective_similarity(&FieldKind::Text), Similarity::Cosine);
+    vector.similarity = Some(Similarity::Euclidean);
+    vector.m = Some(12);
+    vector.ef_construction = Some(123);
+    let semantic = sigmie::semantic::SemanticField::new("title", [vector]);
+    let mapping = sigmie::semantic::embedding_mapping(&[semantic], Engine::Elasticsearch).unwrap();
+    let raw = mapping["properties"]["title"]["properties"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
     assert!(raw.to_string().contains(r#""dims":128"#));
     assert!(raw.to_string().contains(r#""m":12"#));
     assert!(raw.to_string().contains(r#""ef_construction":123"#));
 
-    let metric=Aggregation::field("missing","title").to_raw();
-    assert_eq!(metric,json!({"missing":{"field":"title"}}));
-    assert_eq!(Aggregation::rate(Some("created_at"),Some("year")).to_raw(),json!({"rate":{"field":"created_at","unit":"year"}}));
-    assert_eq!(text("match_phrase_prefix","title","prefix",None),
-        json!({"match_phrase_prefix":{"title":{"query":"prefix","boost":1}}}));
-    let score=boosted(function_score(match_all(),"return 1;",json!({}),"replace"),2.).unwrap();
-    assert_eq!(score["function_score"]["boost"],2.0);
+    let metric = Aggregation::field("missing", "title").to_raw();
+    assert_eq!(metric, json!({"missing":{"field":"title"}}));
+    assert_eq!(
+        Aggregation::rate(Some("created_at"), Some("year")).to_raw(),
+        json!({"rate":{"field":"created_at","unit":"year"}})
+    );
+    assert_eq!(
+        text("match_phrase_prefix", "title", "prefix", None),
+        json!({"match_phrase_prefix":{"title":{"query":"prefix","boost":1}}})
+    );
+    let score = boosted(function_score(match_all(), "return 1;", json!({}), "replace"), 2.).unwrap();
+    assert_eq!(score["function_score"]["boost"], 2.0);
 }
 
 #[test]
 fn scalar_filter_and_sort_contracts_keep_diagnostic_values_and_paths() {
-    use sigmie::search::{parse_sort_bytes,parse_filter_clause,parse_inclusive_range,query::range_operator};
-    let props=Properties::new([Field::new("price","number"),Field::new("created_at","datetime")]);
-    let invalid=parse_sort_bytes(&props,&[0xff]);
-    assert_eq!(invalid.value,json!([]));
-    assert_eq!(invalid.errors,[json!({"message":"Sort expression contains invalid UTF-8."})]);
-    assert!(parse_sort_bytes(&props,b"_doc:desc").errors.is_empty());
-    assert_eq!(range_operator("!=").unwrap_err(),"Range operator `!=` could not be parsed.");
-    assert_eq!(range_operator(">=").unwrap(),"gte");
-    let range=parse_filter_clause(&props,"created_at>=-0001").unwrap();
-    assert_eq!(range.value["range"]["created_at"]["gte"],-1);
-    assert_eq!(parse_inclusive_range(&props,"price:1..now").unwrap_err(),"Invalid inclusive range 'price:1..now'.");
-    let unknown=parse_filter_clause(&props,"missing:true").unwrap();
+    use sigmie::search::{parse_filter_clause, parse_inclusive_range, parse_sort_bytes, query::range_operator};
+    let props = Properties::new([Field::new("price", "number"), Field::new("created_at", "datetime")]);
+    let invalid = parse_sort_bytes(&props, &[0xff]);
+    assert_eq!(invalid.value, json!([]));
+    assert_eq!(
+        invalid.errors,
+        [json!({"message":"Sort expression contains invalid UTF-8."})]
+    );
+    assert!(parse_sort_bytes(&props, b"_doc:desc").errors.is_empty());
+    assert_eq!(
+        range_operator("!=").unwrap_err(),
+        "Range operator `!=` could not be parsed."
+    );
+    assert_eq!(range_operator(">=").unwrap(), "gte");
+    let range = parse_filter_clause(&props, "created_at>=-0001").unwrap();
+    assert_eq!(range.value["range"]["created_at"]["gte"], -1);
+    assert_eq!(
+        parse_inclusive_range(&props, "price:1..now").unwrap_err(),
+        "Invalid inclusive range 'price:1..now'."
+    );
+    let unknown = parse_filter_clause(&props, "missing:true").unwrap();
     assert!(unknown.value.is_null());
-    assert_eq!(unknown.errors[0]["field"],"missing");
-    let bad=parse_filter_clause(&props,"brand:[two words]").unwrap();
+    assert_eq!(unknown.errors[0]["field"], "missing");
+    let bad = parse_filter_clause(&props, "brand:[two words]").unwrap();
     assert!(bad.value.get("match_none").is_some());
-    assert_eq!(bad.errors[0]["message"],"Invalid list item 'two words'.");
-    let scoped=Properties::new([Field::new("status","keyword")]).with_name("orders");
-    let condition=parse_filter_clause(&scoped,"status:true").unwrap();
-    assert_eq!(condition.value["term"]["orders.status"]["value"],true);
+    assert_eq!(bad.errors[0]["message"], "Invalid list item 'two words'.");
+    let scoped = Properties::new([Field::new("status", "keyword")]).with_name("orders");
+    let condition = parse_filter_clause(&scoped, "status:true").unwrap();
+    assert_eq!(condition.value["term"]["orders.status"]["value"], true);
 }
 
 #[test]
 fn facet_map_paths_keep_zero_values_and_null_extrema() {
-    let props=Properties::new([Field::new("brand","keyword"),Field::new("price","price")]);
-    let mut search=Search::new(&props);
-    search.facets="brand price".into();
-    for bound in [Value::Null,json!(0.)] {
-        let response=json!({"took":1,"hits":{"total":{"value":8,"relation":"eq"},"hits":[]},"aggregations":{
+    let props = Properties::new([Field::new("brand", "keyword"), Field::new("price", "price")]);
+    let mut search = Search::new(&props);
+    search.facets = "brand price".into();
+    for bound in [Value::Null, json!(0.)] {
+        let response = json!({"took":1,"hits":{"total":{"value":8,"relation":"eq"},"hits":[]},"aggregations":{
             "brand":{"doc_count":8,"brand":{"buckets":[{"key":"Apple","doc_count":5},{"key":"Dell","doc_count":3}]}},
             "price":{"price_histogram":{"buckets":[]},"price_min":{"value":bound},"price_max":{"value":bound}}
         }});
-        let out=search.format_response(&response,Some(&response),200).unwrap();
-        assert_eq!(sigmie::engine::response_value(&out,"facets.brand"),Some(&json!({"Apple":5,"Dell":3})));
-        assert_eq!(sigmie::engine::response_value(&out,"facets").unwrap()["brand"]["Apple"],5);
-        assert_eq!(out["facets"]["price"]["min"],bound);
-        assert_eq!(out["facets"]["price"]["max"],bound);
+        let out = search.format_response(&response, Some(&response), 200).unwrap();
+        assert_eq!(
+            sigmie::engine::response_value(&out, "facets.brand"),
+            Some(&json!({"Apple":5,"Dell":3}))
+        );
+        assert_eq!(
+            sigmie::engine::response_value(&out, "facets").unwrap()["brand"]["Apple"],
+            5
+        );
+        assert_eq!(out["facets"]["price"]["min"], bound);
+        assert_eq!(out["facets"]["price"]["max"], bound);
     }
-    let raw=json!({"took":1,"hits":{"total":{"value":4},"hits":[]},"aggregations":{"brand":{"doc_count":4,"brand":{"buckets":[{"key":"0","doc_count":4}]}}}});
-    search.facets="brand".into();
-    let result=search.format_response(&raw,Some(&raw),200).unwrap();
-    assert_eq!(sigmie::engine::response_value(&result,"facets.brand").unwrap().to_string(),r#"{"0":4}"#);
-    assert_eq!(result["facets"]["brand"].to_string(),r#"{"0":4}"#);
+    let raw = json!({"took":1,"hits":{"total":{"value":4},"hits":[]},"aggregations":{"brand":{"doc_count":4,"brand":{"buckets":[{"key":"0","doc_count":4}]}}}});
+    search.facets = "brand".into();
+    let result = search.format_response(&raw, Some(&raw), 200).unwrap();
+    assert_eq!(
+        sigmie::engine::response_value(&result, "facets.brand")
+            .unwrap()
+            .to_string(),
+        r#"{"0":4}"#
+    );
+    assert_eq!(result["facets"]["brand"].to_string(), r#"{"0":4}"#);
 }
 
 #[test]
 fn ordered_highlights_and_sort_fields_keep_object_options() {
     use sigmie::search::query::Request;
-    let mut request=Request::new();
-    for (fields,expected) in [
-        (json!({"title":[]}),json!({"title":{}})),
-        (json!([{"title":[]},{"summary":[]}]),json!([{"title":{}},{"summary":{}}])),
-        (json!([{"summary":{}},{"title":{"number_of_fragments":0}}]),json!([{"summary":{}},{"title":{"number_of_fragments":0}}])),
-        (json!([{"matched_fields":["title"]}]),json!({"0":{"matched_fields":["title"]}})),
-        (json!([{"options":[]},{"pre_tags":[]}]),json!([{"options":{}},{"pre_tags":{}}])),
-        (json!([{"type":"plain","fragment_size":30}]),json!({"0":{"type":"plain","fragment_size":30}})),
-        (json!([{"highlight_query":{"match_all":{}}}]),json!({"0":{"highlight_query":{"match_all":{}}}})),
+    let mut request = Request::new();
+    for (fields, expected) in [
+        (json!({"title":[]}), json!({"title":{}})),
+        (
+            json!([{"title":[]},{"summary":[]}]),
+            json!([{"title":{}},{"summary":{}}]),
+        ),
+        (
+            json!([{"summary":{}},{"title":{"number_of_fragments":0}}]),
+            json!([{"summary":{}},{"title":{"number_of_fragments":0}}]),
+        ),
+        (
+            json!([{"matched_fields":["title"]}]),
+            json!({"0":{"matched_fields":["title"]}}),
+        ),
+        (
+            json!([{"options":[]},{"pre_tags":[]}]),
+            json!([{"options":{}},{"pre_tags":{}}]),
+        ),
+        (
+            json!([{"type":"plain","fragment_size":30}]),
+            json!({"0":{"type":"plain","fragment_size":30}}),
+        ),
+        (
+            json!([{"highlight_query":{"match_all":{}}}]),
+            json!({"0":{"highlight_query":{"match_all":{}}}}),
+        ),
     ] {
         request.highlight(json!({"fields":fields}));
-        assert_eq!(request.to_raw()["highlight"]["fields"],expected);
+        assert_eq!(request.to_raw()["highlight"]["fields"], expected);
     }
     for clauses in [
-        vec![json!({"0":"desc"}),json!("brand"),json!({"1":{"order":"asc"}})],
-        vec![json!({"1":{"order":"desc"}})],vec![json!({"1":{}})],
-        vec![json!({"price":"desc"}),json!("_score")],
+        vec![json!({"0":"desc"}), json!("brand"), json!({"1":{"order":"asc"}})],
+        vec![json!({"1":{"order":"desc"}})],
+        vec![json!({"1":{}})],
+        vec![json!({"price":"desc"}), json!("_score")],
     ] {
         request.sort(clauses.clone());
-        assert_eq!(request.to_raw()["sort"],json!(clauses));
+        assert_eq!(request.to_raw()["sort"], json!(clauses));
     }
 }
 
 #[test]
 fn restored_name_queries_use_only_mapped_prefix_fields_and_their_analyzers() {
-    for (prefix,search_analyzer,expected_len) in [(false,None,1),(false,Some("whitespace"),1),(true,None,4)] {
-        let mut mapping=json!({"type":"text","analyzer":"standard","meta":{"type":"name"}});
-        if prefix {mapping["fields"]=json!({"author_text":{"type":"text"}});}
-        if let Some(analyzer)=search_analyzer {mapping["search_analyzer"]=json!(analyzer);}
-        let field=Field::raw("author",mapping);
-        assert_eq!(field.names("author").len(),if prefix {2} else {1});
-        let props=Properties::new([field]);
-        let mut search=Search::new(&props);search.query("Ada");
-        let body=search.build(false).unwrap().value;
-        fn find_clauses(v:&Value,out:&mut Vec<Value>) {
-            if v.get("match").is_some() || v.get("match_phrase_prefix").is_some() || v.get("match_bool_prefix").is_some() {out.push(v.clone());return;}
-            if let Some(map)=v.as_object(){for value in map.values(){find_clauses(value,out);}}
-            if let Some(list)=v.as_array(){for value in list {find_clauses(value,out);}}
+    for (prefix, search_analyzer, expected_len) in [(false, None, 1), (false, Some("whitespace"), 1), (true, None, 4)] {
+        let mut mapping = json!({"type":"text","analyzer":"standard","meta":{"type":"name"}});
+        if prefix {
+            mapping["fields"] = json!({"author_text":{"type":"text"}});
         }
-        let mut clauses=vec![];find_clauses(&body["query"],&mut clauses);
-        assert_eq!(clauses.len(),expected_len,"{body}");
-        assert_eq!(clauses[0]["match"]["author"]["analyzer"],search_analyzer.unwrap_or("standard"));
-        if prefix {assert_eq!(clauses[1]["match_phrase_prefix"]["author.author_text"]["analyzer"],"default");}
+        if let Some(analyzer) = search_analyzer {
+            mapping["search_analyzer"] = json!(analyzer);
+        }
+        let field = Field::raw("author", mapping);
+        assert_eq!(field.names("author").len(), if prefix { 2 } else { 1 });
+        let props = Properties::new([field]);
+        let mut search = Search::new(&props);
+        search.query("Ada");
+        let body = search.build(false).unwrap().value;
+        fn find_clauses(v: &Value, out: &mut Vec<Value>) {
+            if v.get("match").is_some()
+                || v.get("match_phrase_prefix").is_some()
+                || v.get("match_bool_prefix").is_some()
+            {
+                out.push(v.clone());
+                return;
+            }
+            if let Some(map) = v.as_object() {
+                for value in map.values() {
+                    find_clauses(value, out);
+                }
+            }
+            if let Some(list) = v.as_array() {
+                for value in list {
+                    find_clauses(value, out);
+                }
+            }
+        }
+        let mut clauses = vec![];
+        find_clauses(&body["query"], &mut clauses);
+        assert_eq!(clauses.len(), expected_len, "{body}");
+        assert_eq!(
+            clauses[0]["match"]["author"]["analyzer"],
+            search_analyzer.unwrap_or("standard")
+        );
+        if prefix {
+            assert_eq!(
+                clauses[1]["match_phrase_prefix"]["author.author_text"]["analyzer"],
+                "default"
+            );
+        }
     }
 }
 
 #[test]
 fn nested_facet_alternatives_use_their_common_parent_or_root() {
     use sigmie::search::parse_facets_with_filter;
-    let props=Properties::new([Field::raw("orders",json!({"type":"nested","properties":{"state":{"type":"keyword"},"items":{"type":"nested","properties":{"sku":{"type":"keyword"}}}}})),Field::raw("items",json!({"type":"nested","properties":{"sku":{"type":"keyword"}}}))]);
-    let first=parse_facets_with_filter(&props,"orders.items.sku","orders:{state:open OR state:closed}").unwrap();
-    let outer=&first.aggregations["orders.items.sku"];
-    assert_eq!(outer["nested"]["path"],"orders");
+    let props = Properties::new([
+        Field::raw(
+            "orders",
+            json!({"type":"nested","properties":{"state":{"type":"keyword"},"items":{"type":"nested","properties":{"sku":{"type":"keyword"}}}}}),
+        ),
+        Field::raw(
+            "items",
+            json!({"type":"nested","properties":{"sku":{"type":"keyword"}}}),
+        ),
+    ]);
+    let first = parse_facets_with_filter(&props, "orders.items.sku", "orders:{state:open OR state:closed}").unwrap();
+    let outer = &first.aggregations["orders.items.sku"];
+    assert_eq!(outer["nested"]["path"], "orders");
     assert!(outer["aggs"]["_nested"]["filter"].to_string().contains("\"should\""));
-    assert_eq!(outer["aggs"]["_nested"]["aggs"]["_nested"]["nested"]["path"],"orders.items");
-    let invalid=parse_facets_with_filter(&props,"items.sku","items.sku:book OR broken").unwrap();
-    let root=&invalid.aggregations["items.sku"];
-    assert!(root.get("filter").is_some(),"{root}");
-    assert_eq!(root["aggs"]["_nested"]["nested"]["path"],"items");
+    assert_eq!(
+        outer["aggs"]["_nested"]["aggs"]["_nested"]["nested"]["path"],
+        "orders.items"
+    );
+    let invalid = parse_facets_with_filter(&props, "items.sku", "items.sku:book OR broken").unwrap();
+    let root = &invalid.aggregations["items.sku"];
+    assert!(root.get("filter").is_some(), "{root}");
+    assert_eq!(root["aggs"]["_nested"]["nested"]["path"], "items");
 }

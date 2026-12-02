@@ -98,9 +98,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidInput(message) | Self::InvalidResponse(message) => {
-                formatter.write_str(message)
-            }
+            Self::InvalidInput(message) | Self::InvalidResponse(message) => formatter.write_str(message),
             Self::Validation(message) | Self::Lifecycle(message) => formatter.write_str(message),
             Self::Embedding(error) => write!(formatter, "embedding generation failed: {error}"),
             Self::LifecycleRecovery { cause, recovery } => {
@@ -109,19 +107,11 @@ impl fmt::Display for Error {
             Self::Transport(error) => write!(formatter, "engine transport failed: {error}"),
             Self::NoLiveNodes => formatter.write_str("no live engine nodes"),
             Self::Engine(error) => match &error.kind {
-                Some(kind) => write!(
-                    formatter,
-                    "engine request failed ({}): {kind}",
-                    error.status
-                ),
+                Some(kind) => write!(formatter, "engine request failed ({}): {kind}", error.status),
                 None => write!(formatter, "engine request failed ({})", error.status),
             },
             Self::Bulk(response) => {
-                write!(
-                    formatter,
-                    "{} bulk items failed",
-                    response.failures().count()
-                )
+                write!(formatter, "{} bulk items failed", response.failures().count())
             }
             Self::BulkInterrupted { partial, cause } => {
                 write!(
@@ -146,9 +136,7 @@ impl error::Error for Error {
 }
 
 pub(super) fn object(value: &Value) -> Result<&Map<String, Value>, Error> {
-    value
-        .as_object()
-        .ok_or(Error::InvalidInput("expected a JSON object"))
+    value.as_object().ok_or(Error::InvalidInput("expected a JSON object"))
 }
 
 pub(super) fn engine_error(status: u16, payload: Value) -> Error {
@@ -223,9 +211,7 @@ pub fn response_value<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     };
     get(path).or_else(|| {
         for (split, _) in path.rmatch_indices('.') {
-            if let Some(result) =
-                get(&path[..split]).and_then(|child| response_value(child, &path[split + 1..]))
-            {
+            if let Some(result) = get(&path[..split]).and_then(|child| response_value(child, &path[split + 1..])) {
                 return Some(result);
             }
         }
@@ -254,13 +240,11 @@ impl Hit {
     pub fn from_raw(raw: &Value) -> Result<Self, Error> {
         Ok(Self {
             document: Document::from_raw(raw)?,
-            score: raw["_score"]
-                .as_f64()
-                .or_else(|| match raw["_score"].as_str()? {
-                    "Infinity" => Some(f64::INFINITY),
-                    "-Infinity" => Some(f64::NEG_INFINITY),
-                    score => score.parse().ok(),
-                }),
+            score: raw["_score"].as_f64().or_else(|| match raw["_score"].as_str()? {
+                "Infinity" => Some(f64::INFINITY),
+                "-Infinity" => Some(f64::NEG_INFINITY),
+                score => score.parse().ok(),
+            }),
             sort: raw["sort"].as_array().cloned().unwrap_or_default(),
             fields: raw["fields"].clone(),
             highlight: raw["highlight"].clone(),
@@ -277,7 +261,9 @@ impl Hit {
         if let Some(index) = &self.document.index {
             raw.insert("_index".into(), Value::String(index.clone()));
         }
-        if let Some(score) = self.score && raw.get("_score").and_then(Value::as_f64) != Some(score) {
+        if let Some(score) = self.score
+            && raw.get("_score").and_then(Value::as_f64) != Some(score)
+        {
             let value = match score {
                 f64::INFINITY => Value::String("Infinity".into()),
                 f64::NEG_INFINITY => Value::String("-Infinity".into()),
@@ -289,7 +275,9 @@ impl Hit {
             raw.insert("sort".into(), Value::Array(self.sort.clone()));
         }
         for (key, value) in [
-            ("fields", &self.fields), ("highlight", &self.highlight), ("inner_hits", &self.inner_hits),
+            ("fields", &self.fields),
+            ("highlight", &self.highlight),
+            ("inner_hits", &self.inner_hits),
         ] {
             if !value.is_null() {
                 raw.insert(key.into(), value.clone());
@@ -309,7 +297,8 @@ impl SearchResponse {
     /// Validate an engine response before exposing its metadata or hits.
     pub fn decode(status: u16, raw: Value) -> Result<Self, Error> {
         check_engine_error(status, &raw)?;
-        let failure_status = raw["status"].as_u64()
+        let failure_status = raw["status"]
+            .as_u64()
             .and_then(|code| u16::try_from(code).ok())
             .filter(|code| *code >= 400);
         if failure_status.is_some() || !raw["error"].is_null() || partial_search(&raw) {
@@ -341,7 +330,8 @@ impl SearchResponse {
         }
         let metadata = self.raw.as_object_mut().expect("decoded search response object");
         let hits_metadata = metadata.entry("hits").or_insert_with(|| Value::Object(Map::new()));
-        let hits_metadata = hits_metadata.as_object_mut()
+        let hits_metadata = hits_metadata
+            .as_object_mut()
             .ok_or(Error::InvalidResponse("expected search hit metadata"))?;
         hits_metadata.insert("hits".into(), Value::Array(hits));
         Ok(self)

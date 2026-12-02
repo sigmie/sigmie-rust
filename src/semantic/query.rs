@@ -2,12 +2,12 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+use super::{
+    EmbedInput, EmbeddingProvider, Result, SemanticError, SemanticField, Similarity, Strategy, VectorField, VectorPool,
+    is_blank,
+};
 use crate::search::query as dsl;
 use crate::vector::{is_normalized, normalize};
-use super::{
-    EmbedInput, EmbeddingProvider, Result, SemanticError, SemanticField,
-    Similarity, Strategy, VectorField, VectorPool, is_blank,
-};
 
 pub use crate::engine::Engine as SemanticEngine;
 
@@ -29,11 +29,20 @@ pub struct SemanticQuery {
 
 impl SemanticQuery {
     pub fn new(input: SemanticInput) -> Self {
-        Self { input, fields: None, dimensions: None, vector_field: None, weight: 1.0 }
+        Self {
+            input,
+            fields: None,
+            dimensions: None,
+            vector_field: None,
+            weight: 1.0,
+        }
     }
 
     fn accepts(&self, field: &SemanticField, vector: &VectorField, name: &str, fields: Option<&[String]>) -> bool {
-        self.fields.as_deref().or(fields).is_none_or(|fields| fields.contains(&field.path))
+        self.fields
+            .as_deref()
+            .or(fields)
+            .is_none_or(|fields| fields.contains(&field.path))
             && self.dimensions.is_none_or(|dims| dims == vector.dimensions)
             && self.vector_field.as_ref().is_none_or(|expected| expected == name)
     }
@@ -96,14 +105,23 @@ impl VectorWindow {
         let (k, candidates) = knn_window(chunk, self.collapse_top);
         let resize = |options: &mut Value| {
             options["k"] = json!(k);
-            if engine == SemanticEngine::Elasticsearch { options["num_candidates"] = json!(candidates); }
+            if engine == SemanticEngine::Elasticsearch {
+                options["num_candidates"] = json!(candidates);
+            }
         };
         if let Some(clauses) = body.get_mut("knn").and_then(Value::as_array_mut) {
-            for options in clauses { resize(options); }
+            for options in clauses {
+                resize(options);
+            }
         }
         let mut query = &mut body["query"];
-        while query.get("function_score").is_some() { query = &mut query["function_score"]["query"]; }
-        if let Some(clauses) = query.pointer_mut("/bool/must/1/bool/should").and_then(Value::as_array_mut) {
+        while query.get("function_score").is_some() {
+            query = &mut query["function_score"]["query"];
+        }
+        if let Some(clauses) = query
+            .pointer_mut("/bool/must/1/bool/should")
+            .and_then(Value::as_array_mut)
+        {
             for clause in clauses.iter_mut().rev().take(self.query_clause_count) {
                 if let Some(knn) = clause.get_mut("knn") {
                     match engine {
@@ -131,15 +149,27 @@ impl SemanticSearch {
         pools: &mut HashMap<String, VectorPool>,
         facet_only: bool,
     ) -> Result<Value> {
-        let body = if facet_only { keywords.make_facet_search() } else { keywords.make_search() }
-            .map_err(SemanticError::Configuration)?;
-        Ok(self.extend_request(body, keywords, fields, inputs, providers, pools, facet_only).await?.0)
+        let body = if facet_only {
+            keywords.make_facet_search()
+        } else {
+            keywords.make_search()
+        }
+        .map_err(SemanticError::Configuration)?;
+        Ok(self
+            .extend_request(body, keywords, fields, inputs, providers, pools, facet_only)
+            .await?
+            .0)
     }
 
     pub(crate) async fn extend_request(
-        &self, mut body: Value, keywords: &crate::search::Search<'_>, fields: &[SemanticField],
-        inputs: &[SemanticQuery], providers: &HashMap<String, &dyn EmbeddingProvider>,
-        pools: &mut HashMap<String, VectorPool>, facet_only: bool,
+        &self,
+        mut body: Value,
+        keywords: &crate::search::Search<'_>,
+        fields: &[SemanticField],
+        inputs: &[SemanticQuery],
+        providers: &HashMap<String, &dyn EmbeddingProvider>,
+        pools: &mut HashMap<String, VectorPool>,
+        facet_only: bool,
     ) -> Result<(Value, VectorWindow)> {
         let mut search = self.clone();
         if search.fields.is_none() {
@@ -147,45 +177,72 @@ impl SemanticSearch {
         }
         let qualify = |name: &str| keywords.properties.qualified(name).into_owned();
         if let Some(scope) = &mut search.fields {
-            for name in scope { *name = qualify(name); }
-        }
-        let fields: Vec<_> = fields.iter().cloned().map(|mut field| {
-            let path = qualify(&field.path);
-            if let Some(weight) = keywords.weights.get(&path).or_else(|| keywords.weights.get(&field.path)) {
-                field.weight *= weight;
+            for name in scope {
+                *name = qualify(name);
             }
-            field.path = path;
-            field
-        }).collect();
+        }
+        let fields: Vec<_> = fields
+            .iter()
+            .cloned()
+            .map(|mut field| {
+                let path = qualify(&field.path);
+                if let Some(weight) = keywords
+                    .weights
+                    .get(&path)
+                    .or_else(|| keywords.weights.get(&field.path))
+                {
+                    field.weight *= weight;
+                }
+                field.path = path;
+                field
+            })
+            .collect();
         let scoped_inputs;
         let inputs = if keywords.properties.name().is_some() {
-            scoped_inputs = inputs.iter().cloned().map(|mut input| {
-                if let Some(scope) = &mut input.fields {
-                    for name in scope { *name = qualify(name); }
-                }
-                input
-            }).collect::<Vec<_>>();
+            scoped_inputs = inputs
+                .iter()
+                .cloned()
+                .map(|mut input| {
+                    if let Some(scope) = &mut input.fields {
+                        for name in scope {
+                            *name = qualify(name);
+                        }
+                    }
+                    input
+                })
+                .collect::<Vec<_>>();
             scoped_inputs.as_slice()
-        } else { inputs };
+        } else {
+            inputs
+        };
 
-        if search.enabled && search.engine == SemanticEngine::Elasticsearch
-            && let Some(fields) = body.pointer_mut("/highlight/fields").and_then(Value::as_object_mut) {
+        if search.enabled
+            && search.engine == SemanticEngine::Elasticsearch
+            && let Some(fields) = body.pointer_mut("/highlight/fields").and_then(Value::as_object_mut)
+        {
             for options in fields.values_mut() {
-                if options["type"] == "plain" { options["type"] = json!("unified"); }
+                if options["type"] == "plain" {
+                    options["type"] = json!("unified");
+                }
             }
         }
         let main = &body["query"];
         let query = if let Some(score) = main.get("function_score") {
             if search.document_boost.is_none() {
-                search.document_boost = score["script_score"]["script"]["params"]["field"].as_str()
-                    .map(|field| DocumentBoost { field: field.to_owned() });
+                search.document_boost = score["script_score"]["script"]["params"]["field"]
+                    .as_str()
+                    .map(|field| DocumentBoost {
+                        field: field.to_owned(),
+                    });
             }
             &score["query"]
         } else {
             main
         };
         let Some([filters, alternatives]) = query["bool"]["must"].as_array().map(Vec::as_slice) else {
-            return Err(SemanticError::Configuration("Expected a compiled keyword search query.".into()));
+            return Err(SemanticError::Configuration(
+                "Expected a compiled keyword search query.".into(),
+            ));
         };
         let keyword_filter = filters["bool"]["filter"][0].clone();
         if search.filter == SemanticSearch::default().filter {
@@ -193,7 +250,9 @@ impl SemanticSearch {
         } else {
             search.filter = dsl::boolean(vec![], vec![], vec![], vec![keyword_filter, search.filter]);
         }
-        search.post_filter = if facet_only { None } else {
+        search.post_filter = if facet_only {
+            None
+        } else {
             search.post_filter.or_else(|| body.get("post_filter").cloned())
         };
         if let Some(size) = body["collapse"]["inner_hits"]["size"].as_u64() {
@@ -201,13 +260,20 @@ impl SemanticSearch {
         }
         let mut keyword_clauses = alternatives["bool"]["should"].as_array().cloned().unwrap_or_default();
         let clauses = search.prepare(&fields, inputs, providers, pools).await?;
-        let vector_requested = inputs.iter().any(|query| !matches!(query.input, SemanticInput::Text(_)))
-            || !clauses.knn.is_empty() || !clauses.query.is_empty();
+        let vector_requested = inputs
+            .iter()
+            .any(|query| !matches!(query.input, SemanticInput::Text(_)))
+            || !clauses.knn.is_empty()
+            || !clauses.query.is_empty();
         if vector_requested && keyword_clauses.as_slice() == [dsl::match_all()] {
             keyword_clauses.clear();
         }
         let has_knn = !clauses.knn.is_empty() || clauses.query.iter().any(|q| q.get("knn").is_some());
-        let window = VectorWindow { has_knn, query_clause_count: clauses.query.len(), collapse_top: search.collapse_top };
+        let window = VectorWindow {
+            has_knn,
+            query_clause_count: clauses.query.len(),
+            collapse_top: search.collapse_top,
+        };
         search.write_body(&mut body, keyword_clauses, clauses, vector_requested);
         Ok((body, window))
     }
@@ -252,7 +318,11 @@ impl SemanticSearch {
             }
 
             for (name, items) in batches {
-                pools.get_mut(name).expect("pool created for batch").fetch_many(providers[name], &items).await?;
+                pools
+                    .get_mut(name)
+                    .expect("pool created for batch")
+                    .fetch_many(providers[name], &items)
+                    .await?;
             }
         }
         self.clauses(fields, inputs, pools)
@@ -273,7 +343,8 @@ impl SemanticSearch {
             || self.filter.clone(),
             |facet| dsl::boolean(vec![], vec![], vec![], vec![self.filter.clone(), facet.clone()]),
         );
-        let top_level = self.engine == SemanticEngine::Elasticsearch && self.document_boost.is_none() && self.collapse_top == 0;
+        let top_level =
+            self.engine == SemanticEngine::Elasticsearch && self.document_boost.is_none() && self.collapse_top == 0;
 
         for input in inputs {
             for field in fields {
@@ -288,24 +359,31 @@ impl SemanticSearch {
                     let caller_vector = matches!(&input.input, SemanticInput::Vector(_));
                     let query = match &input.input {
                         SemanticInput::Vector(raw) => Some(raw.as_slice()),
-                        SemanticInput::Text(text) | SemanticInput::Image(text) if !is_blank(text) => {
-                            pools.get(pool_name(vector)).and_then(|pool| pool.get(&EmbedInput::new(text, Some(vector.dimensions))))
-                        }
+                        SemanticInput::Text(text) | SemanticInput::Image(text) if !is_blank(text) => pools
+                            .get(pool_name(vector))
+                            .and_then(|pool| pool.get(&EmbedInput::new(text, Some(vector.dimensions)))),
                         _ => None,
                     };
                     let Some(query) = query.filter(|query| {
-                        query.len() == vector.dimensions && !query.is_empty() && query.iter().all(|coordinate| coordinate.is_finite())
-                    }) else { continue };
+                        query.len() == vector.dimensions
+                            && !query.is_empty()
+                            && query.iter().all(|coordinate| coordinate.is_finite())
+                    }) else {
+                        continue;
+                    };
 
                     let similarity = vector.effective_similarity(&field.kind);
-                    let query = if vector.normalize && (!caller_vector || similarity == Similarity::DotProduct)
-                        && !is_normalized(query, 0.0001) {
+                    let query = if vector.normalize
+                        && (!caller_vector || similarity == Similarity::DotProduct)
+                        && !is_normalized(query, 0.0001)
+                    {
                         normalize(query)
                     } else {
                         query.to_vec()
                     };
                     let path = format!("_embeddings.{}.{name}", field.path);
-                    let mut clause = self.vector_clause(field, vector, &path, json!(query), &candidate_filter, boost)?;
+                    let mut clause =
+                        self.vector_clause(field, vector, &path, json!(query), &candidate_filter, boost)?;
                     if top_level && vector.strategy() != Strategy::ScriptScore {
                         result.knn.push(clause["knn"].take());
                     } else {
@@ -328,8 +406,14 @@ impl SemanticSearch {
     ) -> Result<Value> {
         vector.validate_engine(self.engine)?;
         if vector.strategy() == Strategy::ScriptScore {
-            return Ok(exact_query(self.engine, path, operand, vector.effective_similarity(&field.kind),
-                vector.normalize && vector.boosted_by.is_none(), boost));
+            return Ok(exact_query(
+                self.engine,
+                path,
+                operand,
+                vector.effective_similarity(&field.kind),
+                vector.normalize && vector.boosted_by.is_none(),
+                boost,
+            ));
         }
         let (k, candidates) = knn_window(self.candidate_window, self.collapse_top);
         Ok(dsl::knn(self.engine, path, operand, k, candidates, filter, boost))
@@ -361,7 +445,10 @@ impl SemanticSearch {
             );
         }
         if self.collapse_top > 0 && clauses.knn.is_empty() {
-            if let Some(min_score) = body.get("min_score").filter(|score| score.as_f64().is_some_and(|score| score > 0.0)) {
+            if let Some(min_score) = body
+                .get("min_score")
+                .filter(|score| score.as_f64().is_some_and(|score| score > 0.0))
+            {
                 query = json!({"function_score": {"query": query, "boost": 1, "boost_mode": "multiply", "min_score": min_score}});
             }
         }
@@ -378,7 +465,11 @@ impl SemanticSearch {
 }
 
 fn pool_name(vector: &VectorField) -> &str {
-    vector.search_api.as_deref().or(vector.api.as_deref()).unwrap_or("default")
+    vector
+        .search_api
+        .as_deref()
+        .or(vector.api.as_deref())
+        .unwrap_or("default")
 }
 
 fn exact_query(
@@ -395,7 +486,9 @@ fn exact_query(
             let escaped = field.replace('\\', "\\\\").replace('\'', "\\'");
             let dot_product = format!("dotProduct(params.query_vector, '{escaped}')");
             let source = match similarity {
-                Similarity::Cosine => format!("Math.max(0.0, cosineSimilarity(params.query_vector, '{escaped}') + 1.0)"),
+                Similarity::Cosine => {
+                    format!("Math.max(0.0, cosineSimilarity(params.query_vector, '{escaped}') + 1.0)")
+                }
                 Similarity::Euclidean => format!("1 / (1 + l2norm(params.query_vector, '{escaped}'))"),
                 Similarity::DotProduct if normalized => format!("Math.max(0.0, {dot_product} + 1.0)"),
                 _ => format!("double value = {dot_product}; return value < 0 ? 1 / (1 + -value) : value + 1;"),
@@ -405,7 +498,9 @@ fn exact_query(
         SemanticEngine::OpenSearch => {
             let source = match similarity {
                 Similarity::Cosine => "cosineSimilarity(params.query_vector, doc[params.field]) + 1.0".to_owned(),
-                Similarity::Euclidean => "1 / (1 + Math.sqrt(l2Squared(params.query_vector, doc[params.field])))".to_owned(),
+                Similarity::Euclidean => {
+                    "1 / (1 + Math.sqrt(l2Squared(params.query_vector, doc[params.field])))".to_owned()
+                }
                 _ => {
                     let script = "float[] vector = doc[params.field].value;\ndouble product = 0;\nfor (int i = 0; i < vector.length; i++) {\n    product += vector[i] * params.query_vector[i];\n}";
                     let score = if similarity == Similarity::DotProduct && normalized {
@@ -419,7 +514,10 @@ fn exact_query(
             (source, json!({"query_vector": vector, "field": field}))
         }
     };
-    let mut clause = dsl::nested(path, dsl::function_score(dsl::exists(&field), &source, params, "multiply"));
+    let mut clause = dsl::nested(
+        path,
+        dsl::function_score(dsl::exists(&field), &source, params, "multiply"),
+    );
     clause["nested"]["boost"] = json!(boost);
     clause
 }
@@ -434,5 +532,10 @@ pub(super) fn vector_groups(value: &Value) -> Vec<Vec<f64>> {
     if let Some(vector) = value.get("vector") {
         return vector_groups(vector);
     }
-    value.as_object().into_iter().flat_map(|map| map.values()).flat_map(vector_groups).collect()
+    value
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.values())
+        .flat_map(vector_groups)
+        .collect()
 }

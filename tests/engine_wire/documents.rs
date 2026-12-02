@@ -21,10 +21,7 @@ async fn test_dot_only_ids_use_document_body_operations() {
         Engine::Elasticsearch,
         &[
             (200, r#"{"docs":[]}"#),
-            (
-                200,
-                r#"{"items":[{"delete":{"status":200,"result":"deleted"}}]}"#,
-            ),
+            (200, r#"{"items":[{"delete":{"status":200,"result":"deleted"}}]}"#),
         ],
     );
     let collection = client.collection("movies");
@@ -33,10 +30,7 @@ async fn test_dot_only_ids_use_document_body_operations() {
     let requests = server.join().unwrap();
     assert_eq!(requests[0].line, "POST /movies/_mget HTTP/1.1");
     assert_eq!(requests[0].json(), json!({ "docs": [{ "_id": ".." }] }));
-    assert_eq!(
-        requests[1].line,
-        "POST /movies/_bulk?refresh=false HTTP/1.1"
-    );
+    assert_eq!(requests[1].line, "POST /movies/_bulk?refresh=false HTTP/1.1");
     assert_eq!(requests[1].ndjson(), [json!({ "delete": { "_id": "." } })]);
 }
 
@@ -46,10 +40,7 @@ async fn test_multiget_preserves_literal_commas_in_field_names() {
     // HttpAddressedTest::test_multi_get_keeps_sources_when_found_is_filtered_out
     let (client, server) = fixture(
         Engine::Elasticsearch,
-        &[(
-            200,
-            r#"{"docs":[{"_source":{"last, first":"Alien"}},{"found":false}]}"#,
-        )],
+        &[(200, r#"{"docs":[{"_source":{"last, first":"Alien"}},{"found":false}]}"#)],
     );
     let docs = client
         .collection("movies")
@@ -84,10 +75,7 @@ async fn test_bulk_delete_surfaces_an_item_failure_after_a_missing_document() {
     );
     let collection = client.collection("movies");
     assert!(!collection.remove_many(&["missing"]).await.unwrap());
-    let error = collection
-        .remove_many(&["missing", "rejected"])
-        .await
-        .unwrap_err();
+    let error = collection.remove_many(&["missing", "rejected"]).await.unwrap_err();
     assert_eq!(error.status(), Some(429));
     assert_eq!(error.kind(), Some("es_rejected_execution_exception"));
     let Error::Bulk(response) = error else {
@@ -114,8 +102,7 @@ async fn test_merge_exposes_every_failed_item_with_its_status_and_id() {
     ]}"#,
         )],
     );
-    let docs =
-        ["bad-mapping", "conflict", "overloaded"].map(|id| Document::new(json!({})).with_id(id));
+    let docs = ["bad-mapping", "conflict", "overloaded"].map(|id| Document::new(json!({})).with_id(id));
     let error = client.collection("movies").merge(&docs).await.unwrap_err();
     assert_eq!(error.status(), Some(400));
     let Error::Bulk(response) = error else {
@@ -125,10 +112,7 @@ async fn test_merge_exposes_every_failed_item_with_its_status_and_id() {
         .failures()
         .map(|item| (item.id.as_deref().unwrap(), item.status))
         .collect::<Vec<_>>();
-    assert_eq!(
-        failures,
-        [("bad-mapping", 400), ("conflict", 409), ("overloaded", 429)]
-    );
+    assert_eq!(failures, [("bad-mapping", 400), ("conflict", 409), ("overloaded", 429)]);
     server.join().unwrap();
 }
 
@@ -237,11 +221,7 @@ async fn test_merge_batches_large_documents_and_reports_failures_across_batches(
     assert_eq!(response.items[1].id.as_deref(), Some("generated"));
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 3);
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.body.len() < 5 * 1024 * 1024)
-    );
+    assert!(requests.iter().all(|request| request.body.len() < 5 * 1024 * 1024));
 }
 
 #[tokio::test]
@@ -256,10 +236,7 @@ async fn test_clear_refreshes_pending_writes_before_selecting_documents() {
         .unwrap();
     let requests = server.join().unwrap();
     assert_eq!(requests[0].line, "POST /movies/_refresh HTTP/1.1");
-    assert_eq!(
-        requests[1].line,
-        "POST /movies/_delete_by_query?refresh=true HTTP/1.1"
-    );
+    assert_eq!(requests[1].line, "POST /movies/_delete_by_query?refresh=true HTTP/1.1");
     assert_eq!(requests[1].json(), json!({ "query": { "match_all": {} } }));
 }
 
@@ -268,17 +245,10 @@ async fn test_update_by_query_reports_conflicts_without_item_errors() {
     // HttpAddressedTest::test_update_by_query_reports_conflicts_without_item_errors
     let (client, server) = fixture(
         Engine::Elasticsearch,
-        &[(
-            200,
-            r#"{"timed_out":false,"version_conflicts":1,"failures":[]}"#,
-        )],
+        &[(200, r#"{"timed_out":false,"version_conflicts":1,"failures":[]}"#)],
     );
     let result = client
-        .update_by_query(
-            "movies",
-            &json!({ "query": { "match_all": {} } }),
-            Refresh::None,
-        )
+        .update_by_query("movies", &json!({ "query": { "match_all": {} } }), Refresh::None)
         .await;
     let Err(Error::Engine(error)) = result else {
         panic!("expected failed update");
@@ -338,25 +308,44 @@ async fn an_interrupted_bulk_keeps_previously_confirmed_item_results() {
 async fn bulk_and_delete_by_query_failures_cannot_look_successful() {
     // HttpAddressedTest::test_bulk_with_only_the_error_flag_rejects_failed_writes
     // HttpAddressedTest::test_clear_reports_delete_by_query_failures
-    let (client,server) = fixture(Engine::Elasticsearch,&[
-        (200,r#"{"errors":true}"#),
-        (200,r#"{"failures":[{"status":409,"cause":{"type":"version_conflict_engine_exception"}}],"deleted":0}"#),
-    ]);
-    let bulk = sigmie::engine::BulkOperation::Delete { id:"missing".into() };
-    assert!(client.bulk("movies",&[bulk],Refresh::None,false).await.is_err());
-    let error = client.delete_by_query("movies",&json!({"match_all":{}}),Refresh::Immediate).await.unwrap_err();
-    assert_eq!(error.kind(),Some("version_conflict_engine_exception"));
-    assert_eq!(error.status(),Some(409));
-    assert_eq!(server.join().unwrap().len(),2);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, r#"{"errors":true}"#),
+            (
+                200,
+                r#"{"failures":[{"status":409,"cause":{"type":"version_conflict_engine_exception"}}],"deleted":0}"#,
+            ),
+        ],
+    );
+    let bulk = sigmie::engine::BulkOperation::Delete { id: "missing".into() };
+    assert!(client.bulk("movies", &[bulk], Refresh::None, false).await.is_err());
+    let error = client
+        .delete_by_query("movies", &json!({"match_all":{}}), Refresh::Immediate)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), Some("version_conflict_engine_exception"));
+    assert_eq!(error.status(), Some(409));
+    assert_eq!(server.join().unwrap().len(), 2);
 }
 
 #[tokio::test]
 async fn single_document_preserves_the_engine_payload_too_large_error() {
-    let (client,server) = fixture(Engine::Elasticsearch,&[(413,r#"{"error":{"type":"content_too_long_exception","reason":"too large"},"status":413}"#)]);
-    let error = client.collection("movies").add(Document::new(json!({"title":"large"}))).await.unwrap_err();
-    assert_eq!(error.status(),Some(413));
-    assert_eq!(error.kind(),Some("content_too_long_exception"));
-    assert_eq!(server.join().unwrap().len(),1);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[(
+            413,
+            r#"{"error":{"type":"content_too_long_exception","reason":"too large"},"status":413}"#,
+        )],
+    );
+    let error = client
+        .collection("movies")
+        .add(Document::new(json!({"title":"large"})))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(413));
+    assert_eq!(error.kind(), Some("content_too_long_exception"));
+    assert_eq!(server.join().unwrap().len(), 1);
 }
 
 #[test]
@@ -368,7 +357,10 @@ fn dotted_document_projection_collects_values_across_lists_and_objects() {
         {"product":false},
         {"other":"unrelated"}
     ],"details":{"0":"paid"}}));
-    assert_eq!(source.values_at("orders.product.code"), [&json!("A"), &json!("B"), &json!("C")]);
+    assert_eq!(
+        source.values_at("orders.product.code"),
+        [&json!("A"), &json!("B"), &json!("C")]
+    );
     assert_eq!(source.values_at("details"), [&json!({"0":"paid"})]);
     assert!(source.values_at("orders.product.missing").is_empty());
 }

@@ -62,11 +62,7 @@ impl AnalyticsWindow {
         self.set_bounds(self.from, to)
     }
 
-    pub fn set_bounds(
-        &mut self,
-        from: DateTime<FixedOffset>,
-        to: DateTime<FixedOffset>,
-    ) -> Result<(), String> {
+    pub fn set_bounds(&mut self, from: DateTime<FixedOffset>, to: DateTime<FixedOffset>) -> Result<(), String> {
         *self = Self {
             format: self.format,
             ..Self::new(from, to)?
@@ -132,7 +128,7 @@ impl AnalyticsWindow {
     }
 
     fn text(&self, date: DateTime<FixedOffset>) -> String {
-        if !(0..=9999).contains(&date.year()) && matches!(self.format,WindowFormat::Iso|WindowFormat::Milliseconds) {
+        if !(0..=9999).contains(&date.year()) && matches!(self.format, WindowFormat::Iso | WindowFormat::Milliseconds) {
             return super::date_string(date);
         }
         match self.format {
@@ -167,11 +163,7 @@ impl AnalyticsWindow {
         let mut range = json!({"gte":from,"lt":to});
         if self.format != WindowFormat::UnixSeconds {
             let (a, b) = (date_format(&from), date_format(&to));
-            range["format"] = if a == b {
-                json!(a)
-            } else {
-                json!(format!("{a}||{b}"))
-            };
+            range["format"] = if a == b { json!(a) } else { json!(format!("{a}||{b}")) };
         }
         json!({"range":{field:range}})
     }

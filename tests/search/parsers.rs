@@ -1,6 +1,4 @@
-use crate::json_fixture::{
-    diff, diff_with, php_integral_float, pointer_key,
-};
+use crate::json_fixture::{diff, diff_with, php_integral_float, pointer_key};
 use std::{
     collections::HashMap,
     time::{SystemTime, UNIX_EPOCH},
@@ -9,9 +7,7 @@ use std::{
 use serde_json::{Value, json};
 use sigmie::{
     engine::{BulkOperation, Client, Engine, Error, Refresh},
-    search::{
-        Parsed, Properties, Search, parse_facets, parse_filter, parse_filter_for_facet, parse_sort,
-    },
+    search::{Parsed, Properties, Search, parse_facets, parse_filter, parse_filter_for_facet, parse_sort},
 };
 
 fn capture() -> Value {
@@ -49,11 +45,9 @@ fn fixture_search<'a>(row: &Value, properties: &'a Properties) -> Search<'a> {
 }
 
 fn source_fields(value: &Value) -> Option<Vec<String>> {
-    value.as_array().map(|list| {
-        list.iter()
-            .map(|name| name.as_str().unwrap().into())
-            .collect()
-    })
+    value
+        .as_array()
+        .map(|list| list.iter().map(|name| name.as_str().unwrap().into()).collect())
 }
 
 fn properties(row: &Value) -> Properties {
@@ -67,7 +61,11 @@ fn properties(row: &Value) -> Properties {
 
     let mut properties = Properties::from_raw(&row["blueprint"]);
     if let Some(path) = row["path"].as_str().filter(|p| !p.is_empty() && *p != "mappings") {
-        properties = if row["nested_path"].as_str() == Some(path) {properties.with_nested_scope(path)} else {properties.with_name(path)};
+        properties = if row["nested_path"].as_str() == Some(path) {
+            properties.with_nested_scope(path)
+        } else {
+            properties.with_name(path)
+        };
     }
     mark(&mut properties, "", row["disjunctive"].as_array().unwrap());
     properties
@@ -84,8 +82,7 @@ pub(super) fn php_sort_number(path: &str, expected: &Value, actual: &Value) -> b
 }
 
 fn php_histogram_interval(path: &str, expected: &Value, actual: &Value) -> bool {
-    (path.ends_with("/histogram/interval") || path.ends_with("/meta/interval"))
-        && php_integral_float(expected, actual)
+    (path.ends_with("/histogram/interval") || path.ends_with("/meta/interval")) && php_integral_float(expected, actual)
 }
 
 pub(super) fn php_empty_array_as_object(expected: &Value, actual: &Value) -> bool {
@@ -108,9 +105,7 @@ fn remove_redundant_required_matches(value: &mut Value) {
                 .get_mut("bool")
                 .and_then(|query| query.get_mut("must"))
                 .and_then(Value::as_array_mut)
-                && required
-                    .iter()
-                    .any(|clause| clause.get("match_all").is_none())
+                && required.iter().any(|clause| clause.get("match_all").is_none())
             {
                 required.retain(|clause| clause.get("match_all").is_none());
             }
@@ -118,27 +113,20 @@ fn remove_redundant_required_matches(value: &mut Value) {
                 remove_redundant_required_matches(value);
             }
         }
-        Value::Array(values) => values
-            .iter_mut()
-            .for_each(remove_redundant_required_matches),
+        Value::Array(values) => values.iter_mut().for_each(remove_redundant_required_matches),
         _ => {}
     }
 }
 
 async fn insert(client: &Client, name: &str, row: &Value, schema: &Value) -> Result<(), Error> {
-    let mut settings = row["index"]["settings"]
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
+    let mut settings = row["index"]["settings"].as_object().cloned().unwrap_or_default();
     settings.insert("number_of_replicas".into(), json!(0));
     let mapping = if row["index"]["mappings"].is_object() {
         row["index"]["mappings"].clone()
     } else {
         json!({"properties":schema["blueprint"]})
     };
-    client
-        .create_index(name, &Value::Object(settings), &mapping)
-        .await?;
+    client.create_index(name, &Value::Object(settings), &mapping).await?;
     let documents: Vec<_> = row["documents"]
         .as_array()
         .unwrap()
@@ -148,9 +136,7 @@ async fn insert(client: &Client, name: &str, row: &Value, schema: &Value) -> Res
             source: pair[1].clone(),
         })
         .collect();
-    client
-        .bulk(name, &documents, Refresh::Immediate, false)
-        .await?;
+    client.bulk(name, &documents, Refresh::Immediate, false).await?;
     Ok(())
 }
 
@@ -162,10 +148,7 @@ async fn php_parser_searches_replay_the_same_hits_and_facets() {
     let run = format!(
         "sigmie-parser-{}-{}",
         std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
     );
     let mut fixtures = HashMap::new();
     let mut errors = vec![];
@@ -178,14 +161,8 @@ async fn php_parser_searches_replay_the_same_hits_and_facets() {
         } else {
             let name = format!("{run}-{}", fixtures.len());
             let name = fixtures.entry(fingerprint).or_insert(name);
-            if let Err(error) =
-                insert(&client, name, &capture["datasets"][fingerprint], schema).await
-            {
-                errors.push(format!(
-                    "{} fixture: {error}: {:?}",
-                    row["case"],
-                    error.reason()
-                ));
+            if let Err(error) = insert(&client, name, &capture["datasets"][fingerprint], schema).await {
+                errors.push(format!("{} fixture: {error}: {:?}", row["case"], error.reason()));
                 continue;
             }
             name
@@ -226,8 +203,7 @@ async fn php_parser_searches_replay_the_same_hits_and_facets() {
                 .as_object_mut()
                 .and_then(|facet| facet.remove("histogram"))
                 .unwrap_or(Value::Null);
-            let hash =
-                ring::digest::digest(&ring::digest::SHA256, histogram.to_string().as_bytes());
+            let hash = ring::digest::digest(&ring::digest::SHA256, histogram.to_string().as_bytes());
             let hash = hash
                 .as_ref()
                 .iter()
@@ -247,10 +223,7 @@ async fn php_parser_searches_replay_the_same_hits_and_facets() {
             errors.push(format!("{} {} {error}", row["case"], row["input"]));
         }
     }
-    assert!(
-        !fixtures.is_empty(),
-        "the capture fixture must contribute documents"
-    );
+    assert!(!fixtures.is_empty(), "the capture fixture must contribute documents");
     for name in fixtures.values() {
         if let Err(error) = client.delete_index(name).await {
             errors.push(format!("delete {name}: {error}"));
@@ -281,7 +254,9 @@ fn check_parser_calls(capture: &Value) {
                 properties.insert(field);
             }
             Some("SearchCorrectnessTest::test_custom_facet_receives_the_complete_parameter") => {
-                let field = properties.0[0].clone().with_facet_aggregation(|path, name| Ok(json!({name:{"terms":{"field":path}}})));
+                let field = properties.0[0]
+                    .clone()
+                    .with_facet_aggregation(|path, name| Ok(json!({name:{"terms":{"field":path}}})));
                 properties.insert(field);
             }
             _ => (),
@@ -290,9 +265,7 @@ fn check_parser_calls(capture: &Value) {
         let action = row["action"].as_str().unwrap();
         let parsed = match action {
             "filter" => parse_filter(&properties, input),
-            "facet_filter" => {
-                parse_filter_for_facet(&properties, input, row["selection"].as_str().unwrap())
-            }
+            "facet_filter" => parse_filter_for_facet(&properties, input, row["selection"].as_str().unwrap()),
             "sort" => Ok(parse_sort(&properties, input)),
             "selection" => parse_facets(&properties, "", input).map(|p| Parsed {
                 value: json!(p.selection),
@@ -314,9 +287,7 @@ fn check_parser_calls(capture: &Value) {
         let strict = row["strict"] == true;
         let got = parsed.and_then(|parsed| {
             if strict {
-                parsed
-                    .strict()
-                    .map(|value| json!({"value":value,"errors":[]}))
+                parsed.strict().map(|value| json!({"value":value,"errors":[]}))
             } else {
                 Ok(json!({"value":parsed.value,"errors":parsed.errors}))
             }
@@ -367,8 +338,7 @@ fn completion_fields_reject_keyword_projections() {
 
 #[test]
 fn invalid_ranges_are_reported_and_dense_histograms_reject_a_wider_interval() {
-    let properties =
-        Properties::from_raw(&json!({"price":{"type":"scaled_float","meta":{"type":"price"}}}));
+    let properties = Properties::from_raw(&json!({"price":{"type":"scaled_float","meta":{"type":"price"}}}));
     for (input, symbol) in [
         ("price>10", "gt"),
         ("price>=10", "gte"),
@@ -379,11 +349,7 @@ fn invalid_ranges_are_reported_and_dense_histograms_reject_a_wider_interval() {
         assert_eq!(clause["bool"]["must"][0]["range"]["price"][symbol], "10");
     }
     for input in ["price:..100", "price!=100"] {
-        assert!(
-            parse_filter(&properties, input)
-                .and_then(Parsed::strict)
-                .is_err()
-        );
+        assert!(parse_filter(&properties, input).and_then(Parsed::strict).is_err());
     }
     let mut search = Search::new(&properties);
     search.facets = "price:10".into();
@@ -418,10 +384,7 @@ async fn geo_and_large_lists(endpoint: &str, engine: Engine) {
     let root = format!(
         "sigmie-parser-geo-{}-{}",
         std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
     );
     let stores = format!("{root}-stores");
     let online = format!("{root}-webshops");
@@ -447,12 +410,7 @@ async fn geo_and_large_lists(endpoint: &str, engine: Engine) {
     assert_eq!(ids(term_hits), ["last"]);
 }
 
-async fn geo_and_terms_requests(
-    client: &Client,
-    stores: &str,
-    online: &str,
-    terms: &str,
-) -> Result<[Value; 2], Error> {
+async fn geo_and_terms_requests(client: &Client, stores: &str, online: &str, terms: &str) -> Result<[Value; 2], Error> {
     let stores_mapping = json!({"name":{"type":"text"}, "location":{"type":"geo_point"}});
     let online_mapping = json!({"name":{"type":"text"}});
     let terms_mapping = json!({"sku":{"type":"keyword"}});
@@ -465,11 +423,7 @@ async fn geo_and_terms_requests(
                 ["berlin", {"name":"Berlin","location":{"lat":52.52,"lon":13.40}}]
             ]),
         ),
-        (
-            online,
-            &online_mapping,
-            json!([["online", {"name":"Online"}]]),
-        ),
+        (online, &online_mapping, json!([["online", {"name":"Online"}]])),
         (
             terms,
             &terms_mapping,
@@ -494,9 +448,7 @@ async fn geo_and_terms_requests(
 
     let properties = Properties::from_raw(&terms_mapping);
     let mut filter = Search::new(&properties);
-    let list = (1..=65537)
-        .map(|id| format!("'id-{id}'"))
-        .collect::<Vec<_>>();
+    let list = (1..=65537).map(|id| format!("'id-{id}'")).collect::<Vec<_>>();
     filter.filters = format!("sku:[{}]", list.join(","));
     let terms = filter.execute(client, terms).await?;
     Ok([geo, terms])
@@ -508,6 +460,8 @@ fn lenient_facet_parsing_retains_the_failing_factory_and_field_diagnostic() {
         .with_facet_aggregation(|_, _| Err("Broken facet aggregation".into()))]);
     let facets = sigmie::search::parse_facets(&schema, "broken_facet", "").unwrap();
     assert_eq!(facets.aggregations, json!([]));
-    assert_eq!(facets.errors,
-        [json!({"message":"Broken facet aggregation","field":"broken_facet"})]);
+    assert_eq!(
+        facets.errors,
+        [json!({"message":"Broken facet aggregation","field":"broken_facet"})]
+    );
 }

@@ -1,5 +1,6 @@
 use super::{
-    Field, InnerHits, Parsed, Properties, parse_facets, parse_filter, parse_sort, query::*,
+    Field, InnerHits, Parsed, Properties, parse_facets, parse_filter, parse_sort,
+    query::*,
     response::{FormattedSearch, SearchOutput, SearchPagination},
 };
 use crate::engine::{Client, Engine, Error, SearchResponse};
@@ -122,15 +123,15 @@ impl<'a> Search<'a> {
             let options = json!({"type":"plain","pre_tags":[pre],"post_tags":[post],"fragment_size":150,"number_of_fragments":3,"no_match_size":150});
             fields[name] = options.clone();
             let prefix = field.and_then(|f| {
-                (f.kind() == "name" && f.mapping["fields"][format!("{}_text", f.name.rsplit('.').next().unwrap_or(&f.name))].is_object())
-                    .then(|| format!("{name}.{}_text", f.name))
+                (f.kind() == "name"
+                    && f.mapping["fields"][format!("{}_text", f.name.rsplit('.').next().unwrap_or(&f.name))]
+                        .is_object())
+                .then(|| format!("{name}.{}_text", f.name))
             });
             if let Some(p) = &prefix {
                 fields[p] = options;
             }
-            if field.is_some_and(|f| {
-                f.ty() == "search_as_you_type" || f.mapping.get("index_prefixes").is_some()
-            }) {
+            if field.is_some_and(|f| f.ty() == "search_as_you_type" || f.mapping.get("index_prefixes").is_some()) {
                 let mut matched = vec![format!("{name}._index_prefix")];
                 matched.extend(prefix);
                 fields[name]["type"] = json!("unified");
@@ -149,12 +150,7 @@ impl<'a> Search<'a> {
     pub fn query(&mut self, text: &str) -> &mut Self {
         self.scoped_query(text, 1., None)
     }
-    pub fn scoped_query(
-        &mut self,
-        text: &str,
-        weight: f64,
-        fields: Option<Vec<String>>,
-    ) -> &mut Self {
+    pub fn scoped_query(&mut self, text: &str, weight: f64, fields: Option<Vec<String>>) -> &mut Self {
         self.inputs.push(Input {
             text: text.into(),
             weight,
@@ -167,7 +163,9 @@ impl<'a> Search<'a> {
     }
     /// Keep building a compiled search using the low-level query API.
     pub fn make_request(&self) -> Result<Request, String> {
-        let Value::Object(options) = self.make_search()? else { unreachable!() };
+        let Value::Object(options) = self.make_search()? else {
+            unreachable!()
+        };
         let mut request = Request::new();
         request.options = options;
         Ok(request)
@@ -194,18 +192,14 @@ impl<'a> Search<'a> {
         }
         bound
     }
-    pub async fn execute(
-        &self,
-        client: &crate::engine::Client,
-        index: &str,
-    ) -> Result<Value, crate::engine::Error> {
-        self.execute_with_raw(client, index).await.map(|(_, formatted)| formatted)
+    pub async fn execute(&self, client: &crate::engine::Client, index: &str) -> Result<Value, crate::engine::Error> {
+        self.execute_with_raw(client, index)
+            .await
+            .map(|(_, formatted)| formatted)
     }
 
     /// Retain the engine response for custom aggregations alongside the formatted hits.
-    pub async fn execute_with_raw(
-        &self, client: &Client, index: &str,
-    ) -> Result<(SearchResponse, Value), Error> {
+    pub async fn execute_with_raw(&self, client: &Client, index: &str) -> Result<(SearchResponse, Value), Error> {
         let output = self.run(client, index).await?;
         Ok((output.raw, output.formatted.php))
     }
@@ -214,9 +208,14 @@ impl<'a> Search<'a> {
         let bound = self.bound_to(client.engine());
         let plan = bound.compile(false).map_err(Error::Validation)?;
         let raw = client.search(index, &plan.request.value).await?;
-        let formatted = bound.format_compiled_response(raw.raw(), None, raw.status(), &plan)
+        let formatted = bound
+            .format_compiled_response(raw.raw(), None, raw.status(), &plan)
             .map_err(Error::Validation)?;
-        Ok(SearchOutput { raw, raw_facets: None, formatted })
+        Ok(SearchOutput {
+            raw,
+            raw_facets: None,
+            formatted,
+        })
     }
 
     /// Fetch and validate the engine response, then pass it to a custom formatter.
@@ -233,9 +232,12 @@ impl<'a> Search<'a> {
     }
 
     /// Scan a stable index snapshot from its first hit, independently of display pagination.
-    pub async fn lazy(&self, client: &crate::engine::Client, index: &str, chunk: usize)
-        -> Result<SearchHits, crate::engine::Error>
-    {
+    pub async fn lazy(
+        &self,
+        client: &crate::engine::Client,
+        index: &str,
+        chunk: usize,
+    ) -> Result<SearchHits, crate::engine::Error> {
         let mut search = self.bound_to(client.engine());
         search.offset(0);
         let mut plan = search.compile(false).map_err(crate::engine::Error::Validation)?;
@@ -261,21 +263,24 @@ impl<'a> Search<'a> {
         self.retrieve.is_none() && !self.retrieve_embeddings && self.properties.field_names(false).is_empty()
     }
 
-    pub async fn each(&self, client: &crate::engine::Client, index: &str, chunk: usize,
-        mut visit: impl FnMut(Value)) -> Result<(), crate::engine::Error>
-    {
-        let mut hits = self.lazy(client,index,chunk).await?;
-        while let Some(hit) = hits.next_hit().await? { visit(hit); }
+    pub async fn each(
+        &self,
+        client: &crate::engine::Client,
+        index: &str,
+        chunk: usize,
+        mut visit: impl FnMut(Value),
+    ) -> Result<(), crate::engine::Error> {
+        let mut hits = self.lazy(client, index, chunk).await?;
+        while let Some(hit) = hits.next_hit().await? {
+            visit(hit);
+        }
         Ok(())
     }
 
-    pub fn format_response(
-        &self,
-        hits: &Value,
-        facet_response: Option<&Value>,
-        status: u16,
-    ) -> Result<Value, String> {
-        Ok(self.format_compiled_response(hits, facet_response, status, &self.compile(false)?)?.php)
+    pub fn format_response(&self, hits: &Value, facet_response: Option<&Value>, status: u16) -> Result<Value, String> {
+        Ok(self
+            .format_compiled_response(hits, facet_response, status, &self.compile(false)?)?
+            .php)
     }
     pub(super) fn format_compiled_response(
         &self,
@@ -295,7 +300,9 @@ impl<'a> Search<'a> {
             }
             if self.engine == Engine::OpenSearch
                 && let Some(field) = plan.request.value["collapse"]["field"].as_str()
-                && plan.request.value["sort"].as_array().is_some_and(|s|s.len()==1 && s[0].get(field).is_some())
+                && plan.request.value["sort"]
+                    .as_array()
+                    .is_some_and(|s| s.len() == 1 && s[0].get(field).is_some())
                 && hit["sort"].as_array().is_some_and(|sort| !sort.is_empty())
                 && hit["fields"].get(field).is_none()
             {
@@ -308,16 +315,17 @@ impl<'a> Search<'a> {
         }
         let count = out["total"].as_u64();
         let size = self.size as u64;
-        let total_pages = if self.collapse.is_some()
-            || out["total_relation"] == "gte"
-            || hits["terminated_early"] == true
-        {
-            None
-        } else {
-            count.map(|n| if size == 0 { 1 } else { n.div_ceil(size) })
-        };
+        let total_pages =
+            if self.collapse.is_some() || out["total_relation"] == "gte" || hits["terminated_early"] == true {
+                None
+            } else {
+                count.map(|n| if size == 0 { 1 } else { n.div_ceil(size) })
+            };
         let pagination = SearchPagination {
-            page: self.search_after.is_none().then(|| self.from.checked_div(self.size).unwrap_or(0).saturating_add(1)),
+            page: self
+                .search_after
+                .is_none()
+                .then(|| self.from.checked_div(self.size).unwrap_or(0).saturating_add(1)),
             per_page: self.size,
             total_pages,
         };
@@ -331,17 +339,19 @@ impl<'a> Search<'a> {
         out["per_page"] = json!(pagination.per_page);
         out["total_pages"] = json!(pagination.total_pages);
         out["errors"] = json!(plan.request.errors);
-        out["autocomplete"] = hits["suggest"].get("autocompletion").cloned().unwrap_or_else(||json!([]));
-        out["facets"] = super::response::facets(self.properties, &plan.facet_fields,
-            &facet_response["aggregations"], &plan.aliases)?;
+        out["autocomplete"] = hits["suggest"]
+            .get("autocompletion")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        out["facets"] = super::response::facets(
+            self.properties,
+            &plan.facet_fields,
+            &facet_response["aggregations"],
+            &plan.aliases,
+        )?;
         Ok(FormattedSearch { php: out, pagination })
     }
-    pub(super) fn field_queries(
-        &self,
-        name: &str,
-        text: &str,
-        weight: f64,
-    ) -> Result<Vec<Value>, String> {
+    pub(super) fn field_queries(&self, name: &str, text: &str, weight: f64) -> Result<Vec<Value>, String> {
         let mut queries = vec![];
         let qualified = self.properties.qualified(name);
         let name = qualified.as_ref();
@@ -349,10 +359,7 @@ impl<'a> Search<'a> {
             .properties
             .resolve(name)
             .ok_or_else(|| format!("Field {name} does not exist."))?;
-        for mut clause in f
-            .custom_queries(name, text)
-            .unwrap_or_else(|| clauses(f, name, text))
-        {
+        for mut clause in f.custom_queries(name, text).unwrap_or_else(|| clauses(f, name, text)) {
             if self.typo_fields.iter().any(|field| field == name) {
                 let (one, two) = self.typo_limits;
                 let fuzziness = format!("AUTO:{one},{}", two.max(one));
@@ -401,12 +408,7 @@ impl<'a> Search<'a> {
                 continue;
             }
             let mut field_queries = vec![match_none()];
-            for name in input
-                .fields
-                .as_ref()
-                .or(self.fields.as_ref())
-                .unwrap_or(&names)
-            {
+            for name in input.fields.as_ref().or(self.fields.as_ref()).unwrap_or(&names) {
                 field_queries.extend(self.field_queries(name, &input.text, input.weight)?);
             }
             queries.push(should(vec![function_score(
@@ -416,9 +418,7 @@ impl<'a> Search<'a> {
                 "replace",
             )]));
         }
-        if queries.is_empty()
-            && (!self.inputs.is_empty() || self.no_results_on_empty || self.no_keyword_search)
-        {
+        if queries.is_empty() && (!self.inputs.is_empty() || self.no_results_on_empty || self.no_keyword_search) {
             queries.push(if self.no_results_on_empty || self.no_keyword_search {
                 match_none()
             } else {
@@ -466,7 +466,7 @@ impl<'a> Search<'a> {
         }
         let mut body = json!({"query":query,"from":if facet_only{0}else{self.from},"size":if facet_only{0}else{self.size},"min_score":number(self.min_score)?,"sort":sort.value,"aggs":aggs,"track_total_hits":true});
         let mut source = self.retrieve.clone().unwrap_or(names);
-        if self.retrieve_embeddings && !source.is_empty() && !source.iter().any(|name|name=="_embeddings") {
+        if self.retrieve_embeddings && !source.is_empty() && !source.iter().any(|name| name == "_embeddings") {
             source.push("_embeddings".into());
         }
         if self.retrieve.as_ref().is_some_and(Vec::is_empty) {
@@ -497,23 +497,14 @@ impl<'a> Search<'a> {
                 let seek = if after.is_null() {
                     json!({"match_none":{}})
                 } else {
-                    let bound = if after.as_i64()
-                        == Some(if direction == "desc" {
-                            i64::MIN
-                        } else {
-                            i64::MAX
-                        }) {
+                    let bound = if after.as_i64() == Some(if direction == "desc" { i64::MIN } else { i64::MAX }) {
                         json!({"match_none":{}})
                     } else {
                         json!({"range":{field:{if direction=="desc"{"lt"}else{"gt"}:after}}})
                     };
                     json!({"bool":{"should":[bound,{"bool":{"must_not":[exists]}}]}})
                 };
-                let mut filters = body
-                    .get("post_filter")
-                    .cloned()
-                    .into_iter()
-                    .collect::<Vec<_>>();
+                let mut filters = body.get("post_filter").cloned().into_iter().collect::<Vec<_>>();
                 filters.push(seek);
                 body["post_filter"] = json!({"bool":{"filter":filters}});
             } else {
@@ -534,16 +525,19 @@ impl<'a> Search<'a> {
         }
         if let Some(v) = &self.highlight {
             body["highlight"] = v.clone();
-            if let Some(fields)=body["highlight"].get_mut("fields") {super::query::normalize_highlight_fields(fields);}
+            if let Some(fields) = body["highlight"].get_mut("fields") {
+                super::query::normalize_highlight_fields(fields);
+            }
         }
         if let Some(v) = &self.collapse {
             body["collapse"] = v.clone();
             if self.collapse_top > 0 {
-                let mut inner =
-                    json!({"name":"top","from":1,"size":self.collapse_top,"sort":body["sort"]});
+                let mut inner = json!({"name":"top","from":1,"size":self.collapse_top,"sort":body["sort"]});
                 if let Some(h) = &self.highlight {
-                    let mut highlight=h.clone();
-                    if let Some(fields)=highlight.get_mut("fields") {super::query::normalize_highlight_fields(fields);}
+                    let mut highlight = h.clone();
+                    if let Some(fields) = highlight.get_mut("fields") {
+                        super::query::normalize_highlight_fields(fields);
+                    }
                     inner["highlight"] = highlight;
                 }
                 if body["_source"] == false {
@@ -563,10 +557,7 @@ impl<'a> Search<'a> {
         }
         let inner_names = self.attach_inner_hits(&mut body);
         Ok(Compiled {
-            request: Parsed {
-                value: body,
-                errors,
-            },
+            request: Parsed { value: body, errors },
             inner_names,
             aliases,
             facet_fields: facets.fields,
@@ -593,14 +584,23 @@ pub struct SearchHits {
 
 impl SearchHits {
     pub(super) fn raw(scan: crate::engine::Scan) -> Self {
-        Self { scan, inner_hits: InnerHits::default(), inner_names: BTreeMap::new(), hide_vectors: false }
+        Self {
+            scan,
+            inner_hits: InnerHits::default(),
+            inner_names: BTreeMap::new(),
+            hide_vectors: false,
+        }
     }
 
     pub(super) async fn next_document(&mut self) -> Result<Option<crate::engine::Hit>, crate::engine::Error> {
-        let Some(mut hit) = self.scan.next_hit().await? else { return Ok(None); };
+        let Some(mut hit) = self.scan.next_hit().await? else {
+            return Ok(None);
+        };
         if self.hide_vectors {
             super::response::hide_vectors(&mut hit.raw);
-            if let Some(fields) = hit.document.source.as_object_mut() { fields.remove("_embeddings"); }
+            if let Some(fields) = hit.document.source.as_object_mut() {
+                fields.remove("_embeddings");
+            }
         }
         self.inner_hits.format(&mut hit.raw, &self.inner_names);
         hit.inner_hits = hit.raw["inner_hits"].clone();
@@ -611,20 +611,21 @@ impl SearchHits {
         Ok(self.next_document().await?.map(|hit| hit.raw))
     }
 
-    pub async fn close(&mut self) -> Result<(), crate::engine::Error> { self.scan.close().await }
+    pub async fn close(&mut self) -> Result<(), crate::engine::Error> {
+        self.scan.close().await
+    }
 }
 
 // Lucene's lowercase token filter uses the simple character mapping.
 fn lowercase_term(input: &str) -> String {
-    let mapper=icu_casemap::CaseMapper::new();
+    let mapper = icu_casemap::CaseMapper::new();
     input.chars().map(|ch| mapper.simple_lowercase(ch)).collect()
 }
 
 fn clauses(f: &Field, name: &str, input: &str) -> Vec<Value> {
     let analyzer = f.configured_search_analyzer().or(Some("default"));
     let q = |ty| text(ty, name, input, analyzer);
-    let prefix_for =
-        |field: &str, s: &str| (s.encode_utf16().count() <= 1000).then(|| prefix(field, s));
+    let prefix_for = |field: &str, s: &str| (s.encode_utf16().count() <= 1000).then(|| prefix(field, s));
     let term_for = |field: &str, s: &str| (s.len() <= 32766).then(|| term(field, s));
     match f.ty() {
         "search_as_you_type" => {

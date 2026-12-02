@@ -2,9 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::engine::{
-    Client, Document, Error, IndexMetadata, normalized_settings, response_value, same_setting,
-};
+use crate::engine::{Client, Document, Error, IndexMetadata, normalized_settings, response_value, same_setting};
 
 pub struct IndexAssertions<'a> {
     client: &'a Client,
@@ -63,25 +61,16 @@ impl<'a> IndexAssertions<'a> {
             .id
             .as_deref()
             .filter(|id| !id.is_empty())
-            .ok_or(Error::InvalidInput(
-                "document assertion requires an assigned ID",
-            ))?;
+            .ok_or(Error::InvalidInput("document assertion requires an assigned ID"))?;
         if self.client.document_exists(self.target, id).await? == expected {
             return Ok(());
         }
-        Err(mismatch(
-            self.target,
-            &format!("document {id} existence"),
-            expected,
-        ))
+        Err(mismatch(self.target, &format!("document {id} existence"), expected))
     }
 
     fn parameters<'p>(&self, params: &[(&'p str, &'p str)]) -> Vec<(&'p str, &'p str)> {
         let mut query = params.to_vec();
-        for (key, value) in [
-            ("expand_wildcards", "open,hidden"),
-            ("allow_no_indices", "true"),
-        ] {
+        for (key, value) in [("expand_wildcards", "open,hidden"), ("allow_no_indices", "true")] {
             if !params.iter().any(|(param, _)| *param == key) {
                 query.push((key, value));
             }
@@ -147,12 +136,7 @@ impl MetadataAssertions {
         ))
     }
 
-    pub fn assert_component_eq(
-        &self,
-        kind: &str,
-        name: &str,
-        expected: &Value,
-    ) -> Result<(), Error> {
+    pub fn assert_component_eq(&self, kind: &str, name: &str, expected: &Value) -> Result<(), Error> {
         self.require(
             &format!("{kind} {name}"),
             self.analysis_component(kind, name),
@@ -161,42 +145,27 @@ impl MetadataAssertions {
         )
     }
 
-    pub fn assert_component_setting(
-        &self,
-        kind: &str,
-        name: &str,
-        key: &str,
-        expected: &Value,
-    ) -> Result<(), Error> {
+    pub fn assert_component_setting(&self, kind: &str, name: &str, key: &str, expected: &Value) -> Result<(), Error> {
         let actual = self
             .analysis_component(kind, name)
             .and_then(|component| component.get(key));
-        self.require(
-            &format!("{kind} {name} {key}"),
-            actual,
-            expected,
-            same_setting,
-        )
+        self.require(&format!("{kind} {name} {key}"), actual, expected, same_setting)
     }
 
     /// Read analysis settings that the engine may return as one string or a list.
     pub fn analysis_list(&self, kind: &str, name: &str, key: &str) -> Result<Vec<&str>, Error> {
-        let component = self.analysis_component(kind, name).ok_or_else(|| {
-            mismatch(
-                &self.metadata.name,
-                &format!("{kind} {name} presence"),
-                true,
-            )
-        })?;
+        let component = self
+            .analysis_component(kind, name)
+            .ok_or_else(|| mismatch(&self.metadata.name, &format!("{kind} {name} presence"), true))?;
         match component.get(key) {
             None | Some(Value::Null) => Ok(vec![]),
             Some(Value::String(value)) => Ok(vec![value.as_str()]),
             Some(Value::Array(values)) => values
                 .iter()
                 .map(|value| {
-                    value.as_str().ok_or(Error::InvalidResponse(
-                        "expected an analysis list of strings",
-                    ))
+                    value
+                        .as_str()
+                        .ok_or(Error::InvalidResponse("expected an analysis list of strings"))
                 })
                 .collect(),
             _ => Err(Error::InvalidResponse(
@@ -205,13 +174,7 @@ impl MetadataAssertions {
         }
     }
 
-    pub fn assert_analysis_list(
-        &self,
-        kind: &str,
-        name: &str,
-        key: &str,
-        expected: &[&str],
-    ) -> Result<(), Error> {
+    pub fn assert_analysis_list(&self, kind: &str, name: &str, key: &str, expected: &[&str]) -> Result<(), Error> {
         if self.analysis_list(kind, name, key)? == expected {
             return Ok(());
         }
@@ -237,13 +200,8 @@ impl MetadataAssertions {
     }
 
     fn property(&self, path: &str) -> Result<&Value, Error> {
-        property(&self.metadata.raw["mappings"]["properties"], path).ok_or_else(|| {
-            mismatch(
-                &self.metadata.name,
-                &format!("mapping property {path} presence"),
-                true,
-            )
-        })
+        property(&self.metadata.raw["mappings"]["properties"], path)
+            .ok_or_else(|| mismatch(&self.metadata.name, &format!("mapping property {path} presence"), true))
     }
 
     fn analysis_component(&self, kind: &str, name: &str) -> Option<&Value> {
@@ -281,7 +239,5 @@ fn property<'a>(fields: &'a Value, path: &str) -> Option<&'a Value> {
 }
 
 fn mismatch(index: &str, assertion: &str, expected: impl std::fmt::Display) -> Error {
-    Error::Validation(format!(
-        "index '{index}': expected {assertion} to match {expected}"
-    ))
+    Error::Validation(format!("index '{index}': expected {assertion} to match {expected}"))
 }

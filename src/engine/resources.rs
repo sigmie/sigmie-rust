@@ -1,10 +1,10 @@
 use reqwest::Method;
 use serde_json::{Value, json};
 
+use super::IndexDefinition;
 use super::index::acknowledged;
 use super::response::{Error, SearchResponse, object};
 use super::transport::{Body, Client, segment, target};
-use super::IndexDefinition;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LegacyIndexTemplate {
@@ -19,7 +19,11 @@ impl LegacyIndexTemplate {
     }
 
     pub fn patterns(&self) -> impl Iterator<Item = &str> {
-        self.raw["index_patterns"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        self.raw["index_patterns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
     }
 }
 
@@ -44,7 +48,10 @@ impl Client {
             path.push_str(&segment(index, true)?);
         }
         let params = [("local", "true")];
-        Ok(self.send(Method::GET, &path, if local { &params } else { &[] }, Body::Empty).await?.json)
+        Ok(self
+            .send(Method::GET, &path, if local { &params } else { &[] }, Body::Empty)
+            .await?
+            .json)
     }
 
     pub async fn save_legacy_index_template(
@@ -53,7 +60,10 @@ impl Client {
         patterns: impl IntoIterator<Item = impl AsRef<str>>,
         definition: &IndexDefinition,
     ) -> Result<LegacyIndexTemplate, Error> {
-        let patterns: Vec<String> = patterns.into_iter().map(|pattern| pattern.as_ref().to_owned()).collect();
+        let patterns: Vec<String> = patterns
+            .into_iter()
+            .map(|pattern| pattern.as_ref().to_owned())
+            .collect();
         if patterns.is_empty() || patterns.iter().any(String::is_empty) {
             return Err(Error::InvalidInput("expected nonempty index template patterns"));
         }
@@ -70,7 +80,9 @@ impl Client {
         let Some(mut response) = self.get_resource("_template", name).await? else {
             return Ok(None);
         };
-        let raw = response.as_object_mut().and_then(|object| object.remove(name))
+        let raw = response
+            .as_object_mut()
+            .and_then(|object| object.remove(name))
             .ok_or(Error::InvalidResponse("expected a named index template"))?;
         LegacyIndexTemplate::from_raw(name, raw).map(Some)
     }
@@ -110,25 +122,13 @@ impl Client {
     pub async fn simulate_ingest_pipeline(&self, id: &str, body: &Value) -> Result<Value, Error> {
         object(body)?;
         let path = format!("/_ingest/pipeline/{}/_simulate", segment(id, false)?);
-        Ok(self
-            .send(Method::POST, &path, &[], Body::Json(body))
-            .await?
-            .json)
+        Ok(self.send(Method::POST, &path, &[], Body::Json(body)).await?.json)
     }
 
-    pub async fn search_template(
-        &self,
-        index: &str,
-        body: &Value,
-    ) -> Result<SearchResponse, Error> {
+    pub async fn search_template(&self, index: &str, body: &Value) -> Result<SearchResponse, Error> {
         object(body)?;
         let response = self
-            .send(
-                Method::POST,
-                &target(index, "_search/template")?,
-                &[],
-                Body::Json(body),
-            )
+            .send(Method::POST, &target(index, "_search/template")?, &[], Body::Json(body))
             .await?;
         response.into_search()
     }
@@ -144,28 +144,16 @@ impl Client {
     pub async fn analyze(&self, index: &str, body: &Value) -> Result<Value, Error> {
         object(body)?;
         Ok(self
-            .send(
-                Method::POST,
-                &target(index, "_analyze")?,
-                &[],
-                Body::Json(body),
-            )
+            .send(Method::POST, &target(index, "_analyze")?, &[], Body::Json(body))
             .await?
             .json)
     }
 
     pub async fn explain(&self, index: &str, id: &str, query: &Value) -> Result<Value, Error> {
         object(query)?;
-        let path = format!(
-            "/{}/_explain/{}",
-            segment(index, false)?,
-            segment(id, false)?
-        );
+        let path = format!("/{}/_explain/{}", segment(index, false)?, segment(id, false)?);
         let body = json!({ "query": query });
-        Ok(self
-            .send(Method::POST, &path, &[], Body::Json(&body))
-            .await?
-            .json)
+        Ok(self.send(Method::POST, &path, &[], Body::Json(&body)).await?.json)
     }
 
     async fn put_resource(&self, resource: &str, id: &str, body: &Value) -> Result<(), Error> {

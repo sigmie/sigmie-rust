@@ -77,23 +77,65 @@ impl fmt::Display for AnalyticsRequestError {
 impl std::error::Error for AnalyticsRequestError {}
 
 impl AnalyticsRequest {
-    pub const INTERVAL_PATTERN: &str =
-        "^(minute|hour|day|week|month|quarter|year|0*[1-9][0-9]*(ms|s|m|h|d))$";
+    pub const INTERVAL_PATTERN: &str = "^(minute|hour|day|week|month|quarter|year|0*[1-9][0-9]*(ms|s|m|h|d))$";
 
     pub const WIDGETS: &[&str] = &[
-        "kpi", "kpi_delta", "trend", "cumulative", "grouped_trend", "breakdown",
-        "multi_breakdown", "union_breakdown", "distribution", "histogram_metric",
-        "grouped_metrics", "percentiles", "stats", "table", "funnel", "heatmap",
-        "retention", "geo",
+        "kpi",
+        "kpi_delta",
+        "trend",
+        "cumulative",
+        "grouped_trend",
+        "breakdown",
+        "multi_breakdown",
+        "union_breakdown",
+        "distribution",
+        "histogram_metric",
+        "grouped_metrics",
+        "percentiles",
+        "stats",
+        "table",
+        "funnel",
+        "heatmap",
+        "retention",
+        "geo",
     ];
 
     pub const KEYS: &[&str] = &[
-        "widget", "date_field", "metric", "field", "bucket_field", "metrics", "sort_metric",
-        "min_count", "min_doc_count", "interval", "group_by", "group_by_fields", "limit",
-        "bucket_size", "percents", "fields", "sort", "steps", "row_field", "col_field",
-        "cohort_field", "id_field", "precision", "range", "timezone_offset", "from",
-        "to", "filters", "bucket_aliases", "bucket_aliases_only", "include_hits",
-        "hit_filters", "hit_fields", "hit_sort", "hit_limit",
+        "widget",
+        "date_field",
+        "metric",
+        "field",
+        "bucket_field",
+        "metrics",
+        "sort_metric",
+        "min_count",
+        "min_doc_count",
+        "interval",
+        "group_by",
+        "group_by_fields",
+        "limit",
+        "bucket_size",
+        "percents",
+        "fields",
+        "sort",
+        "steps",
+        "row_field",
+        "col_field",
+        "cohort_field",
+        "id_field",
+        "precision",
+        "range",
+        "timezone_offset",
+        "from",
+        "to",
+        "filters",
+        "bucket_aliases",
+        "bucket_aliases_only",
+        "include_hits",
+        "hit_filters",
+        "hit_fields",
+        "hit_sort",
+        "hit_limit",
     ];
 
     /// Accepts a JSON object map or its unique key-value pairs in input order.
@@ -108,10 +150,7 @@ impl AnalyticsRequest {
             .filter(|key| !Self::KEYS.contains(key))
             .collect();
         if !unknown.is_empty() {
-            return Err(error(format!(
-                "Unknown analytics arguments: {}.",
-                unknown.join(", ")
-            )));
+            return Err(error(format!("Unknown analytics arguments: {}.", unknown.join(", "))));
         }
 
         let mut arguments = BTreeMap::new();
@@ -167,8 +206,15 @@ fn normalize(key: &str, value: Value) -> Result<Option<Argument>> {
     }
 
     let argument = match key {
-        "min_count" | "min_doc_count" | "limit" | "bucket_size" | "precision" |
-        "timezone_offset" | "include_hits" | "hit_limit" | "bucket_aliases_only" => {
+        "min_count"
+        | "min_doc_count"
+        | "limit"
+        | "bucket_size"
+        | "precision"
+        | "timezone_offset"
+        | "include_hits"
+        | "hit_limit"
+        | "bucket_aliases_only" => {
             let integer = if matches!(key, "include_hits" | "bucket_aliases_only") && value.is_boolean() {
                 value.as_bool().map(i64::from)
             } else {
@@ -187,11 +233,13 @@ fn normalize(key: &str, value: Value) -> Result<Option<Argument>> {
             if matches!(key, "from" | "to") && !iso_date(value) {
                 return Err(argument_error(key, "must be a valid ISO 8601 date"));
             }
-            Argument::Text(if key == "interval" && value.bytes().all(|byte| byte.is_ascii_alphabetic()) {
-                value.to_ascii_lowercase()
-            } else {
-                value.to_owned()
-            })
+            Argument::Text(
+                if key == "interval" && value.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+                    value.to_ascii_lowercase()
+                } else {
+                    value.to_owned()
+                },
+            )
         }
     };
     Ok(Some(argument))
@@ -207,8 +255,7 @@ pub(super) fn integer(value: &Value) -> Option<i64> {
     }
     value.as_i64().or_else(|| {
         let number = value.as_f64()?;
-        (number.fract() == 0.0 && number >= i64::MIN as f64 && number < i64::MAX as f64)
-            .then_some(number as i64)
+        (number.fract() == 0.0 && number >= i64::MIN as f64 && number < i64::MAX as f64).then_some(number as i64)
     })
 }
 
@@ -224,7 +271,9 @@ fn scalar(value: &Value, full_precision: bool) -> Option<String> {
     match value {
         Value::String(value) => Some(value.clone()),
         Value::Bool(value) => Some(if *value { "1".into() } else { String::new() }),
-        Value::Number(value) => value.as_i64().map(|number| number.to_string())
+        Value::Number(value) => value
+            .as_i64()
+            .map(|number| number.to_string())
             .or_else(|| value.as_f64().map(|number| php_float(number, full_precision))),
         _ => None,
     }
@@ -238,11 +287,16 @@ fn csv(key: &str, value: Value) -> Result<String> {
         value => vec![value],
     };
 
-    let values = values.iter().map(|value| {
-        scalar(value, true).ok_or_else(|| argument_error(key, "must contain only scalar values"))
-    }).collect::<Result<Vec<_>>>()?;
-    Ok(values.iter().map(|value| trim_csv(value)).filter(|value| !value.is_empty())
-        .collect::<Vec<_>>().join(","))
+    let values = values
+        .iter()
+        .map(|value| scalar(value, true).ok_or_else(|| argument_error(key, "must contain only scalar values")))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(values
+        .iter()
+        .map(|value| trim_csv(value))
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
+        .join(","))
 }
 
 pub(super) fn csv_values(value: &str) -> impl Iterator<Item = &str> {
@@ -262,8 +316,7 @@ fn json_list(key: &str, value: Value) -> Result<Vec<Value>> {
     match value {
         Value::Array(values) => Ok(values.into_iter().map(canonical_native).collect()),
         Value::String(value) => {
-            let values: Vec<Box<RawValue>> =
-                serde_json::from_str(trim(&value)).map_err(|_| json_list_error(key))?;
+            let values: Vec<Box<RawValue>> = serde_json::from_str(trim(&value)).map_err(|_| json_list_error(key))?;
             values.iter().map(|value| canonical_raw(key, value, 1)).collect()
         }
         _ => Err(json_list_error(key)),
@@ -273,8 +326,12 @@ fn json_list(key: &str, value: Value) -> Result<Vec<Value>> {
 fn canonical_native(value: Value) -> Value {
     match value {
         Value::Array(values) => Value::Array(values.into_iter().map(canonical_native).collect()),
-        Value::Object(object) => canonical_object(object.into_iter()
-            .map(|(key, value)| (key, canonical_native(value))).collect()),
+        Value::Object(object) => canonical_object(
+            object
+                .into_iter()
+                .map(|(key, value)| (key, canonical_native(value)))
+                .collect(),
+        ),
         value => value,
     }
 }
@@ -283,30 +340,36 @@ fn canonical_raw(key: &str, value: &RawValue, depth: usize) -> Result<Value> {
     let raw = value.get();
     match raw.as_bytes().first() {
         Some(b'[') if depth < 511 => {
-            let items: Vec<Box<RawValue>> =
-                serde_json::from_str(raw).map_err(|_| json_list_error(key))?;
-            Ok(Value::Array(items.iter().map(|item| canonical_raw(key, item, depth + 1))
-                .collect::<Result<_>>()?))
+            let items: Vec<Box<RawValue>> = serde_json::from_str(raw).map_err(|_| json_list_error(key))?;
+            Ok(Value::Array(
+                items
+                    .iter()
+                    .map(|item| canonical_raw(key, item, depth + 1))
+                    .collect::<Result<_>>()?,
+            ))
         }
         // PHP casts objects directly inside a decoded list to associative arrays.
         Some(b'{') if depth == 1 => {
             let members: BTreeMap<String, Box<RawValue>> =
                 serde_json::from_str(raw).map_err(|_| json_list_error(key))?;
-            let object = members.into_iter().map(|(name, value)| {
-                Ok((name, canonical_raw(key, &value, depth + 1)?))
-            }).collect::<Result<_>>()?;
+            let object = members
+                .into_iter()
+                .map(|(name, value)| Ok((name, canonical_raw(key, &value, depth + 1)?)))
+                .collect::<Result<_>>()?;
             Ok(canonical_object(object))
         }
         Some(b'{') => Err(argument_error(key, "contains an unsupported value")),
         // JSON_BIGINT_AS_STRING keeps the original digits outside the signed 64-bit range.
-        Some(b'-' | b'0'..=b'9') if !raw.contains(['.', 'e', 'E']) => {
-            Ok(raw.parse::<i64>().map(Value::from)
-                .unwrap_or_else(|_| Value::String(raw.to_owned())))
-        }
-        Some(b'-' | b'0'..=b'9') => {
-            raw.parse::<f64>().ok().filter(|value| value.is_finite())
-                .map(Value::from).ok_or_else(|| argument_error(key, "must contain only finite numbers"))
-        }
+        Some(b'-' | b'0'..=b'9') if !raw.contains(['.', 'e', 'E']) => Ok(raw
+            .parse::<i64>()
+            .map(Value::from)
+            .unwrap_or_else(|_| Value::String(raw.to_owned()))),
+        Some(b'-' | b'0'..=b'9') => raw
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .map(Value::from)
+            .ok_or_else(|| argument_error(key, "must contain only finite numbers")),
         _ => serde_json::from_str(raw).map_err(|_| json_list_error(key)),
     }
 }
@@ -314,9 +377,11 @@ fn canonical_raw(key: &str, value: &RawValue, depth: usize) -> Result<Value> {
 fn canonical_object(mut object: Map<String, Value>) -> Value {
     // PHP encodes an array with consecutive integer keys as a JSON list.
     if (0..object.len()).all(|index| object.contains_key(&index.to_string())) {
-        return Value::Array((0..object.len()).map(|index| {
-            object.remove(&index.to_string()).expect("all list indices exist")
-        }).collect());
+        return Value::Array(
+            (0..object.len())
+                .map(|index| object.remove(&index.to_string()).expect("all list indices exist"))
+                .collect(),
+        );
     }
     object.sort_keys();
     Value::Object(object)
@@ -346,9 +411,7 @@ fn number(arguments: &Arguments, key: &str) -> Option<i64> {
 fn required(arguments: &Arguments, key: &str) -> Result<()> {
     match arguments.get(key) {
         None => Err(argument_error(key, "is required")),
-        Some(Argument::Text(value)) if trim(value).is_empty() => {
-            Err(argument_error(key, "is required"))
-        }
+        Some(Argument::Text(value)) if trim(value).is_empty() => Err(argument_error(key, "is required")),
         _ => Ok(()),
     }
 }
@@ -356,8 +419,7 @@ fn required(arguments: &Arguments, key: &str) -> Result<()> {
 fn validate_metric(arguments: &Arguments) -> Result<MetricKind> {
     required(arguments, "metric")?;
     let name = text(arguments, "metric");
-    let metric = MetricKind::from_name(name)
-        .ok_or_else(|| error(format!("Unsupported analytics metric [{name}].")))?;
+    let metric = MetricKind::from_name(name).ok_or_else(|| error(format!("Unsupported analytics metric [{name}].")))?;
     if metric != MetricKind::Count {
         required(arguments, "field")?;
     }
@@ -374,8 +436,18 @@ fn validated_request(normalized: Arguments) -> Result<AnalyticsRequest> {
 
     required(arguments, "date_field")?;
     let mut metric = MetricKind::Count;
-    if matches!(widget, "kpi" | "kpi_delta" | "trend" | "cumulative" | "grouped_trend" |
-        "breakdown" | "multi_breakdown" | "union_breakdown" | "histogram_metric") {
+    if matches!(
+        widget,
+        "kpi"
+            | "kpi_delta"
+            | "trend"
+            | "cumulative"
+            | "grouped_trend"
+            | "breakdown"
+            | "multi_breakdown"
+            | "union_breakdown"
+            | "histogram_metric"
+    ) {
         metric = validate_metric(arguments)?;
     }
 
@@ -422,7 +494,9 @@ fn validated_request(normalized: Arguments) -> Result<AnalyticsRequest> {
         .transpose()?
         .unwrap_or_default();
     if number(arguments, "bucket_aliases_only") == Some(1) && widget != "grouped_metrics" {
-        return Err(error("Analytics bucket_aliases_only is supported only by grouped_metrics."));
+        return Err(error(
+            "Analytics bucket_aliases_only is supported only by grouped_metrics.",
+        ));
     }
 
     let range = text(arguments, "range");
@@ -431,8 +505,12 @@ fn validated_request(normalized: Arguments) -> Result<AnalyticsRequest> {
     }
 
     for (key, min, max) in [
-        ("limit", 1, 100), ("hit_limit", 1, 100), ("precision", 1, 12),
-        ("timezone_offset", -840, 840), ("include_hits", 0, 1), ("bucket_aliases_only", 0, 1),
+        ("limit", 1, 100),
+        ("hit_limit", 1, 100),
+        ("precision", 1, 12),
+        ("timezone_offset", -840, 840),
+        ("include_hits", 0, 1),
+        ("bucket_aliases_only", 0, 1),
     ] {
         if number(arguments, key).is_some_and(|value| !(min..=max).contains(&value)) {
             return Err(argument_error(key, &format!("must be between {min} and {max}")));
@@ -471,10 +549,14 @@ fn validate_csv(arguments: &Arguments, widget: &str) -> Result<()> {
     if arguments.contains_key("group_by_fields") {
         let fields: Vec<_> = csv_values(text(arguments, "group_by_fields")).collect();
         if fields.len() < 2 {
-            return Err(error(format!("The {widget} widget requires at least two group_by_fields.")));
+            return Err(error(format!(
+                "The {widget} widget requires at least two group_by_fields."
+            )));
         }
         if widget == "union_breakdown" && fields.iter().all(|field| field == &fields[0]) {
-            return Err(error("The union_breakdown widget requires at least two distinct group_by_fields."));
+            return Err(error(
+                "The union_breakdown widget requires at least two distinct group_by_fields.",
+            ));
         }
     }
 
@@ -490,11 +572,17 @@ fn validate_csv(arguments: &Arguments, widget: &str) -> Result<()> {
 }
 
 fn checked_object<'a>(
-    value: &'a Value, keys: &[&str], name: &str, object_error: &str,
+    value: &'a Value,
+    keys: &[&str],
+    name: &str,
+    object_error: &str,
 ) -> Result<&'a Map<String, Value>> {
     let object = value.as_object().ok_or_else(|| error(object_error))?;
-    let unknown: Vec<_> = object.keys().map(String::as_str)
-        .filter(|key| !keys.contains(key)).collect();
+    let unknown: Vec<_> = object
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !keys.contains(key))
+        .collect();
     if !unknown.is_empty() {
         return Err(error(format!("Unknown {name} keys: {}.", unknown.join(", "))));
     }
@@ -549,7 +637,10 @@ fn validate_metrics(metrics: &[Value], sort_metric: &str) -> Result<Vec<GroupedM
             "Each grouped_metrics metric must be an object.",
         )?;
         for member in ["field", "label"] {
-            if metric.get(member).is_some_and(|value| !value.is_null() && !value.is_string()) {
+            if metric
+                .get(member)
+                .is_some_and(|value| !value.is_null() && !value.is_string())
+            {
                 return Err(error(format!("Each grouped_metrics metric {member} must be a string.")));
             }
         }
@@ -591,7 +682,9 @@ fn validate_aliases(aliases: &[Value]) -> Result<Vec<BucketAlias>> {
             "Each bucket_aliases item must be an object with label and values.",
         )?;
         let label = member_text(alias, "label");
-        let values = alias.get("values").and_then(Value::as_array)
+        let values = alias
+            .get("values")
+            .and_then(Value::as_array)
             .filter(|values| !values.is_empty() && !label.is_empty())
             .ok_or_else(|| error("Each bucket_aliases item needs a non-empty label and values array."))?;
         let values = values.iter().map(alias_value).collect::<Result<_>>()?;
@@ -621,9 +714,22 @@ fn alias_value(value: &Value) -> Result<Value> {
 }
 
 pub(super) fn valid_period(range: &str) -> bool {
-    matches!(range, "today" | "yesterday" | "this_week" | "last_week" |
-        "this_month" | "last_month" | "this_quarter" | "last_quarter" | "this_year" | "last_year" |
-        "last_7_days" | "last_30_days" | "last_90_days")
+    matches!(
+        range,
+        "today"
+            | "yesterday"
+            | "this_week"
+            | "last_week"
+            | "this_month"
+            | "last_month"
+            | "this_quarter"
+            | "last_quarter"
+            | "this_year"
+            | "last_year"
+            | "last_7_days"
+            | "last_30_days"
+            | "last_90_days"
+    )
 }
 
 fn valid_interval(value: &str) -> bool {
@@ -631,9 +737,9 @@ fn valid_interval(value: &str) -> bool {
         return true;
     }
     let digits = value.trim_end_matches(|character: char| character.is_ascii_lowercase());
-    matches!(&value[digits.len()..], "ms" | "s" | "m" | "h" | "d") &&
-        digits.bytes().all(|byte| byte.is_ascii_digit()) &&
-        digits.bytes().any(|byte| byte != b'0')
+    matches!(&value[digits.len()..], "ms" | "s" | "m" | "h" | "d")
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && digits.bytes().any(|byte| byte != b'0')
 }
 
 fn decimal(bytes: &[u8]) -> Option<u32> {

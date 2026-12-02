@@ -28,8 +28,13 @@ impl<'a> SearchTemplate<'a> {
     }
 
     pub async fn save<'b>(&self, client: &'b Client, id: &'b str) -> Result<StoredTemplate<'b>, Error> {
-        let template = Self { search: self.search.bound_to(client.engine()), ..self.clone() };
-        client.put_search_script(id, &template.stored_script().map_err(Error::Validation)?).await?;
+        let template = Self {
+            search: self.search.bound_to(client.engine()),
+            ..self.clone()
+        };
+        client
+            .put_search_script(id, &template.stored_script().map_err(Error::Validation)?)
+            .await?;
         Ok(client.stored_template(id))
     }
 
@@ -53,9 +58,7 @@ impl<'a> SearchTemplate<'a> {
             match name {
                 "query_string" => Some(conditional(name, &default, &literal(&query::match_all()))),
                 "fixed_filter" => Some(default),
-                "size" | "from" | "filters" | "sort" | "facets" | "minscore" => {
-                    Some(parameter(name, &default))
-                }
+                "size" | "from" | "filters" | "sort" | "facets" | "minscore" => Some(parameter(name, &default)),
                 _ => None,
             }
         }))
@@ -91,16 +94,15 @@ impl<'a> SearchTemplate<'a> {
         params.insert("_sigmie_boolean_field".into(), json!({hex(boolean):true}));
         params.insert("_sigmie_embedding_dimensions".into(), dimensions);
         params.insert("_sigmie_lowercase".into(), lowercase);
-        if let Some(sort) = params
-            .get("sort")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        {
+        if let Some(sort) = params.get("sort").and_then(Value::as_str).map(str::to_owned) {
             params.insert("sort".into(), json!([sort]));
         }
         if let Some(Value::Array(entries)) = params.get_mut("facets") {
-            let facets = std::mem::take(entries).into_iter().enumerate()
-                .map(|(index, value)| (index.to_string(), value)).collect();
+            let facets = std::mem::take(entries)
+                .into_iter()
+                .enumerate()
+                .map(|(index, value)| (index.to_string(), value))
+                .collect();
             params.insert("facets".into(), Value::Object(facets));
         }
         let mut flags = json!({});
@@ -137,11 +139,7 @@ impl<'a> SearchTemplate<'a> {
                 if field.ty() == "boolean" && !field.has_custom_queries() {
                     let flag = format!("_sigmie_boolean_field.{}", hex(&field.name.to_lowercase()));
                     for q in self.search.field_queries(name, &field.name, 1.0)? {
-                        keyword.push(conditional(
-                            &flag,
-                            &literal(&q),
-                            &literal(&query::match_none()),
-                        ));
+                        keyword.push(conditional(&flag, &literal(&q), &literal(&query::match_none())));
                     }
                 } else {
                     keyword.extend(self.text_queries(name, "query_string")?);
@@ -155,9 +153,7 @@ impl<'a> SearchTemplate<'a> {
             "/query"
         };
         let filter_path = format!("{base}/bool/must/0/bool/filter");
-        let filters = body
-            .pointer(&filter_path)
-            .ok_or("Missing template filter.")?;
+        let filters = body.pointer(&filter_path).ok_or("Missing template filter.")?;
         if self.filterable {
             paths.insert(filter_path, parameter("filters", &literal(filters)));
         }
@@ -194,11 +190,7 @@ impl<'a> SearchTemplate<'a> {
                 .iter()
                 .enumerate()
                 .filter(|(index, _)| *index != 1)
-                .map(|(index, clause)| {
-                    render(clause, &format!("{must_path}/{index}"), &|p, _| {
-                        paths.get(p).cloned()
-                    })
-                })
+                .map(|(index, clause)| render(clause, &format!("{must_path}/{index}"), &|p, _| paths.get(p).cloned()))
                 .collect::<Vec<_>>()
                 .join(",");
             let candidate = format!(r#"{{"bool":{{"must":[{filters}]}}}}"#);
@@ -231,39 +223,46 @@ impl<'a> SearchTemplate<'a> {
             }
         }
         if body.pointer("/suggest/autocompletion/prefix").is_some() {
-            paths.insert(
-                "/suggest/autocompletion/prefix".into(),
-                r#""{{query_string}}""#.into(),
-            );
+            paths.insert("/suggest/autocompletion/prefix".into(), r#""{{query_string}}""#.into());
         }
         Ok(render(&body, "", &|p, _| paths.get(p).cloned()))
     }
 
     fn text_queries(&self, name: &str, tag: &str) -> Result<Vec<String>, String> {
         let clauses = self.search.field_queries(name, INPUT, 1.0)?;
-        let custom = self.search.properties.resolve(name).is_some_and(|(field, _)| field.has_custom_queries());
+        let custom = self
+            .search
+            .properties
+            .resolve(name)
+            .is_some_and(|(field, _)| field.has_custom_queries());
         let raw = format!("{{{{{tag}}}}}");
         let lower = conditional(&format!("_sigmie_lowercase.{tag}"), "{{.}}", &raw);
         let lowercase_input = INPUT.to_ascii_lowercase();
-        Ok(clauses.iter().map(|clause| render(clause, "", &|path, node| {
-            let text = node.as_str()?;
-            // Built-in queries have named operands. A custom query may embed its input anywhere.
-            if !custom && !matches!(path.rsplit('/').next(), Some("value" | "query")) {
-                return None;
-            }
-            if !text.contains(INPUT) && !text.contains(&lowercase_input) {
-                return None;
-            }
-            Some(literal(node).split(INPUT).map(|part| part.replace(&lowercase_input, &lower))
-                .collect::<Vec<_>>().join(&raw))
-        })).collect())
+        Ok(clauses
+            .iter()
+            .map(|clause| {
+                render(clause, "", &|path, node| {
+                    let text = node.as_str()?;
+                    // Built-in queries have named operands. A custom query may embed its input anywhere.
+                    if !custom && !matches!(path.rsplit('/').next(), Some("value" | "query")) {
+                        return None;
+                    }
+                    if !text.contains(INPUT) && !text.contains(&lowercase_input) {
+                        return None;
+                    }
+                    Some(
+                        literal(node)
+                            .split(INPUT)
+                            .map(|part| part.replace(&lowercase_input, &lower))
+                            .collect::<Vec<_>>()
+                            .join(&raw),
+                    )
+                })
+            })
+            .collect())
     }
 
-    fn semantic_clause(
-        &self,
-        fields: &[&SemanticField],
-        candidate_filter: &str,
-    ) -> Result<String, String> {
+    fn semantic_clause(&self, fields: &[&SemanticField], candidate_filter: &str) -> Result<String, String> {
         if !self.semantic_threshold.is_finite() {
             return Err("Semantic threshold must be finite.".into());
         }
@@ -284,14 +283,7 @@ impl<'a> SearchTemplate<'a> {
             for (vector, name) in field.named_vectors() {
                 let path = format!("_embeddings.{}.{name}", field.path);
                 let clause = search
-                    .vector_clause(
-                        field,
-                        vector,
-                        &path,
-                        vector_slot.clone(),
-                        &filter_slot,
-                        boost,
-                    )
+                    .vector_clause(field, vector, &path, vector_slot.clone(), &filter_slot, boost)
                     .map_err(|error| error.to_string())?;
                 let source = render(&clause, "", &|_, node| {
                     if node == &vector_slot {
@@ -325,26 +317,18 @@ impl<'a> SearchTemplate<'a> {
             score["function_score"]["min_score"] = json!(f32::from_bits(1) as f64);
         }
         Ok(render(&score, "", &|path, _| {
-            (path == "/function_score/query/bool/should")
-                .then(|| format!("[{}]", alternatives.join(",")))
+            (path == "/function_score/query/bool/should").then(|| format!("[{}]", alternatives.join(",")))
         }))
     }
 }
 
 fn embedding_tag(path: &str) -> String {
-    format!(
-        "_embeddings_{}",
-        path.replace('%', "%25").replace('.', "%2E")
-    )
+    format!("_embeddings_{}", path.replace('%', "%25").replace('.', "%2E"))
 }
 
 const INPUT: &str = "@SIGMIE_TEMPLATE_TEXT_INPUT";
 fn hex(input: &str) -> String {
-    input
-        .as_bytes()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    input.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 fn literal(v: &Value) -> String {
     v.to_string().replace("{{", r"\u007b\u007b")
@@ -359,9 +343,7 @@ fn parameter(name: &str, default: &str) -> String {
     let value = to_json(name);
     // Empty lists, empty objects and zero are valid overrides.
     let supplied = format!("_sigmie_supplied.{name}");
-    let direct = format!(
-        "{value}{{{{^{name}.size}}}}{{{{^{name}}}}}{default}{{{{/{name}}}}}{{{{/{name}.size}}}}"
-    );
+    let direct = format!("{value}{{{{^{name}.size}}}}{{{{^{name}}}}}{default}{{{{/{name}}}}}{{{{/{name}.size}}}}");
     conditional(&supplied, &value, &direct)
 }
 fn render(v: &Value, path: &str, replace: &impl Fn(&str, &Value) -> Option<String>) -> String {
@@ -419,7 +401,10 @@ impl StoredTemplate<'_> {
 
     pub async fn render(&self, params: Value) -> Result<Option<Value>, Error> {
         match self.client.render_template(&self.request(params)?).await {
-            Ok(mut value) => value.get_mut("template_output").map(Value::take).map(Some)
+            Ok(mut value) => value
+                .get_mut("template_output")
+                .map(Value::take)
+                .map(Some)
                 .ok_or(Error::InvalidResponse("template render has no output")),
             Err(error) if error.kind() == Some("resource_not_found_exception") => Ok(None),
             Err(error) => Err(error),
@@ -427,8 +412,16 @@ impl StoredTemplate<'_> {
     }
 
     pub async fn source(&self) -> Result<Option<String>, Error> {
-        self.client.get_search_script(self.id).await?.map(|raw| raw["script"]["source"].as_str()
-            .map(str::to_owned).ok_or(Error::InvalidResponse("stored script has no source"))).transpose()
+        self.client
+            .get_search_script(self.id)
+            .await?
+            .map(|raw| {
+                raw["script"]["source"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or(Error::InvalidResponse("stored script has no source"))
+            })
+            .transpose()
     }
 
     pub async fn delete(&self) -> Result<bool, Error> {

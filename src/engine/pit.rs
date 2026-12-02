@@ -14,11 +14,7 @@ pub struct PointInTime {
 }
 
 impl Client {
-    pub async fn open_point_in_time(
-        &self,
-        index: &str,
-        keep_alive: &str,
-    ) -> Result<PointInTime, Error> {
+    pub async fn open_point_in_time(&self, index: &str, keep_alive: &str) -> Result<PointInTime, Error> {
         if keep_alive.is_empty() {
             return Err(Error::InvalidInput("expected a point-in-time keep-alive"));
         }
@@ -64,7 +60,9 @@ impl Client {
     ) -> Result<(), Error> {
         let mut scan = self.start_scan(index, body, keep_alive).await?;
         while let Some(hit) = scan.next_hit().await? {
-            if on_hit(hit).is_break() { break; }
+            if on_hit(hit).is_break() {
+                break;
+            }
         }
         scan.close().await
     }
@@ -76,9 +74,7 @@ impl Client {
             Some(size) => size
                 .as_u64()
                 .filter(|size| *size > 0)
-                .ok_or(Error::InvalidInput(
-                    "scan page size must be a positive integer",
-                ))?,
+                .ok_or(Error::InvalidInput("scan page size must be a positive integer"))?,
             None => 500,
         };
         body.insert("size".into(), json!(size));
@@ -120,17 +116,10 @@ impl Client {
             let fields = fields
                 .as_array_mut()
                 .ok_or(Error::InvalidInput("expected a list of doc value fields"))?;
-            if !fields
-                .iter()
-                .any(|entry| entry == &field || entry["field"] == field)
-            {
+            if !fields.iter().any(|entry| entry == &field || entry["field"] == field) {
                 fields.push(json!(field));
             }
-            Cursor::Collapse(CollapseCursor::new(
-                field,
-                &sort,
-                body.get("post_filter").cloned(),
-            ))
+            Cursor::Collapse(CollapseCursor::new(field, &sort, body.get("post_filter").cloned()))
         } else {
             plan_sort(self.engine(), &mut sort);
             Cursor::SearchAfter
@@ -145,9 +134,7 @@ impl Client {
             let id = base["id"]
                 .as_str()
                 .filter(|id| !id.is_empty())
-                .ok_or(Error::InvalidInput(
-                    "a supplied point in time requires an ID",
-                ))?;
+                .ok_or(Error::InvalidInput("a supplied point in time requires an ID"))?;
             let pit = PointInTime {
                 client: self.clone(),
                 id: id.to_owned(),
@@ -176,21 +163,12 @@ impl PointInTime {
         body.insert("pit".into(), pit);
         let response = self
             .client
-            .exchange(
-                Method::POST,
-                "/_search",
-                &[],
-                Body::Json(&Value::Object(body)),
-            )
+            .exchange(Method::POST, "/_search", &[], Body::Json(&Value::Object(body)))
             .await?;
         let latest = response.json["pit_id"]
             .as_str()
             .filter(|id| !id.is_empty())
-            .or_else(|| {
-                response.json["pit"]["id"]
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-            });
+            .or_else(|| response.json["pit"]["id"].as_str().filter(|id| !id.is_empty()));
         if let Some(latest) = latest {
             self.id = latest.to_owned();
         }
@@ -202,10 +180,7 @@ impl PointInTime {
             Engine::Elasticsearch => ("/_pit", json!({ "id": self.id })),
             Engine::OpenSearch => ("/_search/point_in_time", json!({ "pit_id": [self.id] })),
         };
-        let response = self
-            .client
-            .send(Method::DELETE, path, &[], Body::Json(&body))
-            .await?;
+        let response = self.client.send(Method::DELETE, path, &[], Body::Json(&body)).await?;
         let closed = match self.client.engine() {
             Engine::Elasticsearch => response.json["succeeded"].as_bool() == Some(true),
             Engine::OpenSearch => response.json["pits"].as_array().is_some_and(|pits| {
@@ -218,7 +193,6 @@ impl PointInTime {
         }
         Ok(())
     }
-
 }
 
 /// A point-in-time cursor that releases its own snapshot at exhaustion.
@@ -234,30 +208,52 @@ pub struct Scan {
 
 impl Scan {
     fn new(pit: PointInTime, owns_snapshot: bool, body: Value, size: u64, cursor: Cursor) -> Self {
-        Self { pit: Some(pit), owns_snapshot, body, size, cursor, hits: Vec::new().into_iter(),
-            repeated_cursor: false }
+        Self {
+            pit: Some(pit),
+            owns_snapshot,
+            body,
+            size,
+            cursor,
+            hits: Vec::new().into_iter(),
+            repeated_cursor: false,
+        }
     }
 
     /// Stop the scan, discarding buffered hits. A supplied snapshot remains open.
     pub async fn close(&mut self) -> Result<(), Error> {
         self.hits = Vec::new().into_iter();
-        if let Some(pit) = self.pit.take() && self.owns_snapshot { pit.close().await?; }
+        if let Some(pit) = self.pit.take()
+            && self.owns_snapshot
+        {
+            pit.close().await?;
+        }
         Ok(())
     }
 
     /// Retrieve the next hit, fetching another page when needed.
     pub async fn next_hit(&mut self) -> Result<Option<Hit>, Error> {
-        if let Some(hit) = self.hits.next() { return Ok(Some(hit)); }
-        let Some(pit) = &mut self.pit else { return Ok(None); };
+        if let Some(hit) = self.hits.next() {
+            return Ok(Some(hit));
+        }
+        let Some(pit) = &mut self.pit else {
+            return Ok(None);
+        };
         if self.repeated_cursor {
             let _ = self.close().await;
             return Err(Error::InvalidResponse("point-in-time cursor did not advance"));
         }
         let hits = match pit.search(&self.body).await.and_then(|response| response.hits()) {
             Ok(hits) => hits,
-            Err(error) => { let _ = self.close().await; return Err(error); }
+            Err(error) => {
+                let _ = self.close().await;
+                return Err(error);
+            }
         };
-        let next = if hits.len() as u64 >= self.size { self.cursor.advance(&hits) } else { None };
+        let next = if hits.len() as u64 >= self.size {
+            self.cursor.advance(&hits)
+        } else {
+            None
+        };
         if let Some((key, value)) = next {
             self.repeated_cursor = self.body[key] == value;
             self.body[key] = value;
@@ -272,9 +268,13 @@ impl Scan {
 
 impl Drop for Scan {
     fn drop(&mut self) {
-        if self.owns_snapshot && let Some(pit) = self.pit.take()
-            && let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move { let _ = pit.close().await; });
+        if self.owns_snapshot
+            && let Some(pit) = self.pit.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                let _ = pit.close().await;
+            });
         }
     }
 }
@@ -322,8 +322,7 @@ impl CollapseCursor {
                 let options = &clause[&field];
                 let missing = &options["missing"];
                 CollapsePosition::Seek {
-                    descending: options.as_str().or_else(|| options["order"].as_str())
-                        == Some("desc"),
+                    descending: options.as_str().or_else(|| options["order"].as_str()) == Some("desc"),
                     missing_first: missing == "_first",
                     custom_missing: !missing.is_null() && missing != "_first" && missing != "_last",
                     last_present: Value::Null,
@@ -432,12 +431,13 @@ fn strip_highlights(value: &mut Value) {
 fn plan_sort(engine: Engine, sort: &mut Vec<Value>) {
     match engine {
         Engine::Elasticsearch => {
-            if !sort
-                .last()
-                .is_some_and(|clause| clause.as_str() == Some("_shard_doc")
-                    || clause.as_object().and_then(|object| object.keys().next_back())
-                        .is_some_and(|field| field == "_shard_doc"))
-            {
+            if !sort.last().is_some_and(|clause| {
+                clause.as_str() == Some("_shard_doc")
+                    || clause
+                        .as_object()
+                        .and_then(|object| object.keys().next_back())
+                        .is_some_and(|field| field == "_shard_doc")
+            }) {
                 sort.push(json!({ "_shard_doc": "asc" }));
             }
         }

@@ -5,8 +5,8 @@ use super::{
     definition::{enabled, normalized_settings, unsigned},
     generation::{literal_name, next_generation},
     lifecycle::{
-        Promotion, PromotionGuard, RestoreSettings, add_alias, lifecycle_error, recovery_error,
-        remove_alias, source_marker, update_lock,
+        Promotion, PromotionGuard, RestoreSettings, add_alias, lifecycle_error, recovery_error, remove_alias,
+        source_marker, update_lock,
     },
     rebuild::deferred_blocks,
 };
@@ -52,9 +52,13 @@ impl ManagedIndex {
         let prepared = async {
             let result = self.client.reindex_documents(&copy.body(), true).await?;
             assert_copied(&result)?;
-            copy.promotion.settings.restore_content(&self.client, &copy.promotion.destination).await?;
+            copy.promotion
+                .settings
+                .restore_content(&self.client, &copy.promotion.destination)
+                .await?;
             copy.promotion.swap_actions(&self.client).await
-        }.await;
+        }
+        .await;
 
         let actions = match prepared {
             Ok(actions) => actions,
@@ -102,7 +106,10 @@ impl ManagedIndex {
     async fn prepare_copy(&self, new_alias: &str, definition: &IndexDefinition) -> Result<UpdateCopy, Error> {
         literal_name(new_alias)?;
         let source = &self.metadata.name;
-        let sources = self.client.verify_sources(std::slice::from_ref(source), &self.alias, None).await?;
+        let sources = self
+            .client
+            .verify_sources(std::slice::from_ref(source), &self.alias, None)
+            .await?;
         let raw = &sources[source];
         let previous_uuid = &self.metadata.raw["settings"]["index"]["uuid"];
         if !previous_uuid.is_null() && &raw["settings"]["index"]["uuid"] != previous_uuid {
@@ -111,7 +118,11 @@ impl ManagedIndex {
         verify_complete_source(&raw["mappings"]["_source"], source)?;
         let source_settings = normalized_settings(&raw["settings"]);
         let source_was_write_blocked = source_settings.get("blocks.write").is_some_and(enabled);
-        let batch_size = source_settings.get("max_result_window").and_then(unsigned).unwrap_or(1000).min(1000);
+        let batch_size = source_settings
+            .get("max_result_window")
+            .and_then(unsigned)
+            .unwrap_or(1000)
+            .min(1000);
         if batch_size == 0 {
             return Err(lifecycle_error("source max_result_window is zero"));
         }
@@ -121,7 +132,9 @@ impl ManagedIndex {
 
         let destination = next_generation(new_alias);
         let (settings, build_settings) = RestoreSettings::prepare(definition, self.client.is_serverless(), false);
-        self.client.create_index(&destination, &Value::Object(build_settings), definition.mappings()).await?;
+        self.client
+            .create_index(&destination, &Value::Object(build_settings), definition.mappings())
+            .await?;
         let owner = source_marker(&destination);
         let lock = update_lock(source);
         let mut copy = UpdateCopy {
@@ -138,10 +151,17 @@ impl ManagedIndex {
             batch_size,
         };
 
-        let claimed = self.client.update_aliases(&[
-            add_alias(source, &owner, json!({"is_hidden": true})),
-            add_alias(&copy.promotion.destination, &lock, json!({"is_hidden": true, "is_write_index": true})),
-        ]).await;
+        let claimed = self
+            .client
+            .update_aliases(&[
+                add_alias(source, &owner, json!({"is_hidden": true})),
+                add_alias(
+                    &copy.promotion.destination,
+                    &lock,
+                    json!({"is_hidden": true, "is_write_index": true}),
+                ),
+            ])
+            .await;
         if let Err(error) = claimed {
             // A conflict is atomic. Reconcile only an ambiguous claim response.
             if matches!(error.status(), Some(400 | 404 | 409)) {
@@ -151,7 +171,10 @@ impl ManagedIndex {
         }
 
         let prepared = async {
-            let current = self.client.verify_sources(std::slice::from_ref(source), &self.alias, Some(&owner)).await?;
+            let current = self
+                .client
+                .verify_sources(std::slice::from_ref(source), &self.alias, Some(&owner))
+                .await?;
             if !previous_uuid.is_null() && &current[source]["settings"]["index"]["uuid"] != previous_uuid {
                 return Err(lifecycle_error(format!("source index '{source}' was replaced")));
             }
@@ -160,16 +183,21 @@ impl ManagedIndex {
             let destination = &copy.promotion.destination;
             let response = self.client.get_index_settings(destination, false).await?;
             let settings = normalized_settings(&response[destination]["settings"]);
-            if let Some(pipeline) = settings.get("final_pipeline").and_then(Value::as_str)
+            if let Some(pipeline) = settings
+                .get("final_pipeline")
+                .and_then(Value::as_str)
                 .filter(|pipeline| *pipeline != "_none")
             {
-                self.client.put_index_settings(destination, &json!({"final_pipeline": "_none"})).await?;
+                self.client
+                    .put_index_settings(destination, &json!({"final_pipeline": "_none"}))
+                    .await?;
                 copy.promotion.settings.final_pipeline = Some(pipeline.into());
             }
             copy.block_requested = true;
             self.client.block_writes(&owner).await?;
             self.client.refresh(source).await
-        }.await;
+        }
+        .await;
         match prepared {
             Ok(()) => Ok(copy),
             Err(error) => Err(copy.rollback(&self.client, error).await),
@@ -227,23 +255,31 @@ impl IndexUpdateTask {
     /// Restore a task previously returned by a Sigmie client, without launching another copy.
     pub fn unpack(client: Client, packed: &Value) -> Result<Self, Error> {
         let get_name = |key| -> Result<String, Error> {
-            let name = packed[key].as_str().ok_or(Error::InvalidInput("update task is missing an index or alias name"))?;
+            let name = packed[key]
+                .as_str()
+                .ok_or(Error::InvalidInput("update task is missing an index or alias name"))?;
             literal_name(name)?;
             Ok(name.into())
         };
-        let task = packed["task"].as_str().filter(|task| !task.is_empty())
+        let task = packed["task"]
+            .as_str()
+            .filter(|task| !task.is_empty())
             .ok_or(Error::InvalidInput("packed update is missing its task ID"))?;
         let source = get_name("source")?;
         let destination = get_name("dest")?;
         if packed["owns_update_lock"] != true || source == destination {
-            return Err(Error::InvalidInput("packed update requires distinct indices and an owned update lock"));
+            return Err(Error::InvalidInput(
+                "packed update requires distinct indices and an owned update lock",
+            ));
         }
         let replicas = match &packed["requested_replicas"] {
             Value::Null => None,
             value => Some(unsigned(value).ok_or(Error::InvalidInput("invalid update replica count"))?),
         };
-        let refresh = packed["requested_refresh"].as_str()
-            .unwrap_or(if client.is_serverless() { "5s" } else { "1s" }).into();
+        let refresh = packed["requested_refresh"]
+            .as_str()
+            .unwrap_or(if client.is_serverless() { "5s" } else { "1s" })
+            .into();
         let final_pipeline = packed["final_pipeline"].as_str().map(str::to_owned);
         let blocks = deferred_blocks(packed.get("deferred_blocks"))?;
         Ok(Self {
@@ -253,7 +289,12 @@ impl IndexUpdateTask {
                 destination,
                 old_alias: get_name("old_alias")?,
                 new_alias: get_name("new_alias")?,
-                settings: RestoreSettings { replicas, refresh, blocks, final_pipeline },
+                settings: RestoreSettings {
+                    replicas,
+                    refresh,
+                    blocks,
+                    final_pipeline,
+                },
                 guard: PromotionGuard::Update,
             },
             source_was_write_blocked: packed["source_was_write_blocked"] == true,
@@ -284,15 +325,15 @@ impl IndexUpdateTask {
             match self.poll(true).await {
                 Ok(true) => return self.promote().await,
                 Ok(false) => {}
-                Err(error) if error.status() == Some(404)
-                    && self.promotion.is_live(&self.client).await? =>
-                {
+                Err(error) if error.status() == Some(404) && self.promotion.is_live(&self.client).await? => {
                     return self.promotion.finish_retirement(&self.client).await;
                 }
                 Err(error) => return Err(error),
             }
         }
-        Err(lifecycle_error(format!("index update is still running after {max_polls} polls")))
+        Err(lifecycle_error(format!(
+            "index update is still running after {max_polls} polls"
+        )))
     }
 
     async fn poll(&self, wait: bool) -> Result<bool, Error> {
@@ -318,7 +359,10 @@ impl IndexUpdateTask {
 
     async fn promote(&self) -> Result<ManagedIndex, Error> {
         if !self.promotion.is_live(&self.client).await? {
-            self.promotion.settings.restore_content(&self.client, self.destination()).await?;
+            self.promotion
+                .settings
+                .restore_content(&self.client, self.destination())
+                .await?;
             let actions = match self.promotion.swap_actions(&self.client).await {
                 Ok(actions) => actions,
                 Err(error) => {
@@ -349,18 +393,26 @@ async fn release_update(client: &Client, promotion: &Promotion, unblock: bool) -
     if client.alias_sources(&owner).await?.contains_key(source) {
         if unblock {
             // The attempt-specific alias cannot reopen a recreated source or a later owner's source.
-            match client.put_index_settings(&owner, &json!({"index": {"blocks.write": false}})).await {
+            match client
+                .put_index_settings(&owner, &json!({"index": {"blocks.write": false}}))
+                .await
+            {
                 Err(error) if error.kind() == Some("index_not_found_exception") => {}
                 result => result?,
             }
         }
-        match client.update_aliases(&[
-            remove_alias(source, &owner),
-            remove_alias(&promotion.destination, &lock),
-        ]).await {
-            Err(error) if matches!(error.kind(), Some(
-                "aliases_not_found_exception" | "index_not_found_exception"
-            )) => {}
+        match client
+            .update_aliases(&[
+                remove_alias(source, &owner),
+                remove_alias(&promotion.destination, &lock),
+            ])
+            .await
+        {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    Some("aliases_not_found_exception" | "index_not_found_exception")
+                ) => {}
             result => return result,
         }
     }
@@ -377,8 +429,11 @@ async fn release_update(client: &Client, promotion: &Promotion, unblock: bool) -
 fn verify_complete_source(value: &Value, source: &str) -> Result<(), Error> {
     let includes = &value["includes"];
     let excludes = &value["excludes"];
-    let includes_all = includes.is_null() || includes == "*" || includes.as_array()
-        .is_some_and(|values| values.is_empty() || values.iter().any(|value| value == "*"));
+    let includes_all = includes.is_null()
+        || includes == "*"
+        || includes
+            .as_array()
+            .is_some_and(|values| values.is_empty() || values.iter().any(|value| value == "*"));
     let excludes_none = excludes.is_null() || excludes.as_array().is_some_and(Vec::is_empty);
     if value["enabled"] == false || value["enabled"] == "false" || !includes_all || !excludes_none {
         return Err(lifecycle_error(format!(
@@ -389,10 +444,10 @@ fn verify_complete_source(value: &Value, source: &str) -> Result<(), Error> {
 }
 
 fn assert_copied(result: &Value) -> Result<(), Error> {
-    if result["failures"] != json!([]) || result["timed_out"] != false
-        || result["updated"].as_u64().unwrap_or(0) > 0
-    {
-        return Err(lifecycle_error("reindex did not complete successfully or source document IDs collided"));
+    if result["failures"] != json!([]) || result["timed_out"] != false || result["updated"].as_u64().unwrap_or(0) > 0 {
+        return Err(lifecycle_error(
+            "reindex did not complete successfully or source document IDs collided",
+        ));
     }
     Ok(())
 }

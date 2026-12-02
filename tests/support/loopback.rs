@@ -32,9 +32,7 @@ impl Request {
 }
 
 pub(crate) fn read_request(stream: &mut TcpStream) -> Request {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();

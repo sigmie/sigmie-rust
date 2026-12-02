@@ -49,8 +49,7 @@ pub fn parse_facets(props: &Properties, facets: &str, selection: &str) -> Result
             }
             let mut sub = inner;
             for (scope, local) in scopes.iter().rev() {
-                let filter =
-                    scope_query(props, &scope_groups(props, local, scope, Some(path)), scope)?;
+                let filter = scope_query(props, &scope_groups(props, local, scope, Some(path)), scope)?;
                 let key = if scope == n || scope.is_empty() {
                     path
                 } else {
@@ -103,8 +102,16 @@ pub fn parse_facets_with_filter(props: &Properties, facets: &str, filter: &str) 
         let negative = parsed.value.pointer("/bool/must_not").and_then(Value::as_array);
         let count = positive.map_or(0, Vec::len) + negative.map_or(0, Vec::len);
         let conjuncts = if count > 1 {
-            positive.into_iter().flatten().map(|q| must(vec![q.clone()]))
-                .chain(negative.into_iter().flatten().map(|q| boolean(vec![],vec![],vec![q.clone()],vec![])))
+            positive
+                .into_iter()
+                .flatten()
+                .map(|q| must(vec![q.clone()]))
+                .chain(
+                    negative
+                        .into_iter()
+                        .flatten()
+                        .map(|q| boolean(vec![], vec![], vec![q.clone()], vec![])),
+                )
                 .collect()
         } else {
             vec![parsed.value]
@@ -124,7 +131,11 @@ pub fn parse_facets_with_filter(props: &Properties, facets: &str, filter: &str) 
                 1 => clauses.pop().unwrap(),
                 _ => must(clauses),
             };
-            let name = if scope.is_empty() || scope == target { field.as_str() } else { "_nested" };
+            let name = if scope.is_empty() || scope == target {
+                field.as_str()
+            } else {
+                "_nested"
+            };
             inner = json!({name:{"filter":query,"aggs":inner}});
             if !scope.is_empty() {
                 let name = if scope == outermost { field.as_str() } else { "_nested" };
@@ -146,11 +157,23 @@ fn filter_leaf_scopes<'a>(query: &Value, properties: &Properties, common: &mut O
             filter_leaf_scopes(clause, properties, common);
         }
     } else if query.get("match_all").is_none() {
-        let field = query.pointer("/exists/field").and_then(Value::as_str).or_else(||
-            query.as_object()?.values().next()?.as_object()?.keys().find(|k| k.as_str() != "boost").map(String::as_str));
+        let field = query.pointer("/exists/field").and_then(Value::as_str).or_else(|| {
+            query
+                .as_object()?
+                .values()
+                .next()?
+                .as_object()?
+                .keys()
+                .find(|k| k.as_str() != "boost")
+                .map(String::as_str)
+        });
         let leaf = field.and_then(|f| properties.resolve(f)).and_then(|(_, n)| n);
         while let Some(scope) = *common {
-            if leaf.is_some_and(|path| path == scope || path.strip_prefix(scope).is_some_and(|rest| rest.starts_with('.'))) { break; }
+            if leaf
+                .is_some_and(|path| path == scope || path.strip_prefix(scope).is_some_and(|rest| rest.starts_with('.')))
+            {
+                break;
+            }
             *common = properties.resolve(scope).and_then(|(_, parent)| parent);
         }
     }
@@ -236,12 +259,7 @@ fn qualify(value: &mut Value, prefix: &str) {
         }
     }
 }
-fn scope_groups(
-    props: &Properties,
-    groups: &[Group],
-    root: &str,
-    skip: Option<&str>,
-) -> Vec<String> {
+fn scope_groups(props: &Properties, groups: &[Group], root: &str, skip: Option<&str>) -> Vec<String> {
     let mut scoped: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut result = vec![];
     for g in groups {
@@ -308,15 +326,16 @@ fn buckets(f: &Field, path: &str, p: &str, nested: bool) -> Result<Value, String
             .ok()
             .filter(|n| n.is_finite() && *n > 0.)
             .ok_or("Price histogram interval must be a positive number.")?;
-        let mut bucket = json!({"histogram":{"field":path,"interval":interval,"min_doc_count":1},"meta":{"interval":interval}});
+        let mut bucket =
+            json!({"histogram":{"field":path,"interval":interval,"min_doc_count":1},"meta":{"interval":interval}});
         bucket_count(nested, &mut bucket);
         return Ok(
             json!({format!("{path}_min"):{"min":{"field":path}},format!("{path}_max"):{"max":{"field":path}},format!("{path}_histogram"):bucket}),
         );
     }
     match f.ty() {
-        "integer" | "long" | "float" | "double" | "scaled_float" | "short" | "byte"
-        | "half_float" | "unsigned_long" => Ok(json!({path:{"stats":{"field":path}}})),
+        "integer" | "long" | "float" | "double" | "scaled_float" | "short" | "byte" | "half_float"
+        | "unsigned_long" => Ok(json!({path:{"stats":{"field":path}}})),
         "date" | "date_nanos" => {
             let mut present = json!({"filter":exists(path)});
             bucket_count(nested, &mut present);
@@ -331,9 +350,10 @@ fn buckets(f: &Field, path: &str, p: &str, nested: bool) -> Result<Value, String
                 .parse::<i32>()
                 .ok()
                 .filter(|n| *n > 0 && size.bytes().all(|b| b.is_ascii_digit()));
-            let Some(size) = size.filter(|_| order.is_none_or(|o| matches!(o, "asc" | "desc")))
-            else {
-                return Err("Term facet parameters require a positive integer size and optional asc or desc order.".into());
+            let Some(size) = size.filter(|_| order.is_none_or(|o| matches!(o, "asc" | "desc"))) else {
+                return Err(
+                    "Term facet parameters require a positive integer size and optional asc or desc order.".into(),
+                );
             };
             let mut b = json!({"terms":{"field":target,"size":size}});
             bucket_count(nested, &mut b);
@@ -379,9 +399,7 @@ fn groups(props: &Properties, s: &str, errors: &mut Vec<Value>) -> Vec<Group> {
         nots = 0;
         let (path, local, scope) = selection_field(props, &t, "");
         if props.resolve(&path).is_none() && path != "_id" {
-            errors.push(
-                json!({"message":format!("Facet field '{path}' was not found."),"field":path}),
-            );
+            errors.push(json!({"message":format!("Facet field '{path}' was not found."),"field":path}));
             continue;
         }
         match parse_filter(props, &full) {
@@ -395,13 +413,10 @@ fn groups(props: &Properties, s: &str, errors: &mut Vec<Value>) -> Vec<Group> {
             }
             _ => (),
         }
-        let i = by_field
-            .iter()
-            .position(|(k, _)| k == &path)
-            .unwrap_or_else(|| {
-                by_field.push((path, vec![]));
-                by_field.len() - 1
-            });
+        let i = by_field.iter().position(|(k, _)| k == &path).unwrap_or_else(|| {
+            by_field.push((path, vec![]));
+            by_field.len() - 1
+        });
         by_field[i].1.push(Selection {
             negated: neg,
             full,
@@ -437,10 +452,7 @@ fn groups(props: &Properties, s: &str, errors: &mut Vec<Value>) -> Vec<Group> {
                 text: format!("({})", texts.join(join)),
             });
         }
-        let root: Vec<_> = vals
-            .iter()
-            .filter(|v| v.negated || scoped.is_none())
-            .collect();
+        let root: Vec<_> = vals.iter().filter(|v| v.negated || scoped.is_none()).collect();
         if root.is_empty() {
             continue;
         }
@@ -465,10 +477,7 @@ fn groups(props: &Properties, s: &str, errors: &mut Vec<Value>) -> Vec<Group> {
                 neg.join(" AND ")
             }
         } else {
-            root.iter()
-                .map(|v| v.full.as_str())
-                .collect::<Vec<_>>()
-                .join(join)
+            root.iter().map(|v| v.full.as_str()).collect::<Vec<_>>().join(join)
         };
         out.push(Group {
             field,
@@ -487,16 +496,13 @@ fn selection_field(props: &Properties, input: &str, parent: &str) -> (String, St
     } else {
         format!("{parent}.{name}")
     };
-    let path =
-        if props.resolve(&relative_path).is_some() || !name.starts_with(&format!("{parent}.")) {
-            relative_path
-        } else {
-            name.into()
-        };
+    let path = if props.resolve(&relative_path).is_some() || !name.starts_with(&format!("{parent}.")) {
+        relative_path
+    } else {
+        name.into()
+    };
     if let Some(body) = rest.strip_prefix(":{").and_then(|s| s.strip_suffix('}'))
-        && props
-            .resolve(&path)
-            .is_some_and(|(f, _)| f.ty() == "nested")
+        && props.resolve(&path).is_some_and(|(f, _)| f.ty() == "nested")
     {
         let (children, _) = lex(body);
         if children.len() == 1 {
@@ -504,11 +510,7 @@ fn selection_field(props: &Properties, input: &str, parent: &str) -> (String, St
         }
         return (path.clone(), body.trim().into(), path);
     }
-    let scope = props
-        .resolve(&path)
-        .and_then(|(_, s)| s)
-        .unwrap_or("")
-        .to_owned();
+    let scope = props.resolve(&path).and_then(|(_, s)| s).unwrap_or("").to_owned();
     let local = format!("{}{rest}", relative(&path, &scope));
     (path, local, scope)
 }
@@ -540,8 +542,7 @@ fn lex(s: &str) -> (Vec<String>, bool) {
                 while iter.peek().is_some_and(|c| c.is_whitespace()) {
                     iter.next();
                 }
-                if current.ends_with([':', '<', '>', '='])
-                    || iter.peek().is_some_and(|c| matches!(c, ':' | '<' | '>'))
+                if current.ends_with([':', '<', '>', '=']) || iter.peek().is_some_and(|c| matches!(c, ':' | '<' | '>'))
                 {
                     continue;
                 }
@@ -580,10 +581,7 @@ fn flatten_for_scope(props: &Properties, groups: &[Group], target: &str) -> Vec<
             out.push(group.clone());
             continue;
         }
-        for token in tokens
-            .into_iter()
-            .filter(|t| !t.eq_ignore_ascii_case("AND"))
-        {
+        for token in tokens.into_iter().filter(|t| !t.eq_ignore_ascii_case("AND")) {
             let (field, text, scope) = selection_field(props, &token, &group.scope);
             out.push(Group { field, text, scope });
         }

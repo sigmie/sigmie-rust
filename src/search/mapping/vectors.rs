@@ -13,19 +13,13 @@ pub(super) fn similarity(mapping: &Value) -> Similarity {
         Some("l2_norm" | "l2" | "hamming") => Similarity::Euclidean,
         Some("dot_product" | "innerproduct") => Similarity::DotProduct,
         Some("max_inner_product") => Similarity::MaxInnerProduct,
-        None if mapping["type"] == "knn_vector" || mapping["element_type"] == "bit" => {
-            Similarity::Euclidean
-        }
+        None if mapping["type"] == "knn_vector" || mapping["element_type"] == "bit" => Similarity::Euclidean,
         _ => Similarity::Cosine,
     }
 }
 
 pub(super) fn restore_definition(raw: &Value) -> Result<VectorField, String> {
-    let number = |name| {
-        raw[name]
-            .as_u64()
-            .and_then(|value| usize::try_from(value).ok())
-    };
+    let number = |name| raw[name].as_u64().and_then(|value| usize::try_from(value).ok());
     let string = |name| raw[name].as_str().map(str::to_owned);
     let dimensions = number("dimensions")
         .filter(|&value| value != 0)

@@ -79,12 +79,19 @@ impl GroupedMetrics<'_> {
                 let order = json!({format!("{path}{}{suffix}", rank.name): direction});
                 if matches!(
                     (metric, self.direction),
-                    (Metric::Avg(_) | Metric::Min(_) | Metric::Median(_), Direction::Descending)
-                        | (Metric::Max(_), Direction::Ascending)
+                    (
+                        Metric::Avg(_) | Metric::Min(_) | Metric::Median(_),
+                        Direction::Descending
+                    ) | (Metric::Max(_), Direction::Ascending)
                 ) {
                     let name = pipeline_name("metric_present", &keys);
-                    scopes.insert(&mut children, &group, &rank.field, &name,
-                        json!({"max":{"field":rank.field,"script":"1"}}));
+                    scopes.insert(
+                        &mut children,
+                        &group,
+                        &rank.field,
+                        &name,
+                        json!({"max":{"field":rank.field,"script":"1"}}),
+                    );
                     json!([{format!("{path}{name}"):"desc"},order])
                 } else {
                     order
@@ -93,8 +100,7 @@ impl GroupedMetrics<'_> {
                 json!({"_count":direction})
             };
             let limit = self.limit.get() as usize;
-            children[pipeline_name("limit", &keys)] =
-                Aggregation::bucket_sort(vec![], None, Some(limit)).to_raw();
+            children[pipeline_name("limit", &keys)] = Aggregation::bucket_sort(vec![], None, Some(limit)).to_raw();
             let mut terms = json!({"field":group,"size":limit.max(100),"order":order});
             if let Some(min_count) = self.min_count {
                 terms["min_doc_count"] = json!(min_count);
@@ -142,11 +148,14 @@ impl GroupedMetrics<'_> {
                 } else {
                     measured[&measure.population]["value"].as_u64()
                 };
-                populations.insert(measure.key.into(), json!({
-                    "document_count":measured["doc_count"].as_u64().unwrap_or(0),
-                    "value_count":value_count.unwrap_or(0),
-                    "field":measure.reported_field
-                }));
+                populations.insert(
+                    measure.key.into(),
+                    json!({
+                        "document_count":measured["doc_count"].as_u64().unwrap_or(0),
+                        "value_count":value_count.unwrap_or(0),
+                        "field":measure.reported_field
+                    }),
+                );
                 metrics.insert(measure.key.into(), value);
             }
             json!({"key":key,"value":metrics[sort],"count":bucket["doc_count"].as_u64().unwrap_or(0),
@@ -155,7 +164,10 @@ impl GroupedMetrics<'_> {
         let mut rows = Vec::new();
         if !self.aliases_only {
             for bucket in groups["groups"]["buckets"].as_array().into_iter().flatten() {
-                let key = bucket.get("key_as_string").filter(|key| !key.is_null()).unwrap_or(&bucket["key"]);
+                let key = bucket
+                    .get("key_as_string")
+                    .filter(|key| !key.is_null())
+                    .unwrap_or(&bucket["key"]);
                 rows.push(row(&bucket_label(key), bucket));
             }
         }
@@ -171,14 +183,23 @@ impl GroupedMetrics<'_> {
         }
         rows.sort_by(|a, b| compare_values(&a["value"], &b["value"], self.direction));
         rows.truncate(self.limit.get() as usize);
-        let metrics: Vec<_> = measures.iter().map(|measure| json!({
-            "key":measure.key,"label":measure.label,"metric":measure.kind(),"field":measure.reported_field
-        })).collect();
+        let metrics: Vec<_> = measures
+            .iter()
+            .map(|measure| {
+                json!({
+                    "key":measure.key,"label":measure.label,"metric":measure.kind(),"field":measure.reported_field
+                })
+            })
+            .collect();
         let mut result = json!({"type":"grouped_metrics","metric":sort,"field":sort,"group_by":group,
             "rows":rows,"metrics":metrics,"min_count":min_count,"sort_metric":sort});
         if !self.bucket_aliases.is_empty() {
-            result["bucket_aliases"] = Value::Object(self.bucket_aliases.iter()
-                .map(|(label, values)| ((*label).into(), json!(values))).collect());
+            result["bucket_aliases"] = Value::Object(
+                self.bucket_aliases
+                    .iter()
+                    .map(|(label, values)| ((*label).into(), json!(values)))
+                    .collect(),
+            );
         }
         if self.aliases_only {
             result["bucket_aliases_only"] = json!(true);
@@ -187,45 +208,81 @@ impl GroupedMetrics<'_> {
     }
 
     fn measures<'a>(&'a self, group: &str, scopes: &Scopes, properties: &Properties) -> Vec<Measure<'a>> {
-        let defaults = [GroupedMetric { key: "count", label: Some("Count"), metric: None }];
-        let mut specs: Vec<_> = self.metrics.iter().filter_map(|spec| {
-            let key = trim_key(spec.key);
-            (!key.is_empty()).then_some(GroupedMetric { key, ..*spec })
-        }).collect();
+        let defaults = [GroupedMetric {
+            key: "count",
+            label: Some("Count"),
+            metric: None,
+        }];
+        let mut specs: Vec<_> = self
+            .metrics
+            .iter()
+            .filter_map(|spec| {
+                let key = trim_key(spec.key);
+                (!key.is_empty()).then_some(GroupedMetric { key, ..*spec })
+            })
+            .collect();
         if specs.is_empty() {
             specs.extend(defaults);
         }
         let keys: Vec<_> = specs.iter().map(|spec| spec.key).collect();
-        specs.into_iter().enumerate().map(|(index, spec)| {
-            let (metric, field) = match spec.metric {
-                None if scopes.scope(group) == scopes.scope(self.date_field) => (None, Cow::Borrowed(self.date_field)),
-                None => (Some(Metric::CountDocumentsWith(self.date_field)), Cow::Borrowed(self.date_field)),
-                Some(Metric::CountValues(field)) if is_text(field, properties) =>
-                    (Some(Metric::CountDocumentsWith(field)), Cow::Borrowed(field)),
-                Some(Metric::CountDocumentsWith(field)) => (spec.metric, Cow::Borrowed(field)),
-                Some(metric) => (Some(metric), aggregatable_field(metric.parts().1, properties)),
-            };
-            let reported_field = if spec.metric.is_none() { Cow::Borrowed("") } else { field.clone() };
-            let name = if matches!(spec.key, "_key" | "_count" | "key" | "key_as_string" | "doc_count")
-                || spec.key.contains(['.', '>', '[', ']'])
-            {
-                let hex: String = spec.key.bytes().map(|byte| format!("{byte:02x}")).collect();
-                unused_name(format!("metric_{hex}"), "_metric", &keys)
-            } else {
-                spec.key.into()
-            };
-            let label = spec.label
-                .map(|label| label.trim_matches(|character: char| character.is_whitespace() || character == '\0'))
-                .filter(|label| !label.is_empty())
-                .unwrap_or(spec.key);
-            Measure { key: spec.key, label, metric, field, reported_field, name,
-                population: unused_name(format!("population_{index}"), "_population", &keys) }
-        }).collect()
+        specs
+            .into_iter()
+            .enumerate()
+            .map(|(index, spec)| {
+                let (metric, field) = match spec.metric {
+                    None if scopes.scope(group) == scopes.scope(self.date_field) => {
+                        (None, Cow::Borrowed(self.date_field))
+                    }
+                    None => (
+                        Some(Metric::CountDocumentsWith(self.date_field)),
+                        Cow::Borrowed(self.date_field),
+                    ),
+                    Some(Metric::CountValues(field)) if is_text(field, properties) => {
+                        (Some(Metric::CountDocumentsWith(field)), Cow::Borrowed(field))
+                    }
+                    Some(Metric::CountDocumentsWith(field)) => (spec.metric, Cow::Borrowed(field)),
+                    Some(metric) => (Some(metric), aggregatable_field(metric.parts().1, properties)),
+                };
+                let reported_field = if spec.metric.is_none() {
+                    Cow::Borrowed("")
+                } else {
+                    field.clone()
+                };
+                let name = if matches!(spec.key, "_key" | "_count" | "key" | "key_as_string" | "doc_count")
+                    || spec.key.contains(['.', '>', '[', ']'])
+                {
+                    let hex: String = spec.key.bytes().map(|byte| format!("{byte:02x}")).collect();
+                    unused_name(format!("metric_{hex}"), "_metric", &keys)
+                } else {
+                    spec.key.into()
+                };
+                let label = spec
+                    .label
+                    .map(|label| label.trim_matches(|character: char| character.is_whitespace() || character == '\0'))
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or(spec.key);
+                Measure {
+                    key: spec.key,
+                    label,
+                    metric,
+                    field,
+                    reported_field,
+                    name,
+                    population: unused_name(format!("population_{index}"), "_population", &keys),
+                }
+            })
+            .collect()
     }
 
     fn ranking<'a, 'b>(&self, measures: &'a [Measure<'b>]) -> &'a Measure<'b> {
-        measures.iter().find(|measure| measure.key == self.sort_metric)
-            .or_else(|| measures.iter().find(|measure| self.sort_metric == "count" && measure.kind() == "count"))
+        measures
+            .iter()
+            .find(|measure| measure.key == self.sort_metric)
+            .or_else(|| {
+                measures
+                    .iter()
+                    .find(|measure| self.sort_metric == "count" && measure.kind() == "count")
+            })
             .unwrap_or(&measures[0])
     }
 
@@ -233,10 +290,21 @@ impl GroupedMetrics<'_> {
         let mut aggs = json!({});
         for measure in measures {
             if let Some(metric) = measure.metric {
-                scopes.insert(&mut aggs, group, &measure.field, &measure.name, metric.aggregation_on(&measure.field));
+                scopes.insert(
+                    &mut aggs,
+                    group,
+                    &measure.field,
+                    &measure.name,
+                    metric.aggregation_on(&measure.field),
+                );
                 if measure.kind() != "count" {
-                    scopes.insert(&mut aggs, group, &measure.field, &measure.population,
-                        json!({"value_count":{"field":measure.field}}));
+                    scopes.insert(
+                        &mut aggs,
+                        group,
+                        &measure.field,
+                        &measure.population,
+                        json!({"value_count":{"field":measure.field}}),
+                    );
                 }
             }
         }
@@ -258,20 +326,35 @@ pub(super) fn normalized_aliases<'a>(input: &'a [(&'a str, &'a [Value])], field:
         }
         let label_value = json!(label);
         let implicit = field.is_none_or(|field| accepts_alias_label(field, &label_value));
-        let values: Vec<_> = implicit.then_some(&label_value).into_iter().chain(*values).filter_map(|value| match value {
-            Value::Bool(_) => Some(value.clone()),
-            Value::String(text) if trim_key(text).is_empty() &&
-                field.is_some_and(|field| field.ty() == "boolean" || numeric_field(field)) => None,
-            Value::String(_) | Value::Number(_) => Some(json!(bucket_label(value))),
-            _ => None,
-        }).collect();
+        let values: Vec<_> = implicit
+            .then_some(&label_value)
+            .into_iter()
+            .chain(*values)
+            .filter_map(|value| match value {
+                Value::Bool(_) => Some(value.clone()),
+                Value::String(text)
+                    if trim_key(text).is_empty()
+                        && field.is_some_and(|field| field.ty() == "boolean" || numeric_field(field)) =>
+                {
+                    None
+                }
+                Value::String(_) | Value::Number(_) => Some(json!(bucket_label(value))),
+                _ => None,
+            })
+            .collect();
         if values.is_empty() {
             continue;
         }
-        let index = aliases.iter().position(|alias| alias.label == label).unwrap_or_else(|| {
-            aliases.push(Alias { label, values: Vec::new() });
-            aliases.len() - 1
-        });
+        let index = aliases
+            .iter()
+            .position(|alias| alias.label == label)
+            .unwrap_or_else(|| {
+                aliases.push(Alias {
+                    label,
+                    values: Vec::new(),
+                });
+                aliases.len() - 1
+            });
         let alias = &mut aliases[index];
         for value in values {
             if !alias.values.contains(&value) {
@@ -283,12 +366,16 @@ pub(super) fn normalized_aliases<'a>(input: &'a [(&'a str, &'a [Value])], field:
 }
 
 pub(super) fn excluded_alias_values(aliases: &[Alias<'_>], lowercase: bool) -> Vec<Value> {
-    aliases.iter().flat_map(|alias| &alias.values)
+    aliases
+        .iter()
+        .flat_map(|alias| &alias.values)
         .map(|value| match value.as_str() {
             // Lucene lowercases each code point without context or multi-letter expansion.
-            Some(text) if lowercase => json!(text.chars().map(|c| {
-                c.to_lowercase().next().unwrap_or(c)
-            }).collect::<String>()),
+            Some(text) if lowercase => json!(
+                text.chars()
+                    .map(|c| { c.to_lowercase().next().unwrap_or(c) })
+                    .collect::<String>()
+            ),
             _ => value.clone(),
         })
         .collect()
@@ -303,7 +390,9 @@ fn is_text(field: &str, properties: &Properties) -> bool {
 }
 
 fn aggregatable_field<'a>(field: &'a str, properties: &Properties) -> Cow<'a, str> {
-    properties.resolve(field).filter(|(field, _)| field.ty() == "text")
+    properties
+        .resolve(field)
+        .filter(|(field, _)| field.ty() == "text")
         .and_then(|(mapping, _)| mapping.exact_name(field))
         .map_or(Cow::Borrowed(field), Cow::Owned)
 }
@@ -324,18 +413,31 @@ fn pipeline_name(name: &str, keys: &[&str]) -> String {
 }
 
 fn numeric_field(field: &Field) -> bool {
-    matches!(field.ty(), "byte" | "short" | "integer" | "long" | "unsigned_long" | "float" |
-        "half_float" | "double" | "scaled_float")
+    matches!(
+        field.ty(),
+        "byte" | "short" | "integer" | "long" | "unsigned_long" | "float" | "half_float" | "double" | "scaled_float"
+    )
 }
 
 fn accepts_alias_label(field: &Field, label: &Value) -> bool {
     match field.ty() {
         "boolean" => matches!(label.as_str(), Some("true" | "false")),
         "date" | "date_nanos" => {
-            let formats = field.mapping["format"].as_str().unwrap_or("strict_date_optional_time||epoch_millis");
-            let formats = formats.split("||").filter(|format| matches!(
-                *format, "strict_date_optional_time" | "strict_date_optional_time_nanos" | "epoch_millis" | "epoch_second"
-            )).collect::<Vec<_>>();
+            let formats = field.mapping["format"]
+                .as_str()
+                .unwrap_or("strict_date_optional_time||epoch_millis");
+            let formats = formats
+                .split("||")
+                .filter(|format| {
+                    matches!(
+                        *format,
+                        "strict_date_optional_time"
+                            | "strict_date_optional_time_nanos"
+                            | "epoch_millis"
+                            | "epoch_second"
+                    )
+                })
+                .collect::<Vec<_>>();
             if formats.is_empty() {
                 return false;
             }
@@ -366,7 +468,10 @@ fn bucket_label(value: &Value) -> String {
             let scientific = format!("{number:e}");
             let (mantissa, exponent) = scientific.split_once('e').expect("scientific notation");
             let fraction = if mantissa.contains('.') { "" } else { ".0" };
-            format!("{mantissa}{fraction}e{:+}", exponent.parse::<i32>().expect("decimal exponent"))
+            format!(
+                "{mantissa}{fraction}e{:+}",
+                exponent.parse::<i32>().expect("decimal exponent")
+            )
         }
         _ => value.to_string(),
     }
@@ -376,7 +481,9 @@ fn compare_values(a: &Value, b: &Value, direction: Direction) -> Ordering {
     if a.is_null() || b.is_null() {
         return a.is_null().cmp(&b.is_null());
     }
-    let integers = a.as_number().and_then(|number| number.as_i128())
+    let integers = a
+        .as_number()
+        .and_then(|number| number.as_i128())
         .zip(b.as_number().and_then(|number| number.as_i128()));
     let order = match integers {
         Some((a, b)) => a.cmp(&b),

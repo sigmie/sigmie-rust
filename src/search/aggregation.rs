@@ -38,12 +38,7 @@ impl Aggregation {
     pub fn multi_terms(fields: &[&str]) -> Self {
         Self::new("multi_terms").option(
             "terms",
-            json!(
-                fields
-                    .iter()
-                    .map(|f| json!({"field":f}))
-                    .collect::<Vec<_>>()
-            ),
+            json!(fields.iter().map(|f| json!({"field":f})).collect::<Vec<_>>()),
         )
     }
     pub fn union_terms(fields: &[&str]) -> Self {
@@ -92,7 +87,9 @@ return values;"#;
             .option("reduce_script", json!(reduce))
     }
     pub fn composite(sources: Vec<Value>, size: usize, after: Option<Map<String, Value>>) -> Self {
-        let mut agg = Self::new("composite").option("sources", json!(sources)).option("size", json!(size));
+        let mut agg = Self::new("composite")
+            .option("sources", json!(sources))
+            .option("size", json!(size));
         if let Some(after) = after {
             agg = agg.option("after", Value::Object(after));
         }
@@ -102,7 +99,10 @@ return values;"#;
         Self::new("bucket_sort").option("sort", json!({path:{"order":order}}))
     }
     pub fn date_bounds(self, min: DateTime<FixedOffset>, max: DateTime<FixedOffset>) -> Self {
-        self.option("extended_bounds", json!({"min":min.timestamp_millis(),"max":max.timestamp_millis()}))
+        self.option(
+            "extended_bounds",
+            json!({"min":min.timestamp_millis(),"max":max.timestamp_millis()}),
+        )
     }
     pub fn date_range_filter<K: AsRef<str>>(field: &str, bounds: impl IntoIterator<Item = (K, DateBound)>) -> Self {
         Self::range_filter(field, date_bounds(bounds))
@@ -111,12 +111,19 @@ return values;"#;
         Self::filter(super::query::term(field, value))
     }
     pub fn range_filter(field: &str, bounds: Map<String, Value>) -> Self {
-        let bounds: Map<_, _> = bounds.into_iter().map(|(op, value)| {
-            let key = match op.as_str() {
-                ">=" => "gte", ">" => "gt", "<=" => "lte", "<" => "lt", _ => &op
-            };
-            (key.to_owned(), value)
-        }).collect();
+        let bounds: Map<_, _> = bounds
+            .into_iter()
+            .map(|(op, value)| {
+                let key = match op.as_str() {
+                    ">=" => "gte",
+                    ">" => "gt",
+                    "<=" => "lte",
+                    "<" => "lt",
+                    _ => &op,
+                };
+                (key.to_owned(), value)
+            })
+            .collect();
         Self::filter(json!({"range":{field:bounds}}))
     }
     pub fn bucket_sort(sort: Vec<Value>, from: Option<usize>, size: Option<usize>) -> Self {
@@ -138,10 +145,7 @@ return values;"#;
     pub fn nested(path: &str) -> Self {
         Self::new("nested").option("path", json!(path))
     }
-    pub fn range(
-        field: &str,
-        bounds: impl IntoIterator<Item = (Option<Value>, Option<Value>)>,
-    ) -> Self {
+    pub fn range(field: &str, bounds: impl IntoIterator<Item = (Option<Value>, Option<Value>)>) -> Self {
         let ranges = bounds
             .into_iter()
             .map(|(from, to)| {
@@ -229,13 +233,20 @@ pub(super) fn date_bounds<K: AsRef<str>>(bounds: impl IntoIterator<Item = (K, Da
             DateBound::Date(date) => {
                 let value = date_string(date);
                 let format = date_format(&value);
-                if !formats.iter().any(|entry| entry == format) { formats.push(format.to_owned()); }
+                if !formats.iter().any(|entry| entry == format) {
+                    formats.push(format.to_owned());
+                }
                 json!(value)
             }
-            DateBound::EpochMillis(ms) => { numeric = true; json!(ms) }
+            DateBound::EpochMillis(ms) => {
+                numeric = true;
+                json!(ms)
+            }
             DateBound::Formatted { value, format } => {
                 for part in format.rsplit("||") {
-                    if !formats.iter().any(|entry| entry == part) { formats.insert(0, part.to_owned()); }
+                    if !formats.iter().any(|entry| entry == part) {
+                        formats.insert(0, part.to_owned());
+                    }
                 }
                 json!(value)
             }
@@ -256,7 +267,10 @@ pub(crate) fn date_format(bound: &str) -> &'static str {
     if !expanded {
         return "strict_date_optional_time_nanos";
     }
-    if bound.split_once('.').is_some_and(|(_, fraction)| fraction.bytes().take_while(u8::is_ascii_digit).count() == 9) {
+    if bound
+        .split_once('.')
+        .is_some_and(|(_, fraction)| fraction.bytes().take_while(u8::is_ascii_digit).count() == 9)
+    {
         "uuuu-MM-dd'T'HH:mm:ss.SSSSSSSSSXXX"
     } else {
         "uuuu-MM-dd'T'HH:mm:ss.SSSSSSXXX"

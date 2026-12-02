@@ -72,7 +72,9 @@ impl Document {
     /// Serialize the document with the identity assigned by the engine.
     pub fn to_raw(&self) -> Value {
         let mut raw = json!({"_id":self.id, "_source":self.source});
-        if let Some(index) = &self.index { raw["_index"] = json!(index); }
+        if let Some(index) = &self.index {
+            raw["_index"] = json!(index);
+        }
         raw
     }
 
@@ -140,12 +142,8 @@ impl BulkOperation {
 
     fn encode(&self) -> Result<String, Error> {
         let (id, body, revision) = match self {
-            Self::Create { id, source } | Self::Index { id, source } => {
-                (id.as_deref(), Some(source), None)
-            }
-            Self::Update { id, body, revision } => {
-                (Some(id.as_str()), Some(body), revision.as_ref())
-            }
+            Self::Create { id, source } | Self::Index { id, source } => (id.as_deref(), Some(source), None),
+            Self::Update { id, body, revision } => (Some(id.as_str()), Some(body), revision.as_ref()),
             Self::Delete { id } => (Some(id.as_str()), None, None),
         };
         if id.is_some_and(str::is_empty) {
@@ -184,9 +182,7 @@ pub struct BulkItem {
 
 impl BulkItem {
     pub fn failed(&self) -> bool {
-        !self.error.is_null()
-            || (self.status >= 400 && self.action != "delete")
-            || failed_shards(&self.raw)
+        !self.error.is_null() || (self.status >= 400 && self.action != "delete") || failed_shards(&self.raw)
     }
 
     fn decode(action: &str, item: &Value) -> Result<Self, Error> {
@@ -272,12 +268,7 @@ impl Client {
         let mut pending = batches.into_iter().rev().collect::<Vec<_>>();
         while let Some(batch) = pending.pop() {
             let response = self
-                .send(
-                    Method::POST,
-                    &path,
-                    &query,
-                    Body::Ndjson(lines[batch.clone()].concat()),
-                )
+                .send(Method::POST, &path, &query, Body::Ndjson(lines[batch.clone()].concat()))
                 .await;
 
             let response = match response {
@@ -316,10 +307,7 @@ impl Client {
     }
 
     pub async fn get_document(&self, index: &str, id: &str) -> Result<Option<Document>, Error> {
-        Ok(self
-            .get_documents(index, &[id], &SourceFilter::default())
-            .await?
-            .pop())
+        Ok(self.get_documents(index, &[id], &SourceFilter::default()).await?.pop())
     }
 
     pub async fn get_documents(
@@ -358,9 +346,7 @@ impl Client {
             .await?;
         let docs = response.json["docs"]
             .as_array()
-            .ok_or(Error::InvalidResponse(
-                "expected a multi-get documents array",
-            ))?;
+            .ok_or(Error::InvalidResponse("expected a multi-get documents array"))?;
         let mut found = Vec::new();
         for doc in docs {
             if !doc["error"].is_null() {
@@ -388,13 +374,7 @@ impl Client {
     }
 
     /// Run an update with a partial document, script, or explicit upsert body.
-    pub async fn update_document(
-        &self,
-        index: &str,
-        id: &str,
-        body: &Value,
-        refresh: Refresh,
-    ) -> Result<Value, Error> {
+    pub async fn update_document(&self, index: &str, id: &str, body: &Value, refresh: Refresh) -> Result<Value, Error> {
         object(body)?;
         if matches!(id, "." | "..") {
             let response = self
@@ -415,17 +395,11 @@ impl Client {
                 .next()
                 .expect("one bulk operation returns one item")
                 .raw;
-            raw.as_object_mut()
-                .expect("a bulk item is an object")
-                .remove("status");
+            raw.as_object_mut().expect("a bulk item is an object").remove("status");
             return Ok(raw);
         }
 
-        let path = format!(
-            "/{}/_update/{}",
-            segment(index, false)?,
-            segment(id, false)?
-        );
+        let path = format!("/{}/_update/{}", segment(index, false)?, segment(id, false)?);
         let response = self
             .send(
                 Method::POST,
@@ -440,20 +414,10 @@ impl Client {
         Ok(response.json)
     }
 
-    pub async fn delete_document(
-        &self,
-        index: &str,
-        id: &str,
-        refresh: Refresh,
-    ) -> Result<bool, Error> {
+    pub async fn delete_document(&self, index: &str, id: &str, refresh: Refresh) -> Result<bool, Error> {
         if matches!(id, "." | "..") {
             let response = self
-                .bulk(
-                    index,
-                    &[BulkOperation::Delete { id: id.to_owned() }],
-                    refresh,
-                    false,
-                )
+                .bulk(index, &[BulkOperation::Delete { id: id.to_owned() }], refresh, false)
                 .await?;
             return Ok(response.items[0].result.as_deref() == Some("deleted"));
         }
@@ -478,9 +442,5 @@ impl Client {
 }
 
 fn document_path(index: &str, id: &str) -> Result<String, Error> {
-    Ok(format!(
-        "/{}/_doc/{}",
-        segment(index, false)?,
-        segment(id, false)?
-    ))
+    Ok(format!("/{}/_doc/{}", segment(index, false)?, segment(id, false)?))
 }

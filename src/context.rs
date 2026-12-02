@@ -10,7 +10,10 @@ pub struct ContextComposer<'a> {
 
 impl Default for ContextComposer<'_> {
     fn default() -> Self {
-        Self { fields: &[], separator: "\n\n" }
+        Self {
+            fields: &[],
+            separator: "\n\n",
+        }
     }
 }
 

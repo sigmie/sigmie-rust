@@ -80,9 +80,9 @@ fn sort_token(props: &Properties, input: &str, token: &str) -> Result<Value, Val
     let (f, scope) = props
         .resolve(field)
         .ok_or_else(|| json!({"message":format!("Field {field} does not exist."),"field":field}))?;
-    let name = f.sort_name(field).ok_or_else(
-        || json!({"message":format!("Field {field} is not sortable."),"field":field}),
-    )?;
+    let name = f
+        .sort_name(field)
+        .ok_or_else(|| json!({"message":format!("Field {field} is not sortable."),"field":field}))?;
     Ok(if let Some(scope) = scope.or(props.nested_scope()) {
         json!({name:{"nested":{"path":scope},"order":direction}})
     } else {
@@ -105,9 +105,8 @@ impl<'a> GeoDistanceSort<'a> {
         let (latitude, longitude) = coordinates.split_once(',')?;
         let (unit, order) = options.split_once(':')?;
 
-        let field_character = |c: char| {
-            c.is_alphanumeric() || "_@.-".contains(c) || (!c.is_ascii() && !c.is_whitespace())
-        };
+        let field_character =
+            |c: char| c.is_alphanumeric() || "_@.-".contains(c) || (!c.is_ascii() && !c.is_whitespace());
         let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
         if field.is_empty() || !field.chars().all(field_character) || !word(unit) || !word(order) {
             return None;
@@ -130,9 +129,7 @@ impl<'a> GeoDistanceSort<'a> {
         let field = props.qualified(field);
         let field = field.as_ref();
         let Some((_, nested)) = props.resolve(field).filter(|(f, _)| f.ty() == "geo_point") else {
-            return Err(
-                json!({"message":format!("Field {field} is not a geo point."),"field":field}),
-            );
+            return Err(json!({"message":format!("Field {field} is not a geo point."),"field":field}));
         };
         let nested = nested.or(props.nested_scope());
         let meters = match unit {
@@ -146,15 +143,11 @@ impl<'a> GeoDistanceSort<'a> {
             "in" => 0.0254,
             "nmi" => 1852.,
             _ => {
-                return Err(
-                    json!({"message":format!("Invalid unit '{unit}' for geo distance sort."),"unit":unit}),
-                );
+                return Err(json!({"message":format!("Invalid unit '{unit}' for geo distance sort."),"unit":unit}));
             }
         };
         if !matches!(order, "asc" | "desc") {
-            return Err(
-                json!({"message":format!("Invalid order '{order}' for geo distance sort."),"order":order}),
-            );
+            return Err(json!({"message":format!("Invalid order '{order}' for geo distance sort."),"order":order}));
         }
         let (lat, latitude) = self.latitude;
         let (lon, longitude) = self.longitude;
@@ -164,17 +157,15 @@ impl<'a> GeoDistanceSort<'a> {
             );
         }
         if field == "order" && order != "asc" || field == "unit" && unit != "m" {
-            return Ok(
-                json!({"_script": {
-                    "type": "number",
-                    "order": order,
-                    "script": {
-                        "source": GEO_SORT,
-                        "params": {"field": field, "lat": latitude, "lon": longitude,
-                                   "ascending": order == "asc", "meters": meters}
-                    }
-                }}),
-            );
+            return Ok(json!({"_script": {
+                "type": "number",
+                "order": order,
+                "script": {
+                    "source": GEO_SORT,
+                    "params": {"field": field, "lat": latitude, "lon": longitude,
+                               "ascending": order == "asc", "meters": meters}
+                }
+            }}));
         }
         let mut geo = json!({"order":order,"unit":unit,"ignore_unmapped":true});
         geo[field] = if field == "nested" {

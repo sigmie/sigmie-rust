@@ -1,5 +1,5 @@
-use crate::vector::{average, cosine_similarity};
 use super::{EmbedInput, EmbeddingMode, EmbeddingProvider, Result, SemanticError, provider::checked_batch};
+use crate::vector::{average, cosine_similarity};
 
 #[derive(Clone, Debug)]
 pub struct Example {
@@ -9,7 +9,10 @@ pub struct Example {
 
 impl Example {
     pub fn new(label: impl Into<String>, text: impl Into<String>) -> Self {
-        Self { label: label.into(), text: text.into() }
+        Self {
+            label: label.into(),
+            text: text.into(),
+        }
     }
 }
 
@@ -29,7 +32,10 @@ pub struct ClassificationResult {
 
 impl ClassificationResult {
     pub fn score(&self, label: &str) -> Option<f64> {
-        self.scores.iter().find(|(key, _)| key == label).map(|(_, score)| *score)
+        self.scores
+            .iter()
+            .find(|(key, _)| key == label)
+            .map(|(_, score)| *score)
     }
 }
 
@@ -50,12 +56,17 @@ impl Classification {
     }
 
     pub async fn classify(&self, provider: &dyn EmbeddingProvider) -> Result<ClassificationResult> {
-        let input = self.input.as_ref().ok_or_else(|| {
-            SemanticError::Configuration("Classification requires input.".into())
-        })?;
+        let input = self
+            .input
+            .as_ref()
+            .ok_or_else(|| SemanticError::Configuration("Classification requires input.".into()))?;
         let mut groups: Vec<(&str, Vec<EmbedInput>)> = Vec::new();
         for example in &self.examples {
-            if self.labels.as_ref().is_some_and(|labels| !labels.contains(&example.label)) {
+            if self
+                .labels
+                .as_ref()
+                .is_some_and(|labels| !labels.contains(&example.label))
+            {
                 continue;
             }
 
@@ -83,10 +94,16 @@ impl Classification {
             centroids.push((label.to_owned(), average(&samples)?));
         }
 
-        let query = provider.embed(&EmbedInput::new(input, Some(centroids[0].1.len())), EmbeddingMode::Document).await?;
-        let mut scores: Vec<_> = centroids.into_iter().map(|(label, centroid)| {
-            (label, cosine_similarity(&query, &centroid))
-        }).collect();
+        let query = provider
+            .embed(
+                &EmbedInput::new(input, Some(centroids[0].1.len())),
+                EmbeddingMode::Document,
+            )
+            .await?;
+        let mut scores: Vec<_> = centroids
+            .into_iter()
+            .map(|(label, centroid)| (label, cosine_similarity(&query, &centroid)))
+            .collect();
         scores.sort_by(|(_, a), (_, b)| b.total_cmp(a));
 
         Ok(ClassificationResult {

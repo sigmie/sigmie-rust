@@ -46,19 +46,13 @@ impl Field {
                 );
             }
         }
-        if mapping["method"]["parameters"]
-            .as_array()
-            .is_some_and(Vec::is_empty)
-        {
+        if mapping["method"]["parameters"].as_array().is_some_and(Vec::is_empty) {
             mapping["method"]["parameters"] = json!({});
         }
         if mapping["type"] == "date" && mapping.get("format").is_none() {
             mapping["format"] = json!("strict_date_optional_time||epoch_millis");
         }
-        if let Some(prefixes) = mapping
-            .get_mut("index_prefixes")
-            .and_then(Value::as_object_mut)
-        {
+        if let Some(prefixes) = mapping.get_mut("index_prefixes").and_then(Value::as_object_mut) {
             prefixes.entry("min_chars").or_insert(json!(2));
             prefixes.entry("max_chars").or_insert(json!(5));
         }
@@ -70,10 +64,7 @@ impl Field {
             }
             None => Properties::default(),
         };
-        let subfields = mapping
-            .get("fields")
-            .map(Properties::from_raw)
-            .unwrap_or_default();
+        let subfields = mapping.get("fields").map(Properties::from_raw).unwrap_or_default();
         if mapping.get("fields").is_some() {
             mapping["fields"] = subfields.to_raw();
         }
@@ -106,8 +97,8 @@ impl Field {
             k => k,
         };
         let ty = match kind {
-            "category" | "title" | "address" | "tags" | "path" | "long_text" | "short_text"
-            | "email" | "searchable_number" | "name" | "h_t_m_l" | "image" | "combo" => "text",
+            "category" | "title" | "address" | "tags" | "path" | "long_text" | "short_text" | "email"
+            | "searchable_number" | "name" | "h_t_m_l" | "image" | "combo" => "text",
             "flat_object" => "flattened",
             "identifier" | "case_sensitive_keyword" => "keyword",
             "date_time" => "date",
@@ -127,9 +118,7 @@ impl Field {
                 f = f.keyword().sortable();
             }
             "tags" | "path" => f = f.keyword(),
-            "identifier" => {
-                f.mapping["fields"]["sortable"] = json!({"type":"long","meta":{"type":"long"}})
-            }
+            "identifier" => f.mapping["fields"]["sortable"] = json!({"type":"long","meta":{"type":"long"}}),
             _ => (),
         }
         if matches!(kind, "object" | "nested" | "completion") {
@@ -174,16 +163,18 @@ impl Field {
     }
 
     pub fn vector_similarity(&self) -> Option<crate::semantic::Similarity> {
-        matches!(self.ty(), "dense_vector" | "knn_vector")
-            .then(|| vectors::similarity(&self.mapping))
+        matches!(self.ty(), "dense_vector" | "knn_vector").then(|| vectors::similarity(&self.mapping))
     }
 
     pub fn with_name_grams(mut self, min: u32, max: u32) -> Self {
         self.mapping["analyzer"] = json!(format!("name_ngram_field_analyzer_{min}_{max}"));
         let prefix = self.name_prefix_subfield();
-        self.with_subfield(Field::raw(prefix, json!({
-            "type":"text","meta":{"type":"text"},"analyzer":format!("name_text_field_analyzer_{min}")
-        })))
+        self.with_subfield(Field::raw(
+            prefix,
+            json!({
+                "type":"text","meta":{"type":"text"},"analyzer":format!("name_text_field_analyzer_{min}")
+            }),
+        ))
     }
 
     pub fn combo(name: &str, sources: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -231,10 +222,7 @@ impl Field {
     }
 
     pub fn with_copy_targets(mut self, targets: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
-        let targets: Vec<_> = targets
-            .into_iter()
-            .map(|name| json!(name.as_ref()))
-            .collect();
+        let targets: Vec<_> = targets.into_iter().map(|name| json!(name.as_ref())).collect();
         self.mapping["copy_to"] = json!(targets);
         self
     }
@@ -261,10 +249,7 @@ impl Field {
         if !self.mapping["meta"].is_object() {
             self.mapping["meta"] = json!({});
         }
-        self.mapping["meta"]
-            .as_object_mut()
-            .unwrap()
-            .extend(metadata);
+        self.mapping["meta"].as_object_mut().unwrap().extend(metadata);
         self
     }
 
@@ -288,13 +273,13 @@ impl Field {
     }
 
     pub(crate) fn filter_name(&self, path: &str) -> Option<String> {
-        self.filter_subfield.as_ref().map(|name| format!("{path}.{name}")).or_else(|| self.exact_name(path))
+        self.filter_subfield
+            .as_ref()
+            .map(|name| format!("{path}.{name}"))
+            .or_else(|| self.exact_name(path))
     }
 
-    pub fn with_queries(
-        mut self,
-        factory: impl Fn(&Field, &str, &str) -> Vec<Value> + Send + Sync + 'static,
-    ) -> Self {
+    pub fn with_queries(mut self, factory: impl Fn(&Field, &str, &str) -> Vec<Value> + Send + Sync + 'static) -> Self {
         self.queries = Some(CustomQueries(std::sync::Arc::new(factory)));
         self
     }
@@ -317,19 +302,13 @@ impl Field {
         if enabled {
             self.mapping["search_analyzer"] = json!("default_with_synonyms");
         } else if self.mapping["search_analyzer"] == "default_with_synonyms" {
-            self.mapping
-                .as_object_mut()
-                .unwrap()
-                .remove("search_analyzer");
+            self.mapping.as_object_mut().unwrap().remove("search_analyzer");
         }
         self
     }
 
     pub(super) fn name_prefix_subfield(&self) -> String {
-        format!(
-            "{}_text",
-            self.name.rsplit('.').next().unwrap_or(&self.name)
-        )
+        format!("{}_text", self.name.rsplit('.').next().unwrap_or(&self.name))
     }
 
     pub fn with_normalizer(mut self, name: &str, definitions: Analysis) -> Self {
@@ -386,7 +365,10 @@ impl Field {
         }
     }
     pub fn sortable(self) -> Self {
-        self.with_subfield(Field::raw("sortable", json!({"type":"keyword","meta":{"type":"keyword"},"normalizer":"sortable_field_normalizer"})))
+        self.with_subfield(Field::raw(
+            "sortable",
+            json!({"type":"keyword","meta":{"type":"keyword"},"normalizer":"sortable_field_normalizer"}),
+        ))
     }
     pub fn disjunctive(mut self) -> Self {
         self.disjunctive = true;
@@ -449,10 +431,7 @@ impl Field {
     }
     pub(crate) fn keyword_subfield(&self) -> Option<&str> {
         let fields = self.mapping["fields"].as_object()?;
-        if fields
-            .get("keyword")
-            .is_some_and(|v| v["type"] == "keyword")
-        {
+        if fields.get("keyword").is_some_and(|v| v["type"] == "keyword") {
             return Some("keyword");
         }
         fields
@@ -486,9 +465,7 @@ impl Field {
         if self.combo_sources.is_some() {
             return None;
         }
-        if self.mapping["fields"]["sortable"].is_object()
-            && self.mapping["fields"]["sortable"]["doc_values"] != false
-        {
+        if self.mapping["fields"]["sortable"].is_object() && self.mapping["fields"]["sortable"]["doc_values"] != false {
             return Some(format!("{path}.sortable"));
         }
         if self.ty().ends_with("_range")
@@ -586,9 +563,7 @@ impl Properties {
 
     pub(crate) fn qualified<'a>(&self, path: &'a str) -> std::borrow::Cow<'a, str> {
         if let Some(prefix) = &self.1
-            && !path
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('.'))
+            && !path.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('.'))
         {
             return format!("{prefix}.{path}").into();
         }
@@ -616,18 +591,11 @@ impl Properties {
     }
 
     pub fn boost_field(&self) -> Option<(String, &Field)> {
-        self.fields()
-            .into_iter()
-            .find(|(_, field)| field.kind() == "boost")
+        self.fields().into_iter().find(|(_, field)| field.kind() == "boost")
     }
 
     pub fn field_names(&self, include_containers: bool) -> Vec<String> {
-        fn walk(
-            props: &Properties,
-            prefix: &str,
-            include_containers: bool,
-            names: &mut Vec<String>,
-        ) {
+        fn walk(props: &Properties, prefix: &str, include_containers: bool, names: &mut Vec<String>) {
             for field in &props.0 {
                 if prefix.is_empty() && field.name == "_embeddings" {
                     continue;
@@ -638,22 +606,14 @@ impl Properties {
                     names.push(path.clone());
                 }
                 if is_container {
-                    walk(
-                        &field.children,
-                        &format!("{path}."),
-                        include_containers,
-                        names,
-                    );
+                    walk(&field.children, &format!("{path}."), include_containers, names);
                 }
             }
         }
         let mut names = vec![];
         walk(self, "", include_containers, &mut names);
         if self.1.is_some() {
-            names = names
-                .iter()
-                .map(|name| self.qualified(name).into_owned())
-                .collect();
+            names = names.iter().map(|name| self.qualified(name).into_owned()).collect();
         }
         names
     }
@@ -770,11 +730,7 @@ impl Properties {
     pub(crate) fn field_parent<'a>(&self, path: &'a str) -> Option<(&'a str, &'a str)> {
         let (field, _) = self.resolve(path)?;
         let leaf = path.strip_suffix(&field.name)?;
-        let parent = if leaf.is_empty() {
-            ""
-        } else {
-            leaf.strip_suffix('.')?
-        };
+        let parent = if leaf.is_empty() { "" } else { leaf.strip_suffix('.')? };
         Some((parent, &path[leaf.len()..]))
     }
 
@@ -787,9 +743,7 @@ impl Properties {
             .find_map(|end| {
                 self.0
                     .iter()
-                    .position(|field| {
-                        field.name == path[..end] && matches!(field.ty(), "object" | "nested")
-                    })
+                    .position(|field| field.name == path[..end] && matches!(field.ty(), "object" | "nested"))
                     .map(|i| (end, i))
             })?;
         self.0[index]
@@ -811,9 +765,7 @@ impl Properties {
             .into_iter()
             .filter_map(|(path, field)| {
                 let sources = field.combo_sources()?;
-                Some(
-                    json!({"path":path,"vectors":[],"combo":{"name":field.name,"sources":sources}}),
-                )
+                Some(json!({"path":path,"vectors":[],"combo":{"name":field.name,"sources":sources}}))
             })
             .collect();
         (!fields.is_empty()).then(|| json!({"version":1,"fields":fields}))

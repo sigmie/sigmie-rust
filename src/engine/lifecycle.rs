@@ -67,7 +67,11 @@ impl Client {
         self.resolve_index_with_params(name, &[]).await
     }
 
-    pub async fn resolve_index_with_params(&self, name: &str, params: &[(&str, &str)]) -> Result<Option<IndexMetadata>, Error> {
+    pub async fn resolve_index_with_params(
+        &self,
+        name: &str,
+        params: &[(&str, &str)],
+    ) -> Result<Option<IndexMetadata>, Error> {
         let Some(raw) = self.get_index_with_params(name, params).await? else {
             return Ok(None);
         };
@@ -97,21 +101,21 @@ impl Client {
         }))
     }
 
-    pub async fn create_managed_index(
-        &self,
-        alias: &str,
-        definition: &IndexDefinition,
-    ) -> Result<ManagedIndex, Error> {
+    pub async fn create_managed_index(&self, alias: &str, definition: &IndexDefinition) -> Result<ManagedIndex, Error> {
         literal_name(alias)?;
         if self.index_exists(alias).await? {
             return Err(lifecycle_error(format!("'{alias}' is already in use")));
         }
         let name = next_generation(alias);
-        self.put_index(&name, &json!({
-            "settings": definition.create_settings(self.is_serverless()),
-            "mappings": definition.mappings(),
-            "aliases": {alias: {"is_write_index": true}},
-        })).await?;
+        self.put_index(
+            &name,
+            &json!({
+                "settings": definition.create_settings(self.is_serverless()),
+                "mappings": definition.mappings(),
+                "aliases": {alias: {"is_write_index": true}},
+            }),
+        )
+        .await?;
         self.promoted_index(alias, &name).await
     }
 
@@ -125,9 +129,12 @@ impl Client {
         }
         match self.create_managed_index(alias, definition).await {
             Ok(index) => Ok(index),
-            Err(error) if matches!(error.kind(), Some(
-                "illegal_state_exception" | "resource_already_exists_exception"
-            )) || matches!(&error, Error::Lifecycle(_)) => {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    Some("illegal_state_exception" | "resource_already_exists_exception")
+                ) || matches!(&error, Error::Lifecycle(_)) =>
+            {
                 self.managed_index(alias).await?.ok_or(error)
             }
             Err(error) => Err(error),
@@ -135,11 +142,7 @@ impl Client {
     }
 
     /// Create an alias on first use, or copy its documents into a fresh generation.
-    pub async fn upsert_index(
-        &self,
-        alias: &str,
-        definition: &IndexDefinition,
-    ) -> Result<ManagedIndex, Error> {
+    pub async fn upsert_index(&self, alias: &str, definition: &IndexDefinition) -> Result<ManagedIndex, Error> {
         match self.managed_index(alias).await? {
             Some(mut index) => index.update(definition).await,
             None => self.create_managed_index(alias, definition).await,
@@ -147,7 +150,8 @@ impl Client {
     }
 
     pub(super) async fn promoted_index(&self, alias: &str, name: &str) -> Result<ManagedIndex, Error> {
-        self.managed_index(alias).await?
+        self.managed_index(alias)
+            .await?
             .filter(|index| index.metadata.name == name)
             .ok_or_else(|| lifecycle_error(format!("alias '{alias}' no longer points to '{name}'")))
     }
@@ -159,10 +163,12 @@ impl Client {
         decode_indices(response)?
             .into_iter()
             .map(|(name, raw)| {
-                let options = raw["aliases"][alias].as_object()
+                let options = raw["aliases"][alias]
+                    .as_object()
                     .ok_or(Error::InvalidResponse("expected alias options for the requested alias"))?;
                 Ok((name, Value::Object(options.clone())))
-            }).collect()
+            })
+            .collect()
     }
 
     pub(super) async fn verify_sources(
@@ -174,10 +180,14 @@ impl Client {
         if names.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let indices = decode_indices(self.get_index(&names.join(",")).await?
-            .ok_or_else(|| lifecycle_error("source indices are missing"))?)?;
+        let indices = decode_indices(
+            self.get_index(&names.join(","))
+                .await?
+                .ok_or_else(|| lifecycle_error("source indices are missing"))?,
+        )?;
         for name in names {
-            let raw = indices.get(name)
+            let raw = indices
+                .get(name)
                 .ok_or_else(|| lifecycle_error(format!("source index '{name}' is missing")))?;
             verify_index_aliases(name, raw, alias, owner)?;
         }
@@ -194,18 +204,23 @@ impl Client {
     /// Apply a write block and wait for every shard to acknowledge it.
     pub async fn block_writes(&self, name: &str) -> Result<(), Error> {
         literal_name(name)?;
-        let response = self.send(Method::PUT, &target(name, "_block/write")?, &[], Body::Empty).await?;
+        let response = self
+            .send(Method::PUT, &target(name, "_block/write")?, &[], Body::Empty)
+            .await?;
         if response.json["acknowledged"] == true
             && (response.json["shards_acknowledged"] == true || response.json["indices"] == json!([]))
         {
             return Ok(());
         }
-        Err(lifecycle_error(format!("write block for '{name}' was not acknowledged by all shards")))
+        Err(lifecycle_error(format!(
+            "write block for '{name}' was not acknowledged by all shards"
+        )))
     }
 
     pub async fn unblock_writes(&self, name: &str) -> Result<(), Error> {
         literal_name(name)?;
-        self.put_index_settings(name, &json!({"index":{"blocks.write":false}})).await
+        self.put_index_settings(name, &json!({"index":{"blocks.write":false}}))
+            .await
     }
 
     pub(super) async fn remove_marked_index(&self, name: &str, marker: &str) -> Result<(), Error> {
@@ -215,25 +230,34 @@ impl Client {
         let Some(raw) = raw.get(name) else {
             return Ok(());
         };
-        let aliases = raw["aliases"].as_object()
+        let aliases = raw["aliases"]
+            .as_object()
             .ok_or(Error::InvalidResponse("expected aliases for index cleanup"))?;
         if !aliases.contains_key(marker) {
             return Ok(());
         }
         if aliases.len() != 1 {
-            return Err(lifecycle_error(format!("index '{name}' gained another alias before cleanup")));
+            return Err(lifecycle_error(format!(
+                "index '{name}' gained another alias before cleanup"
+            )));
         }
         self.remove_deleted_index(name).await
     }
 }
 
 fn verify_index_aliases(name: &str, raw: &Value, alias: &str, owner: Option<&str>) -> Result<(), Error> {
-    let aliases = raw["aliases"].as_object()
+    let aliases = raw["aliases"]
+        .as_object()
         .ok_or(Error::InvalidResponse("expected source index aliases"))?;
     if !aliases.contains_key(alias) || owner.is_some_and(|owner| !aliases.contains_key(owner)) {
-        return Err(lifecycle_error(format!("source index '{name}' lost its lifecycle alias")));
+        return Err(lifecycle_error(format!(
+            "source index '{name}' lost its lifecycle alias"
+        )));
     }
-    if let Some(other) = aliases.keys().find(|other| other.as_str() != alias && Some(other.as_str()) != owner) {
+    if let Some(other) = aliases
+        .keys()
+        .find(|other| other.as_str() != alias && Some(other.as_str()) != owner)
+    {
         return Err(lifecycle_error(format!("index '{name}' also serves alias '{other}'")));
     }
     Ok(())
@@ -243,13 +267,16 @@ pub(super) fn decode_indices(value: Value) -> Result<BTreeMap<String, Value>, Er
     let Value::Object(entries) = value else {
         return Err(Error::InvalidResponse("expected index metadata"));
     };
-    entries.into_iter().map(|(name, raw)| {
-        literal_name(&name).map_err(|_| Error::InvalidResponse("invalid physical index name"))?;
-        if !raw.is_object() {
-            return Err(Error::InvalidResponse("expected a physical index metadata object"));
-        }
-        Ok((name, raw))
-    }).collect()
+    entries
+        .into_iter()
+        .map(|(name, raw)| {
+            literal_name(&name).map_err(|_| Error::InvalidResponse("invalid physical index name"))?;
+            if !raw.is_object() {
+                return Err(Error::InvalidResponse("expected a physical index metadata object"));
+            }
+            Ok((name, raw))
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -268,7 +295,9 @@ impl RestoreSettings {
     ) -> (Self, Map<String, Value>) {
         let mut settings = definition.create_settings(serverless);
         let replicas = (!serverless).then(|| settings.get("number_of_replicas").and_then(unsigned).unwrap_or(2));
-        let refresh = settings.get("refresh_interval").filter(|value| !value.is_null())
+        let refresh = settings
+            .get("refresh_interval")
+            .filter(|value| !value.is_null())
             .map(setting_text);
         if rebuilding || refresh.is_none() {
             settings.insert("refresh_interval".into(), json!("-1"));
@@ -283,7 +312,9 @@ impl RestoreSettings {
             settings.insert("number_of_replicas".into(), json!(bulk_replicas));
         }
 
-        let blocks = CONTENT_BLOCKS.into_iter().chain(METADATA_BLOCKS)
+        let blocks = CONTENT_BLOCKS
+            .into_iter()
+            .chain(METADATA_BLOCKS)
             .filter(|block| settings.get(*block).is_some_and(enabled))
             .map(str::to_owned)
             .collect::<Vec<_>>();
@@ -291,12 +322,15 @@ impl RestoreSettings {
             settings.insert(block.clone(), json!(false));
         }
 
-        (Self {
-            replicas,
-            refresh: refresh.unwrap_or_else(|| if serverless { "5s".into() } else { "1s".into() }),
-            blocks,
-            final_pipeline: None,
-        }, settings)
+        (
+            Self {
+                replicas,
+                refresh: refresh.unwrap_or_else(|| if serverless { "5s".into() } else { "1s".into() }),
+                blocks,
+                final_pipeline: None,
+            },
+            settings,
+        )
     }
 
     pub(super) async fn restore_content(&self, client: &Client, name: &str) -> Result<(), Error> {
@@ -308,15 +342,23 @@ impl RestoreSettings {
         if let Some(pipeline) = &self.final_pipeline {
             settings.insert("final_pipeline".into(), json!(pipeline));
         }
-        for block in self.blocks.iter().filter(|block| CONTENT_BLOCKS.contains(&block.as_str())) {
+        for block in self
+            .blocks
+            .iter()
+            .filter(|block| CONTENT_BLOCKS.contains(&block.as_str()))
+        {
             settings.insert(block.clone(), json!(true));
         }
         client.put_index_settings(name, &Value::Object(settings)).await
     }
 
     async fn restore_metadata(&self, client: &Client, name: &str) -> Result<(), Error> {
-        let blocks = self.blocks.iter().filter(|block| METADATA_BLOCKS.contains(&block.as_str()))
-            .map(|block| (block.clone(), json!(true))).collect::<Map<_, _>>();
+        let blocks = self
+            .blocks
+            .iter()
+            .filter(|block| METADATA_BLOCKS.contains(&block.as_str()))
+            .map(|block| (block.clone(), json!(true)))
+            .collect::<Map<_, _>>();
         if !blocks.is_empty() {
             client.put_index_settings(name, &json!({"index": blocks})).await?;
         }
@@ -367,19 +409,26 @@ impl Promotion {
     pub(super) async fn swap_actions(&self, client: &Client) -> Result<Vec<AliasAction>, Error> {
         let current = client.alias_sources(&self.old_alias).await?;
         if !current.keys().eq(self.sources.iter()) {
-            return Err(lifecycle_error(format!("alias '{}' changed before cutover", self.old_alias)));
+            return Err(lifecycle_error(format!(
+                "alias '{}' changed before cutover",
+                self.old_alias
+            )));
         }
         if self.new_alias != self.old_alias && !client.alias_sources(&self.new_alias).await?.is_empty() {
             return Err(lifecycle_error(format!("alias '{}' is already in use", self.new_alias)));
         }
 
         let owner = self.owner();
-        client.verify_sources(&self.sources, &self.old_alias, owner.as_deref()).await?;
+        client
+            .verify_sources(&self.sources, &self.old_alias, owner.as_deref())
+            .await?;
         let options = cutover_options(current.values())?;
         if let PromotionGuard::Rebuild { fill_routing } = &self.guard
             && options["index_routing"].as_str() != fill_routing.as_deref()
         {
-            return Err(lifecycle_error("alias index routing changed while the rebuild was being filled"));
+            return Err(lifecycle_error(
+                "alias index routing changed while the rebuild was being filled",
+            ));
         }
 
         let retired = marker(".sigmie-retired", &self.destination);
@@ -407,8 +456,15 @@ impl Promotion {
         }
         let mut index = client.promoted_index(&self.new_alias, &self.destination).await?;
         self.settings.restore_metadata(client, &self.destination).await?;
-        for block in self.settings.blocks.iter().filter(|block| METADATA_BLOCKS.contains(&block.as_str())) {
-            let name = block.strip_prefix("blocks.").expect("metadata blocks are index block settings");
+        for block in self
+            .settings
+            .blocks
+            .iter()
+            .filter(|block| METADATA_BLOCKS.contains(&block.as_str()))
+        {
+            let name = block
+                .strip_prefix("blocks.")
+                .expect("metadata blocks are index block settings");
             index.metadata.raw["settings"]["index"]["blocks"][name] = json!("true");
         }
         Ok(index)
@@ -422,10 +478,15 @@ fn cutover_options<'a>(options: impl ExactSizeIterator<Item = &'a Value>) -> Res
     for options in options {
         let mut options = options.clone();
         let map = options.as_object_mut().expect("alias options were decoded");
-        write_index |= map.remove("is_write_index").and_then(|value| value.as_bool()).unwrap_or(len == 1);
+        write_index |= map
+            .remove("is_write_index")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(len == 1);
         if let Some(first) = &alias_options {
             if comparable_options(first) != comparable_options(&options) {
-                return Err(lifecycle_error("source indices have different alias filters or routing"));
+                return Err(lifecycle_error(
+                    "source indices have different alias filters or routing",
+                ));
             }
         } else {
             alias_options = Some(options);
@@ -439,7 +500,10 @@ fn cutover_options<'a>(options: impl ExactSizeIterator<Item = &'a Value>) -> Res
 fn comparable_options(options: &Value) -> Value {
     let mut options = options.clone();
     if options["is_hidden"] == false {
-        options.as_object_mut().expect("alias options were decoded").remove("is_hidden");
+        options
+            .as_object_mut()
+            .expect("alias options were decoded")
+            .remove("is_hidden");
     }
     if let Some(routes) = options["search_routing"].as_str() {
         let routes = routes.split(',').collect::<std::collections::BTreeSet<_>>();
@@ -465,13 +529,24 @@ pub(super) fn source_marker(name: &str) -> String {
 }
 
 pub(super) fn add_alias(index: &str, alias: &str, options: Value) -> AliasAction {
-    AliasAction::Add { index: index.into(), alias: alias.into(), options }
+    AliasAction::Add {
+        index: index.into(),
+        alias: alias.into(),
+        options,
+    }
 }
 
 pub(super) fn remove_alias(index: &str, alias: &str) -> AliasAction {
-    AliasAction::Remove { index: index.into(), alias: alias.into(), must_exist: Some(true) }
+    AliasAction::Remove {
+        index: index.into(),
+        alias: alias.into(),
+        must_exist: Some(true),
+    }
 }
 
 pub(super) fn recovery_error(cause: Error, recovery: Error) -> Error {
-    Error::LifecycleRecovery { cause: Box::new(cause), recovery: Box::new(recovery) }
+    Error::LifecycleRecovery {
+        cause: Box::new(cause),
+        recovery: Box::new(recovery),
+    }
 }

@@ -1,7 +1,9 @@
 use std::sync::Mutex;
 
 use sigmie::{
-    semantic::{EmbedInput, EmbeddingMode, EmbeddingProvider, ImageSource, ProviderFuture, Ranking, RerankProvider, fetch_image},
+    semantic::{
+        EmbedInput, EmbeddingMode, EmbeddingProvider, ImageSource, ProviderFuture, Ranking, RerankProvider, fetch_image,
+    },
     vector::normalize,
 };
 
@@ -72,9 +74,7 @@ fn decoded_filename(url: &str) -> String {
             decoded.push(byte);
         }
     }
-    String::from_utf8(decoded)
-        .unwrap()
-        .replace(['-', '_', '.'], " ")
+    String::from_utf8(decoded).unwrap().replace(['-', '_', '.'], " ")
 }
 
 #[derive(Debug)]
@@ -133,19 +133,14 @@ impl FakeEmbeddings {
                     let bytes = fetch_image(&input.text).await?;
                     let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
                     match &hash.as_ref()[..8] {
-                        [0xe8, 0xef, 0xb9, 0xce, 0xa1, 0x5e, 0xb8, 0x19] => {
-                            "basketball orange basket".into()
-                        }
+                        [0xe8, 0xef, 0xb9, 0xce, 0xa1, 0x5e, 0xb8, 0x19] => "basketball orange basket".into(),
                         [0x15, 0xf8, 0x73, 0x87, 0x24, 0xbe, 0x87, 0x93] => "tennis green".into(),
                         _ => "data image".into(),
                     }
                 }
                 ImageSource::Text(text) => text.to_owned(),
             };
-            embeddings.push(vector(
-                &text,
-                input.dimensions.unwrap_or(self.default_width),
-            ));
+            embeddings.push(vector(&text, input.dimensions.unwrap_or(self.default_width)));
         }
         Ok(embeddings)
     }
@@ -155,24 +150,11 @@ impl EmbeddingProvider for FakeEmbeddings {
         self.batch_limit
     }
 
-    fn embed<'a>(
-        &'a self,
-        input: &'a EmbedInput,
-        mode: EmbeddingMode,
-    ) -> ProviderFuture<'a, Vec<f64>> {
-        Box::pin(async move {
-            Ok(self
-                .run(std::slice::from_ref(input), mode, false)
-                .await?
-                .remove(0))
-        })
+    fn embed<'a>(&'a self, input: &'a EmbedInput, mode: EmbeddingMode) -> ProviderFuture<'a, Vec<f64>> {
+        Box::pin(async move { Ok(self.run(std::slice::from_ref(input), mode, false).await?.remove(0)) })
     }
 
-    fn embed_batch<'a>(
-        &'a self,
-        inputs: &'a [EmbedInput],
-        mode: EmbeddingMode,
-    ) -> ProviderFuture<'a, Vec<Vec<f64>>> {
+    fn embed_batch<'a>(&'a self, inputs: &'a [EmbedInput], mode: EmbeddingMode) -> ProviderFuture<'a, Vec<Vec<f64>>> {
         Box::pin(self.run(inputs, mode, true))
     }
 }
@@ -187,10 +169,7 @@ impl RerankProvider for FakeReranker {
         top_k: Option<usize>,
     ) -> ProviderFuture<'a, Vec<Ranking>> {
         Box::pin(async move {
-            self.0
-                .lock()
-                .unwrap()
-                .push((documents.to_vec(), query.into(), top_k));
+            self.0.lock().unwrap().push((documents.to_vec(), query.into(), top_k));
             if documents.is_empty() || top_k == Some(0) {
                 return Ok(vec![]);
             }
@@ -200,8 +179,7 @@ impl RerankProvider for FakeReranker {
                 .enumerate()
                 .map(|(index, document)| {
                     let words = words(document);
-                    let overlap =
-                        tokens.iter().filter(|token| words.contains(token)).count() as f64;
+                    let overlap = tokens.iter().filter(|token| words.contains(token)).count() as f64;
                     let length = words.len() as f64;
                     Ranking {
                         index,

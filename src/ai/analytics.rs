@@ -7,8 +7,7 @@ use serde_json::{Value, json};
 use std::sync::LazyLock;
 
 static METADATA: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("analytics-metadata.json"))
-        .expect("analytics schema and examples")
+    serde_json::from_str(include_str!("analytics-metadata.json")).expect("analytics schema and examples")
 });
 
 impl IndexTools<'_> {
@@ -39,10 +38,7 @@ impl IndexTools<'_> {
                                     | "double"
                                     | "scaled_float"
                             ),
-                            "keyword" => {
-                                f.ty() == "keyword"
-                                    || f.ty() == "text" && f.keyword_subfield().is_some()
-                            }
+                            "keyword" => f.ty() == "keyword" || f.ty() == "text" && f.keyword_subfield().is_some(),
                             "geo" => f.ty() == "geo_point",
                             _ => false,
                         }
@@ -64,9 +60,7 @@ impl IndexTools<'_> {
         let note = if private.is_empty() {
             String::new()
         } else {
-            format!(
-                "\n\nPrivate fields (filter only; never listed, grouped, faceted or sorted): {private}."
-            )
+            format!("\n\nPrivate fields (filter only; never listed, grouped, faceted or sorted): {private}.")
         };
         let show = |names: &[&str], empty: &str| {
             if names.is_empty() {
@@ -76,10 +70,7 @@ impl IndexTools<'_> {
             }
         };
         let names = [
-            (
-                "describe_index_index_placeholder",
-                self.name(IndexTool::Describe),
-            ),
+            ("describe_index_index_placeholder", self.name(IndexTool::Describe)),
             ("index_placeholder", self.index.name().into()),
             (
                 "{timeline_fields}",
@@ -87,10 +78,7 @@ impl IndexTools<'_> {
             ),
             ("{numeric_fields}", show(&nums, "(none)")),
             ("{keyword_fields}", show(&keys, "(none)")),
-            (
-                "{geo_fields}",
-                show(&geo, "(none — this index has no geo_point field)"),
-            ),
+            ("{geo_fields}", show(&geo, "(none — this index has no geo_point field)")),
             ("{private_note}", note),
         ];
         let mut description = replace_tokens(METADATA["guide"].as_str().unwrap(), &names);
@@ -110,10 +98,7 @@ impl IndexTools<'_> {
             ),
             (
                 "second_placeholder",
-                keys.get(1)
-                    .copied()
-                    .unwrap_or("<second_keyword_field>")
-                    .into(),
+                keys.get(1).copied().unwrap_or("<second_keyword_field>").into(),
             ),
             (
                 "geo_placeholder",
@@ -163,8 +148,7 @@ impl IndexTools<'_> {
             .iter()
             .filter(|(k, v)| AnalyticsRequest::KEYS.contains(&k.as_str()) && !v.is_null())
             .map(|(k, v)| (k.clone(), v.clone()));
-        let request =
-            AnalyticsRequest::from_array(selected).map_err(|e| Error::Validation(e.to_string()))?;
+        let request = AnalyticsRequest::from_array(selected).map_err(|e| Error::Validation(e.to_string()))?;
         self.run_analytics(&request).await
     }
     async fn run_analytics(&self, req: &AnalyticsRequest) -> Result<Value, Error> {
@@ -203,10 +187,7 @@ impl IndexTools<'_> {
         let mut result = req
             .execute_scoped(self.index, self.scope.as_ref(), &self.private_fields)
             .await?;
-        if let Some(hits) = result
-            .pointer_mut("/hits/hits")
-            .and_then(Value::as_array_mut)
-        {
+        if let Some(hits) = result.pointer_mut("/hits/hits").and_then(Value::as_array_mut) {
             for hit in hits {
                 if let Some(source) = hit.get_mut("_source") {
                     *source = self.clean_source(source.take(), "");

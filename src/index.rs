@@ -2,16 +2,12 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::analytics::Dashboard;
 use crate::engine::{
-    BulkResponse, Client, Collection, Document, Error, IndexDefinition, ManagedIndex, Refresh,
-    SearchResponse,
+    BulkResponse, Client, Collection, Document, Error, IndexDefinition, ManagedIndex, Refresh, SearchResponse,
 };
 use crate::search::{
-    MultiSearch, Parsed, PreparedSemanticSearch, Properties, Search, SearchResult,
-    analysis::Analysis, parse_filter,
+    MultiSearch, Parsed, PreparedSemanticSearch, Properties, Search, SearchResult, analysis::Analysis, parse_filter,
 };
-use crate::semantic::{
-    EmbeddingProvider, FieldKind, RerankProvider, SemanticField, SemanticQuery, SemanticSearch,
-};
+use crate::semantic::{EmbeddingProvider, FieldKind, RerankProvider, SemanticField, SemanticQuery, SemanticSearch};
 use serde_json::{Map, Value, json};
 
 #[derive(Clone)]
@@ -30,7 +26,11 @@ pub struct Sigmie {
 
 impl Sigmie {
     pub fn new(client: Client) -> Self {
-        Self { client, application: String::new(), providers: HashMap::new() }
+        Self {
+            client,
+            application: String::new(),
+            providers: HashMap::new(),
+        }
     }
 
     pub fn application(&mut self, application: impl Into<String>) -> &mut Self {
@@ -60,9 +60,9 @@ impl Sigmie {
     }
 
     pub fn api(&self, name: &str) -> Result<&Provider, Error> {
-        self.providers.get(name).ok_or_else(|| {
-            Error::Validation(format!("API '{name}' is not registered."))
-        })
+        self.providers
+            .get(name)
+            .ok_or_else(|| Error::Validation(format!("API '{name}' is not registered.")))
     }
 
     pub fn has_api(&self, name: &str) -> bool {
@@ -72,14 +72,13 @@ impl Sigmie {
     pub fn reranker(&self, name: &str) -> Result<&dyn RerankProvider, Error> {
         match self.api(name)? {
             Provider::Rerank(provider) => Ok(provider.as_ref()),
-            Provider::Embeddings(_) => Err(Error::Validation(
-                format!("Registered API \"{name}\" is not a reranking provider."))),
+            Provider::Embeddings(_) => Err(Error::Validation(format!(
+                "Registered API \"{name}\" is not a reranking provider."
+            ))),
         }
     }
 
-    pub fn index(
-        &self, name: impl Into<String>, properties: Properties,
-    ) -> Result<SigmieIndex, Error> {
+    pub fn index(&self, name: impl Into<String>, properties: Properties) -> Result<SigmieIndex, Error> {
         let mut index = SigmieIndex::new(self.client.clone(), name, properties)?;
         for (name, provider) in &self.providers {
             if let Provider::Embeddings(provider) = provider {
@@ -156,11 +155,7 @@ impl<'a> IndexSearch<'a> {
         self.semantic_with(inputs, |_| {})
     }
 
-    pub fn semantic_with(
-        mut self,
-        inputs: &'a [SemanticQuery],
-        configure: impl FnOnce(&mut SemanticSearch),
-    ) -> Self {
+    pub fn semantic_with(mut self, inputs: &'a [SemanticQuery], configure: impl FnOnce(&mut SemanticSearch)) -> Self {
         let mut settings = SemanticSearch {
             engine: self.index.client.engine(),
             ..Default::default()
@@ -174,17 +169,24 @@ impl<'a> IndexSearch<'a> {
     /// Semantic inputs may call an embedding provider.
     pub async fn request(&self) -> Result<Parsed, Error> {
         if let Some((inputs, settings)) = &self.semantic {
-            let prepared = self.index.prepare_semantic(&self.search, inputs, settings.clone()).await?;
+            let prepared = self
+                .index
+                .prepare_semantic(&self.search, inputs, settings.clone())
+                .await?;
             return Ok(prepared.into_request());
         }
-        self.search.bound_to(self.index.client.engine()).build(false).map_err(Error::Validation)
+        self.search
+            .bound_to(self.index.client.engine())
+            .build(false)
+            .map_err(Error::Validation)
     }
 
     pub async fn get(&self) -> Result<SearchResult, Error> {
         let client = &self.index.client;
         let name = &self.index.name;
         let output = if let Some((inputs, settings)) = &self.semantic {
-            self.index.prepare_semantic(&self.search, inputs, settings.clone())
+            self.index
+                .prepare_semantic(&self.search, inputs, settings.clone())
                 .await?
                 .run(client, name)
                 .await?
@@ -196,11 +198,7 @@ impl<'a> IndexSearch<'a> {
 }
 
 impl SigmieIndex {
-    pub fn new(
-        client: Client,
-        name: impl Into<String>,
-        properties: Properties,
-    ) -> Result<Self, Error> {
+    pub fn new(client: Client, name: impl Into<String>, properties: Properties) -> Result<Self, Error> {
         let name = name.into();
         crate::engine::literal_name(&name)?;
         let write_collection = client.collection(&name).with_properties(properties.clone());
@@ -259,11 +257,7 @@ impl SigmieIndex {
         self
     }
 
-    pub fn with_embedding_provider(
-        mut self,
-        name: impl Into<String>,
-        provider: Arc<dyn EmbeddingProvider>,
-    ) -> Self {
+    pub fn with_embedding_provider(mut self, name: impl Into<String>, provider: Arc<dyn EmbeddingProvider>) -> Self {
         self.embedding_providers.insert(name.into(), provider);
         self
     }
@@ -279,11 +273,7 @@ impl SigmieIndex {
         collection
     }
 
-    pub async fn merge(
-        &self,
-        documents: &[Document],
-        refresh: Refresh,
-    ) -> Result<BulkResponse, Error> {
+    pub async fn merge(&self, documents: &[Document], refresh: Refresh) -> Result<BulkResponse, Error> {
         self.collect().with_refresh(refresh).merge(documents).await
     }
 
@@ -292,7 +282,11 @@ impl SigmieIndex {
         if !text.is_empty() {
             search.query(text);
         }
-        IndexSearch { index: self, search, semantic: None }
+        IndexSearch {
+            index: self,
+            search,
+            semantic: None,
+        }
     }
 
     /// Start a low-level search request with this index's schema and engine.
@@ -356,23 +350,13 @@ impl SigmieIndex {
         self.query(&self.filter_body(expression)?).await
     }
 
-    pub fn add_search<'a>(
-        &'a self,
-        batch: &mut MultiSearch<'a>,
-        name: &str,
-        configure: impl FnOnce(&mut Search<'a>),
-    ) {
+    pub fn add_search<'a>(&'a self, batch: &mut MultiSearch<'a>, name: &str, configure: impl FnOnce(&mut Search<'a>)) {
         let mut search = self.search_request();
         configure(&mut search);
         batch.add(self.name(), name, search);
     }
 
-    pub fn add_filter(
-        &self,
-        batch: &mut MultiSearch<'_>,
-        name: &str,
-        expression: &str,
-    ) -> Result<(), Error> {
+    pub fn add_filter(&self, batch: &mut MultiSearch<'_>, name: &str, expression: &str) -> Result<(), Error> {
         batch.raw(self.name(), name, self.filter_body(expression)?);
         Ok(())
     }
@@ -401,23 +385,14 @@ impl SigmieIndex {
             .analysis
             .try_index_body_for(&self.properties, self.shards, self.replicas, engine)
             .map_err(Error::Validation)?;
-        body["mappings"]["_meta"].as_object_mut().expect("index metadata is an object")
+        body["mappings"]["_meta"]
+            .as_object_mut()
+            .expect("index metadata is an object")
             .extend(self.metadata.clone());
-        if let Some(fields) = self
-            .semantic_fields
-            .as_deref()
-            .filter(|fields| !fields.is_empty())
-        {
-            crate::semantic::author_mapping(
-                &mut body["mappings"],
-                &self.properties,
-                fields,
-                engine,
-            )
-            .map_err(|error| Error::Embedding(Box::new(error)))?;
-            if engine == crate::engine::Engine::OpenSearch
-                && fields.iter().any(|field| !field.vectors.is_empty())
-            {
+        if let Some(fields) = self.semantic_fields.as_deref().filter(|fields| !fields.is_empty()) {
+            crate::semantic::author_mapping(&mut body["mappings"], &self.properties, fields, engine)
+                .map_err(|error| Error::Embedding(Box::new(error)))?;
+            if engine == crate::engine::Engine::OpenSearch && fields.iter().any(|field| !field.vectors.is_empty()) {
                 body["settings"]["knn"] = json!(true);
             }
         }
@@ -434,15 +409,11 @@ impl SigmieIndex {
     }
 
     pub async fn create(&self) -> Result<ManagedIndex, Error> {
-        self.client
-            .create_managed_index(&self.name, &self.definition()?)
-            .await
+        self.client.create_managed_index(&self.name, &self.definition()?).await
     }
 
     pub async fn update(&self) -> Result<ManagedIndex, Error> {
-        self.client
-            .upsert_index(&self.name, &self.definition()?)
-            .await
+        self.client.upsert_index(&self.name, &self.definition()?).await
     }
 
     pub async fn refresh(&self) -> Result<(), Error> {

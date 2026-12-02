@@ -16,9 +16,7 @@ fn invalid(s: impl Into<String>) -> Error {
     Error::Validation(s.into())
 }
 fn parse(props: &Properties, input: &str) -> Result<Value, Error> {
-    parse_filter(props, input)
-        .and_then(|p| p.strict())
-        .map_err(invalid)
+    parse_filter(props, input).and_then(|p| p.strict()).map_err(invalid)
 }
 fn calendar_day(props: &Properties, field: &str) -> bool {
     props
@@ -31,13 +29,7 @@ fn term_field(props: &Properties, name: &str) -> String {
         .and_then(|(f, _)| f.exact_name(name))
         .unwrap_or_else(|| name.into())
 }
-fn measure<'a>(
-    kind: MetricKind,
-    field: &'a str,
-    resolved: &'a str,
-    date: &'a str,
-    props: &Properties,
-) -> Metric<'a> {
+fn measure<'a>(kind: MetricKind, field: &'a str, resolved: &'a str, date: &'a str, props: &Properties) -> Metric<'a> {
     match kind {
         MetricKind::Sum => Metric::Sum(resolved),
         MetricKind::Avg => Metric::Avg(resolved),
@@ -66,9 +58,7 @@ fn interval(value: &str) -> Interval<'_> {
 }
 fn parse_date(value: &str, offset: FixedOffset) -> Result<DateTime<FixedOffset>, Error> {
     if let Ok(date) = NaiveDate::parse_from_str(value, "%Y-%m-%d") {
-        return Ok(offset
-            .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
-            .unwrap());
+        return Ok(offset.from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap()).unwrap());
     }
     DateTime::parse_from_rfc3339(value).map_err(|e| invalid(e.to_string()))
 }
@@ -89,18 +79,17 @@ fn period(value: &str) -> Period {
         _ => Period::Last30Days,
     }
 }
-fn bounds(
-    args: &serde_json::Map<String, Value>,
-    offset: FixedOffset,
-) -> Result<AnalyticsWindow, Error> {
+fn bounds(args: &serde_json::Map<String, Value>, offset: FixedOffset) -> Result<AnalyticsWindow, Error> {
     let now = DateTime::<Utc>::from(SystemTime::now());
     if let Some(range) = args.get("range").and_then(Value::as_str) {
-        let mut window=AnalyticsWindow::ending_at(now.fixed_offset()).map_err(invalid)?;
-        window.range_at(period(range),now.with_timezone(&chrono_tz::UTC)).map_err(invalid)?;
+        let mut window = AnalyticsWindow::ending_at(now.fixed_offset()).map_err(invalid)?;
+        window
+            .range_at(period(range), now.with_timezone(&chrono_tz::UTC))
+            .map_err(invalid)?;
         window.timezone_offset(offset).map_err(invalid)?;
         return Ok(window);
     }
-    let now=now.with_timezone(&offset);
+    let now = now.with_timezone(&offset);
     let to = args
         .get("to")
         .and_then(Value::as_str)
@@ -113,10 +102,16 @@ fn bounds(
         .map(|s| parse_date(s, offset))
         .transpose()?
         .unwrap_or(to - Duration::days(30));
-    AnalyticsWindow::new(from,to).map_err(invalid)
+    AnalyticsWindow::new(from, to).map_err(invalid)
 }
-fn percentile_cuts(input:&str)->Vec<f64> {
-    if input.is_empty(){vec![50.,75.,95.,99.]} else {csv_values(input).map(|s|s.parse().expect("validated percentile")).collect()}
+fn percentile_cuts(input: &str) -> Vec<f64> {
+    if input.is_empty() {
+        vec![50., 75., 95., 99.]
+    } else {
+        csv_values(input)
+            .map(|s| s.parse().expect("validated percentile"))
+            .collect()
+    }
 }
 
 impl AnalyticsRequest {
@@ -126,19 +121,20 @@ impl AnalyticsRequest {
     }
 
     /// Execute and serialize the widget while preserving the requested percentile label order.
-    pub async fn execute_json(&self,index:&SigmieIndex)->Result<String,Error> {
-        let response=self.execute(index).await?;
-        let args=self.to_array();
-        if args.get("widget").and_then(Value::as_str)!=Some("percentiles") {
+    pub async fn execute_json(&self, index: &SigmieIndex) -> Result<String, Error> {
+        let response = self.execute(index).await?;
+        let args = self.to_array();
+        if args.get("widget").and_then(Value::as_str) != Some("percentiles") {
             return Ok(response.to_string());
         }
-        let requested=percentile_cuts(args.get("percents").and_then(Value::as_str).unwrap_or(""));
-        if let Some(result)=response.get("result") {
-            let encoded=super::percentile_json(result,&requested);
-            return Ok(super::json_members(response.as_object().unwrap().iter().map(|(k,v)|
-                (k.as_str(),if k=="result" {encoded.clone()} else {v.to_string()}))));
+        let requested = percentile_cuts(args.get("percents").and_then(Value::as_str).unwrap_or(""));
+        if let Some(result) = response.get("result") {
+            let encoded = super::percentile_json(result, &requested);
+            return Ok(super::json_members(response.as_object().unwrap().iter().map(
+                |(k, v)| (k.as_str(), if k == "result" { encoded.clone() } else { v.to_string() }),
+            )));
         }
-        Ok(super::percentile_json(&response,&requested))
+        Ok(super::percentile_json(&response, &requested))
     }
 
     pub(crate) async fn execute_scoped(
@@ -149,13 +145,16 @@ impl AnalyticsRequest {
     ) -> Result<Value, Error> {
         let args = self.to_array();
         let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("");
-        let number =
-            |key: &str, default: i64| args.get(key).and_then(Value::as_i64).unwrap_or(default);
+        let number = |key: &str, default: i64| args.get(key).and_then(Value::as_i64).unwrap_or(default);
         let list = |key: &str| csv_values(text(key)).collect::<Vec<_>>();
         let props = index.properties();
         let date = text("date_field");
         let timeline = props.resolve(date);
-        if date.match_indices('.').any(|(i, _)| props.resolve(&date[..i]).is_some_and(|(field, _)| field.ty() == "nested")) {
+        if date.match_indices('.').any(|(i, _)| {
+            props
+                .resolve(&date[..i])
+                .is_some_and(|(field, _)| field.ty() == "nested")
+        }) {
             return Err(invalid(format!(
                 "Analytics timeline [{date}] is inside nested documents. The timeline must be a date field of the document."
             )));
@@ -198,8 +197,7 @@ impl AnalyticsRequest {
                     "Field {name} is an object; use one of its sub-fields."
                 )));
             }
-            if parent.is_some_and(|p| props.resolve(p).is_some_and(|(_, nested)| nested.is_some()))
-            {
+            if parent.is_some_and(|p| props.resolve(p).is_some_and(|(_, nested)| nested.is_some())) {
                 return Err(invalid(format!(
                     "Analytics field [{name}] is in nested documents inside other nested documents. Widgets read one nested level."
                 )));
@@ -207,18 +205,16 @@ impl AnalyticsRequest {
         }
         let offset = FixedOffset::east_opt((number("timezone_offset", 0) * 60) as i32).unwrap();
         let zone = offset.to_string();
-        let bucket_zone = |f: &str| {
-            (args.contains_key("timezone_offset") && !calendar_day(props, f))
-                .then_some(zone.as_str())
-        };
-        let window=bounds(args,offset)?;
-        let (mut from,mut to)=window.bounds();
-        let mut previous=window.previous_start();
+        let bucket_zone =
+            |f: &str| (args.contains_key("timezone_offset") && !calendar_day(props, f)).then_some(zone.as_str());
+        let window = bounds(args, offset)?;
+        let (mut from, mut to) = window.bounds();
+        let mut previous = window.previous_start();
         if calendar_day(props, date) {
             let shift = |d: DateTime<FixedOffset>| {
                 (d.to_utc() + Duration::seconds(i64::from(offset.local_minus_utc()))).fixed_offset()
             };
-            previous=shift(previous);
+            previous = shift(previous);
             from = shift(from);
             to = shift(to);
         }
@@ -278,7 +274,7 @@ impl AnalyticsRequest {
                 },
             })
             .collect();
-        let cuts=percentile_cuts(text("percents"));
+        let cuts = percentile_cuts(text("percents"));
         let source = |key: &str| SourceFilter {
             includes: list(key).into_iter().map(str::to_owned).collect(),
             excludes: excluded.to_vec(),
@@ -342,10 +338,7 @@ impl AnalyticsRequest {
                 to: &to_iso,
                 group_by: group,
                 metrics: &metrics,
-                sort_metric: args
-                    .get("sort_metric")
-                    .and_then(Value::as_str)
-                    .unwrap_or("count"),
+                sort_metric: args.get("sort_metric").and_then(Value::as_str).unwrap_or("count"),
                 limit,
                 direction,
                 min_count: args.get("min_count").and_then(Value::as_u64),
@@ -442,7 +435,8 @@ impl AnalyticsRequest {
         let mut body = dashboard.request().map_err(invalid)?;
         let hits = number("include_hits", 0) == 1;
         if hits {
-            let mut range = json!({"range":{date:{"gte":from_iso,"lt":to_iso,"format":"strict_date_optional_time_nanos"}}});
+            let mut range =
+                json!({"range":{date:{"gte":from_iso,"lt":to_iso,"format":"strict_date_optional_time_nanos"}}});
             if timeline.ty() == "date" {
                 super::millis_window(&mut range, date);
             }
@@ -457,9 +451,7 @@ impl AnalyticsRequest {
                 body["_source"] = source;
             }
             if !text("hit_sort").is_empty() {
-                body["sort"] = parse_sort(props, text("hit_sort"))
-                    .strict()
-                    .map_err(invalid)?;
+                body["sort"] = parse_sort(props, text("hit_sort")).strict().map_err(invalid)?;
             }
         }
         let response = index.query(&body).await?;

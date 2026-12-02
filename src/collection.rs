@@ -62,8 +62,7 @@ impl Key {
                     return Some(Self::from(index));
                 }
                 let index = number.as_f64()?;
-                (index >= i64::MIN as f64 && index < -(i64::MIN as f64))
-                    .then(|| Self::from(index as i64))
+                (index >= i64::MIN as f64 && index < -(i64::MIN as f64)).then(|| Self::from(index as i64))
             }
             _ => None,
         }
@@ -195,8 +194,7 @@ impl<T> Collection<T> {
     where
         T: PartialEq,
     {
-        self.iter()
-            .find_map(|(key, entry)| (entry == value).then_some(key))
+        self.iter().find_map(|(key, entry)| (entry == value).then_some(key))
     }
 
     pub fn insert(&mut self, key: impl Into<Key>, value: T) -> Option<T> {
@@ -229,10 +227,7 @@ impl<T> Collection<T> {
         let position = self.positions.remove(&key.into())?;
         let (_, removed) = self.entries.remove(position);
         for (position, (key, _)) in self.entries.iter().enumerate().skip(position) {
-            *self
-                .positions
-                .get_mut(key)
-                .expect("an entry has a position") = position;
+            *self.positions.get_mut(key).expect("an entry has a position") = position;
         }
         Some(removed)
     }
@@ -291,17 +286,11 @@ impl<T> Collection<T> {
         Collection::from_entries(self.iter().flat_map(|(key, value)| map(value, key)))
     }
 
-    pub fn map_to_dictionary<K: Into<Key>, U>(
-        &self,
-        mut map: impl FnMut(&T, &Key) -> (K, U),
-    ) -> Collection<U> {
+    pub fn map_to_dictionary<K: Into<Key>, U>(&self, mut map: impl FnMut(&T, &Key) -> (K, U)) -> Collection<U> {
         Collection::from_entries(self.iter().map(|(key, value)| map(value, key)))
     }
 
-    pub fn map_to_group<K: Into<Key>, U>(
-        &self,
-        mut map: impl FnMut(&T, &Key) -> Option<(K, U)>,
-    ) -> Collection<Vec<U>> {
+    pub fn map_to_group<K: Into<Key>, U>(&self, mut map: impl FnMut(&T, &Key) -> Option<(K, U)>) -> Collection<Vec<U>> {
         let mut groups = Collection::new();
         for (key, value) in self.iter().filter_map(|(key, value)| map(value, key)) {
             groups.add_to_group(key.into(), value);
@@ -383,9 +372,7 @@ impl Collection<Value> {
             match Self::from_json(map(value, key)) {
                 Ok(entries) => result.extend_reindexed(entries),
                 Err(value) => {
-                    result
-                        .push(value)
-                        .expect("a reindexed collection fits in i64");
+                    result.push(value).expect("a reindexed collection fits in i64");
                 }
             }
         }

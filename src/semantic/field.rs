@@ -58,18 +58,11 @@ impl Strategy {
 
     pub fn format(self, vectors: &[Vec<f64>], normalized: bool) -> Result<Value> {
         let format = |vector: &[f64]| {
-            if normalized {
-                normalize(vector)
-            } else {
-                vector.to_vec()
-            }
+            if normalized { normalize(vector) } else { vector.to_vec() }
         };
         match self {
             Self::ScriptScore => Ok(Value::Array(
-                vectors
-                    .iter()
-                    .map(|v| json!({"vector": format(v)}))
-                    .collect(),
+                vectors.iter().map(|v| json!({"vector": format(v)})).collect(),
             )),
             Self::Average if vectors.len() > 1 => {
                 let samples: Vec<_> = vectors.iter().map(Vec::as_slice).collect();
@@ -123,9 +116,7 @@ impl Default for VectorField {
 impl VectorField {
     pub fn accuracy(level: u8, dimensions: usize) -> Result<Self> {
         if dimensions == 0 {
-            return Err(SemanticError::Configuration(
-                "Dimensions must be positive.".into(),
-            ));
+            return Err(SemanticError::Configuration("Dimensions must be positive.".into()));
         }
         if !(1..=7).contains(&level) {
             return Err(SemanticError::Configuration(
@@ -142,14 +133,7 @@ impl VectorField {
     pub fn index_type(&mut self, kind: &str) -> Result<&mut Self> {
         if !matches!(
             kind,
-            "hnsw"
-                | "int8_hnsw"
-                | "int4_hnsw"
-                | "bbq_hnsw"
-                | "flat"
-                | "int8_flat"
-                | "int4_flat"
-                | "bbq_flat"
+            "hnsw" | "int8_hnsw" | "int4_hnsw" | "bbq_hnsw" | "flat" | "int8_flat" | "int4_flat" | "bbq_flat"
         ) {
             return Err(SemanticError::Configuration(format!(
                 "Unknown vector index type {kind}."
@@ -214,8 +198,7 @@ impl VectorField {
         };
 
         (
-            self.m
-                .unwrap_or(((m as f64 * scale).round() as usize).min(64)),
+            self.m.unwrap_or(((m as f64 * scale).round() as usize).min(64)),
             self.ef_construction
                 .unwrap_or(((ef as f64 * scale).round() as usize).min(500)),
         )
@@ -227,9 +210,7 @@ impl VectorField {
                 "Vector dimensions must be positive.".into(),
             ));
         }
-        if engine == SemanticEngine::OpenSearch
-            && self.strategy() != Strategy::ScriptScore
-            && self.index_type != "hnsw"
+        if engine == SemanticEngine::OpenSearch && self.strategy() != Strategy::ScriptScore && self.index_type != "hnsw"
         {
             return Err(SemanticError::Configuration(format!(
                 "OpenSearch does not support the {} vector index type.",
@@ -364,9 +345,7 @@ pub(crate) fn author_mapping(
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|definition| {
-            Some((definition["path"].as_str()?.to_owned(), definition.clone()))
-        })
+        .filter_map(|definition| Some((definition["path"].as_str()?.to_owned(), definition.clone())))
         .collect();
 
     for field in fields {

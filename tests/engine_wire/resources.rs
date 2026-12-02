@@ -42,10 +42,7 @@ async fn test_pipeline_id_with_a_slash_stays_in_one_path_segment() {
         .await
         .unwrap();
     let requests = server.join().unwrap();
-    assert_eq!(
-        requests[0].line,
-        "PUT /_ingest/pipeline/reports%2Fnormalize HTTP/1.1"
-    );
+    assert_eq!(requests[0].line, "PUT /_ingest/pipeline/reports%2Fnormalize HTTP/1.1");
     assert_eq!(
         requests[1].line,
         "POST /_ingest/pipeline/reports%2Fnormalize/_simulate HTTP/1.1"
@@ -59,15 +56,24 @@ async fn cluster_resources_and_named_index_rows_keep_their_payloads() {
     // HttpAddressedTest::test_audit_count_and_stats_without_targets_use_cluster_endpoints
     // IndexAddressedTest::test_audit_list_indices_reads_dataset_size_from_the_cat_api
     // IndexAddressedTest::a_listed_index_without_a_dataset_column_uses_the_primary_store
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (200, r#"{"cluster_name":"test"}"#),
-        (200, r#"{"status":"green"}"#),
-        (200, r#"{"count":3,"_shards":{"total":1}}"#),
-        (200, r#"{"_all":{"total":{"docs":{"count":3}}}}"#),
-        (200, r#"[{"index":"0","health":"green","status":"open","uuid":"abc","pri":"1","rep":"0","docs.count":"2","docs.deleted":"0","store.size":"20kb","pri.store.size":"10kb","dataset.size":"12kb"},{"index":"01","pri.store.size":"5kb"}]"#),
-        (200, r#"[{"index":"0","alias":"zero"},{"index":"01","alias":"1"}]"#),
-    ]);
-    assert_eq!(client.cluster_state("metadata", "logs%20archive", true).await.unwrap()["cluster_name"], "test");
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, r#"{"cluster_name":"test"}"#),
+            (200, r#"{"status":"green"}"#),
+            (200, r#"{"count":3,"_shards":{"total":1}}"#),
+            (200, r#"{"_all":{"total":{"docs":{"count":3}}}}"#),
+            (
+                200,
+                r#"[{"index":"0","health":"green","status":"open","uuid":"abc","pri":"1","rep":"0","docs.count":"2","docs.deleted":"0","store.size":"20kb","pri.store.size":"10kb","dataset.size":"12kb"},{"index":"01","pri.store.size":"5kb"}]"#,
+            ),
+            (200, r#"[{"index":"0","alias":"zero"},{"index":"01","alias":"1"}]"#),
+        ],
+    );
+    assert_eq!(
+        client.cluster_state("metadata", "logs%20archive", true).await.unwrap()["cluster_name"],
+        "test"
+    );
     assert_eq!(client.cluster_health("").await.unwrap()["status"], "green");
     assert_eq!(client.count("", None).await.unwrap(), 3);
     assert_eq!(client.stats("").await.unwrap()["_all"]["total"]["docs"]["count"], 3);
@@ -82,7 +88,10 @@ async fn cluster_resources_and_named_index_rows_keep_their_payloads() {
     assert_eq!(index[1].dataset_size, "5kb");
     assert_eq!(index[1].aliases, ["1"]);
     let requests = server.join().unwrap();
-    assert_eq!(requests[0].line, "GET /_cluster/state/metadata/logs%2520archive?local=true HTTP/1.1");
+    assert_eq!(
+        requests[0].line,
+        "GET /_cluster/state/metadata/logs%2520archive?local=true HTTP/1.1"
+    );
     assert_eq!(requests[1].line, "GET /_cluster/health HTTP/1.1");
     assert!(requests[2].line.starts_with("GET /_count?"));
     assert_eq!(requests[3].line, "GET /_stats HTTP/1.1");
@@ -102,23 +111,36 @@ async fn legacy_templates_preserve_patterns_metadata_and_acknowledgements() {
         "settings":{"index":{"number_of_replicas":"0"}},"aliases":{"movies":{}}
     });
     let wire = json!({"movies":raw}).to_string();
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (200, r#"{"acknowledged":true}"#),
-        (200, &wire),
-        (200, r#"{"acknowledged":false}"#),
-        (200, r#"{"acknowledged":true}"#),
-        (200, r#"{"acknowledged":false}"#),
-    ]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, r#"{"acknowledged":true}"#),
+            (200, &wire),
+            (200, r#"{"acknowledged":false}"#),
+            (200, r#"{"acknowledged":true}"#),
+            (200, r#"{"acknowledged":false}"#),
+        ],
+    );
     let definition = sigmie::engine::IndexDefinition::new(
-        &json!({"number_of_replicas":0}), &json!({"properties":{"title":{"type":"text"}}}),
-    ).unwrap();
+        &json!({"number_of_replicas":0}),
+        &json!({"properties":{"title":{"type":"text"}}}),
+    )
+    .unwrap();
     let patterns = ["", "movies-*"].into_iter().filter(|pattern| !pattern.is_empty());
-    let saved = client.save_legacy_index_template("movies", patterns, &definition).await.unwrap();
+    let saved = client
+        .save_legacy_index_template("movies", patterns, &definition)
+        .await
+        .unwrap();
     assert_eq!(saved.patterns().collect::<Vec<_>>(), ["movies-*"]);
     let loaded = client.get_legacy_index_template("movies").await.unwrap().unwrap();
     assert_eq!(loaded.raw, raw);
     assert_eq!(loaded.patterns().collect::<Vec<_>>(), ["movies-*"]);
-    assert!(client.save_legacy_index_template("movies", ["movies-*"], &definition).await.is_err());
+    assert!(
+        client
+            .save_legacy_index_template("movies", ["movies-*"], &definition)
+            .await
+            .is_err()
+    );
     client.delete_legacy_index_template("movies").await.unwrap();
     assert!(client.delete_index_template("movies").await.is_err());
     let requests = server.join().unwrap();
@@ -136,18 +158,29 @@ async fn index_named_error_keeps_literal_fields_settings_and_alias_metadata() {
     // IndexAddressedTest::aliased_index_get_returns_a_leaf_and_a_missing_path
     // IndexAddressedTest::test_restored_default_pipeline_can_be_reconfigured
     // IndexUpdateTest::test_last_setting_wins_across_prefixed_and_unprefixed_names
-    let (client, server) = fixture(Engine::Elasticsearch, &[(200,
-        r#"{"error":{"aliases":{"first.last":{}},"settings":{"index":{"number_of_shards":"2","default_pipeline":"original","max_result_window":"200"}},"mappings":{"properties":{"actor.name":{"type":"keyword"},"0":{"type":"integer"}}}}}"#
-    )]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[(
+            200,
+            r#"{"error":{"aliases":{"first.last":{}},"settings":{"index":{"number_of_shards":"2","default_pipeline":"original","max_result_window":"200"}},"mappings":{"properties":{"actor.name":{"type":"keyword"},"0":{"type":"integer"}}}}}"#,
+        )],
+    );
     let index = client.resolve_index("error").await.unwrap().unwrap();
     assert_eq!(index.name, "error");
     assert_eq!(index.get("aliases.first.last"), Some(&json!({})));
-    assert_eq!(index.get("mappings.properties.actor.name.type"), Some(&json!("keyword")));
+    assert_eq!(
+        index.get("mappings.properties.actor.name.type"),
+        Some(&json!("keyword"))
+    );
     assert_eq!(index.get("mappings.properties.0.type"), Some(&json!("integer")));
     assert_eq!(index.get("settings.index.missing"), None);
-    let description = index.definition().unwrap()
-        .with_setting("default_pipeline", json!("replacement")).unwrap()
-        .with_setting("index.max_result_window", json!(400)).unwrap();
+    let description = index
+        .definition()
+        .unwrap()
+        .with_setting("default_pipeline", json!("replacement"))
+        .unwrap()
+        .with_setting("index.max_result_window", json!(400))
+        .unwrap();
     assert_eq!(description.settings()["default_pipeline"], "replacement");
     assert_eq!(description.settings()["max_result_window"], 400);
     assert_eq!(description.settings()["number_of_shards"], 2);
@@ -164,21 +197,32 @@ async fn resource_requests_reject_failed_items_shards_and_acknowledgements() {
     // HttpAddressedTest::test_task_list_surfaces_partial_failures
     // HttpAddressedTest::test_completed_update_by_query_task_surfaces_its_partial_failure
     // HttpAddressedTest::test_completed_reindex_task_surfaces_cancellation
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (200, r#"{"acknowledged":false}"#),
-        (200, r#"{"acknowledged":false}"#),
-        (200, r#"{"_shards":{"failed":1}}"#),
-        (200, r#"{"_shards":{"failed":1}}"#),
-        (200, r#"{"node_failures":[{"type":"failed_node_exception"}]}"#),
-        (200, r#"{"task_failures":[{"type":"illegal_argument_exception"}]}"#),
-        (200, r#"{"completed":true,"response":{"failures":[{"status":409,"cause":{"type":"version_conflict_engine_exception"}}]}}"#),
-        (200, r#"{"completed":true,"response":{"canceled":"by user"}}"#),
-        (200, r#"{"completed":true,"response":{"canceled":false,"failures":[]}}"#),
-    ]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, r#"{"acknowledged":false}"#),
+            (200, r#"{"acknowledged":false}"#),
+            (200, r#"{"_shards":{"failed":1}}"#),
+            (200, r#"{"_shards":{"failed":1}}"#),
+            (200, r#"{"node_failures":[{"type":"failed_node_exception"}]}"#),
+            (200, r#"{"task_failures":[{"type":"illegal_argument_exception"}]}"#),
+            (
+                200,
+                r#"{"completed":true,"response":{"failures":[{"status":409,"cause":{"type":"version_conflict_engine_exception"}}]}}"#,
+            ),
+            (200, r#"{"completed":true,"response":{"canceled":"by user"}}"#),
+            (200, r#"{"completed":true,"response":{"canceled":false,"failures":[]}}"#),
+        ],
+    );
     assert!(client.put_search_script("saved", &json!({})).await.is_err());
     assert!(client.put_ingest_pipeline("movies", &json!({})).await.is_err());
     assert!(client.force_merge("movies", 1).await.is_err());
-    assert!(client.delete_document("movies", "deleted", Refresh::None).await.is_err());
+    assert!(
+        client
+            .delete_document("movies", "deleted", Refresh::None)
+            .await
+            .is_err()
+    );
     assert!(client.tasks().await.is_err());
     assert!(client.tasks().await.is_err());
     assert_eq!(client.task("node:1").await.unwrap_err().status(), Some(409));
@@ -193,11 +237,10 @@ async fn resource_requests_reject_failed_items_shards_and_acknowledgements() {
 #[tokio::test]
 async fn missing_stored_scripts_return_no_source_no_deletion_and_no_rendering() {
     let absent = r#"{"error":{"type":"resource_not_found_exception","reason":"missing"}}"#;
-    let (client, server) = fixture(Engine::Elasticsearch, &[
-        (404, r#"{"found":false}"#),
-        (404, absent),
-        (404, absent),
-    ]);
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[(404, r#"{"found":false}"#), (404, absent), (404, absent)],
+    );
     let template = client.stored_template("absent");
     assert_eq!(template.source().await.unwrap(), None);
     assert!(!template.delete().await.unwrap());
@@ -215,7 +258,10 @@ async fn stored_template_search_and_render_preserve_numeric_parameter_names() {
     script.run("movies", named.clone()).await.unwrap();
     assert_eq!(script.render(named.clone()).await.unwrap(), Some(json!({"ok":true})));
     script.run("movies", json!({"1":"keep"})).await.unwrap();
-    script.run("movies", json!({"0":"a","2":"c","query":"q"})).await.unwrap();
+    script
+        .run("movies", json!({"0":"a","2":"c","query":"q"}))
+        .await
+        .unwrap();
     let requests = server.join().unwrap();
     assert_eq!(requests[1].json(), requests[0].json());
     for (request, supplied) in [
@@ -234,11 +280,14 @@ async fn stored_template_search_and_render_preserve_numeric_parameter_names() {
 
 #[tokio::test]
 async fn ingest_pipeline_sends_a_zero_description() {
-    let (client,server) = fixture(Engine::Elasticsearch,&[(200,r#"{"acknowledged":true}"#)]);
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200, r#"{"acknowledged":true}"#)]);
     let value = json!({"input":["Star Trek","ST"],"weight":8,"contexts":{"genre":["sci-fi"]}});
     let processor = json!({"set":{"field":"suggest","value":value}});
-    client.put_ingest_pipeline("products",&json!({"description":"0","processors":[processor]})).await.unwrap();
+    client
+        .put_ingest_pipeline("products", &json!({"description":"0","processors":[processor]}))
+        .await
+        .unwrap();
     let requests = server.join().unwrap();
-    assert_eq!(requests[0].json()["description"],"0");
-    assert_eq!(requests[0].json()["processors"][0]["set"]["value"],value);
+    assert_eq!(requests[0].json()["description"], "0");
+    assert_eq!(requests[0].json()["processors"][0]["set"]["value"], value);
 }

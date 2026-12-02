@@ -1,7 +1,10 @@
 use serde_json::json;
 use sigmie::{
     engine::Engine,
-    semantic::{EmbedInput, EmbeddingMode, EmbeddingProvider, FieldKind, ProviderFuture, SemanticField, Strategy, VectorField, VectorPool},
+    semantic::{
+        EmbedInput, EmbeddingMode, EmbeddingProvider, FieldKind, ProviderFuture, SemanticField, Strategy, VectorField,
+        VectorPool,
+    },
     vector::{average, centroid, cosine_similarity, is_normalized, normalize},
 };
 
@@ -38,10 +41,7 @@ fn ordered_vector_math_preserves_components_and_numeric_limits() {
     fn close(actual: &[f64], expected: &[f64]) {
         assert_eq!(actual.len(), expected.len());
         assert!(
-            actual
-                .iter()
-                .zip(expected)
-                .all(|(a, b)| (a - b).abs() < 1e-12),
+            actual.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-12),
             "got {actual:?}, expected {expected:?}"
         );
     }
@@ -52,10 +52,7 @@ fn ordered_vector_math_preserves_components_and_numeric_limits() {
     assert!(!is_normalized(&[3., 4.], 1e-6));
     assert_eq!(normalize(&[1.; 256]), vec![0.0625; 256]);
     assert!(average(&[&[1., 2.], &[3.]]).is_err());
-    assert_eq!(
-        average(&[&[1e16, 0.], &[3., 3.], &[-1e16, 0.]]).unwrap(),
-        [1., 1.]
-    );
+    assert_eq!(average(&[&[1e16, 0.], &[3., 3.], &[-1e16, 0.]]).unwrap(), [1., 1.]);
     assert_eq!(cosine_similarity(&[1., 2.], &[1f64, 2f64]), 1.);
     assert_eq!(cosine_similarity(&[1e200, 1e200], &[1e200, 1e200]), 1.);
     assert!((-1.0..=1.0).contains(&cosine_similarity(&[1., 0.01], &[-2., -0.02])));
@@ -67,12 +64,7 @@ fn ordered_vector_math_preserves_components_and_numeric_limits() {
     assert_eq!(centroid(&[&[f64::MAX, 0.][..]; 3]).unwrap(), [1., 0.]);
     assert_eq!(average(&[&[f64::MAX][..]; 3]).unwrap(), [f64::MAX]);
 
-    let inputs = [
-        Some(vec![3., 4.]),
-        None,
-        Some(vec![0., 5.]),
-        Some(vec![0., 0.]),
-    ];
+    let inputs = [Some(vec![3., 4.]), None, Some(vec![0., 5.]), Some(vec![0., 0.])];
     let packed = inputs.into_iter().flatten().collect::<Vec<_>>();
     let averages = Strategy::Average.format(&packed, true).unwrap();
     let actual = averages
@@ -107,12 +99,9 @@ async fn vector_pool_only_populates_requested_text_and_dimension_pairs() {
     let zero = EmbedInput::new("same", Some(0));
     let mut pool = VectorPool::new(true);
     pool.seed(known.clone(), vec![3., 4.]);
-    pool.fetch_many(
-        &source,
-        &[known.clone(), none.clone(), none.clone(), zero.clone()],
-    )
-    .await
-    .unwrap();
+    pool.fetch_many(&source, &[known.clone(), none.clone(), none.clone(), zero.clone()])
+        .await
+        .unwrap();
     assert_eq!(pool.get(&known).unwrap(), [0.6, 0.8]);
     assert_eq!(pool.get(&none).unwrap().len(), 4);
     assert_eq!(pool.get(&zero).unwrap().len(), 1);
@@ -127,11 +116,7 @@ async fn vector_pool_only_populates_requested_text_and_dimension_pairs() {
         fn max_batch_size(&self) -> usize {
             5
         }
-        fn embed_batch<'a>(
-            &'a self,
-            _: &'a [EmbedInput],
-            _: EmbeddingMode,
-        ) -> ProviderFuture<'a, Vec<Vec<f64>>> {
+        fn embed_batch<'a>(&'a self, _: &'a [EmbedInput], _: EmbeddingMode) -> ProviderFuture<'a, Vec<Vec<f64>>> {
             Box::pin(async { Ok(vec![vec![1., 0.], vec![0., 1.]]) })
         }
     }
@@ -186,16 +171,14 @@ async fn one_index_blueprint_authors_and_replays_semantic_fields() {
         (Engine::OpenSearch, "SIGMIE_TEST_OPENSEARCH"),
     ] {
         let client = Client::new(&std::env::var(env).unwrap(), engine).unwrap();
-        let stamps = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let stamps = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let index_name = format!("sigmie-provider-blueprint-{}-{stamps}", std::process::id());
         let mut sigmie = Sigmie::new(client.clone());
         sigmie
             .register_api("catalog", Provider::Embeddings(documents.clone()))
             .register_api("queries", Provider::Embeddings(queries.clone()));
-        let mut index = sigmie.index(&index_name, props.clone())
+        let mut index = sigmie
+            .index(&index_name, props.clone())
             .unwrap()
             .with_semantic_fields(fields.clone());
         index.replicas = 0;
@@ -218,10 +201,7 @@ async fn one_index_blueprint_authors_and_replays_semantic_fields() {
         assert_eq!(vector.ef_construction, Some(32));
         assert_eq!(vector.api.as_deref(), Some("catalog"));
         assert_eq!(vector.search_api.as_deref(), Some("queries"));
-        assert_eq!(
-            vector.effective_similarity(&photo_field.kind),
-            Similarity::Euclidean
-        );
+        assert_eq!(vector.effective_similarity(&photo_field.kind), Similarity::Euclidean);
         assert_eq!(photo_field.kind, FieldKind::Image);
         assert_eq!(
             summary.kind,
@@ -240,13 +220,7 @@ async fn one_index_blueprint_authors_and_replays_semantic_fields() {
 
         let mut image = SemanticQuery::new(SemanticInput::Image(photo.into()));
         image.fields = Some(vec!["photo".into()]);
-        let ranking = index
-            .search("")
-            .semantic(&[image])
-            .size(1)
-            .get()
-            .await
-            .unwrap();
+        let ranking = index.search("").semantic(&[image]).size(1).get().await.unwrap();
         assert_eq!(ranking.hits()[0].document.id.as_deref(), Some("pirate"));
         let mut combo = SemanticQuery::new(SemanticInput::Text("pirate sailing ocean".into()));
         combo.fields = Some(vec!["summary".into()]);
@@ -257,12 +231,7 @@ async fn one_index_blueprint_authors_and_replays_semantic_fields() {
             })
             .await
             .unwrap();
-        assert!(
-            prepared
-                .body()
-                .to_string()
-                .contains("exact_dims32_cosine_script")
-        );
+        assert!(prepared.body().to_string().contains("exact_dims32_cosine_script"));
         let ranking = prepared.execute(&client, &index_name).await.unwrap();
         index.delete().await.unwrap();
         assert_eq!(ranking["hits"][0]["_id"], "pirate");
@@ -304,10 +273,7 @@ fn embedding_mappings_resolve_literal_names_and_keep_boolean_index_flags() {
         "properties":{"product.title":{"type":"dense_vector","dims":3,"index":false}}
     }}}))
     .unwrap();
-    let (field, _) = mapping
-        .properties
-        .resolve("_embeddings.product.title")
-        .unwrap();
+    let (field, _) = mapping.properties.resolve("_embeddings.product.title").unwrap();
     assert_eq!(field.name, "product.title");
     assert_eq!(field.to_raw()["dims"], 3);
     assert_eq!(field.to_raw()["index"].as_bool(), Some(false));
@@ -318,43 +284,64 @@ async fn utility_runtime_vectors_normalize_and_keep_fallback_order() {
     use serde_json::Value;
     let sv = sigmie::semantic::diversify;
     let seed = |value| json!({"_source":{"_embeddings":{"title":value}}});
-    let hits = [json!({"_id":"first","_source":{"title":"First"}}),
-        json!({"_id":"second","_source":{"title":"Second"}})];
-    for (value, limit) in [(json!([[0.,0.]]),1),(json!([[1.,0.]]),2)] {
-        assert_eq!(sv(&hits,&[seed(value)],"title",limit,0.5).unwrap(), hits[..limit]);
+    let hits = [
+        json!({"_id":"first","_source":{"title":"First"}}),
+        json!({"_id":"second","_source":{"title":"Second"}}),
+    ];
+    for (value, limit) in [(json!([[0., 0.]]), 1), (json!([[1., 0.]]), 2)] {
+        assert_eq!(sv(&hits, &[seed(value)], "title", limit, 0.5).unwrap(), hits[..limit]);
     }
     for (candidate, seeds) in [
         (hits[0].clone(), vec![json!({"_source":{}})]),
-        (json!({"_id":"missing-source"}), vec![seed(json!([1.,0.]))]),
-        (json!({"_id":"invalid-vector","_source":{"_embeddings":{"title":"invalid"}}}), vec![seed(json!([1.,0.]))]),
+        (json!({"_id":"missing-source"}), vec![seed(json!([1., 0.]))]),
+        (
+            json!({"_id":"invalid-vector","_source":{"_embeddings":{"title":"invalid"}}}),
+            vec![seed(json!([1., 0.]))],
+        ),
     ] {
-        assert_eq!(sv(std::slice::from_ref(&candidate),&seeds,"title",1,0.5).unwrap(), [candidate]);
+        assert_eq!(
+            sv(std::slice::from_ref(&candidate), &seeds, "title", 1, 0.5).unwrap(),
+            [candidate]
+        );
     }
     let valid_seed = [seed(json!({"vector":[1.,0.]}))];
     let alpha = json!({"_id":"alpha","_source":{"_embeddings":{"title":{"vector":[1.,0.]}}}});
     let beta = json!({"_id":"beta","_source":{"_embeddings":{"title":{"vector":[0.,1.]}}}});
-    assert!(sv(&[],&valid_seed,"title",2,0.7).unwrap().is_empty());
-    assert_eq!(sv(std::slice::from_ref(&alpha),&[],"title",1,0.7).unwrap(), [alpha.clone()]);
-    assert_eq!(sv(&[beta.clone(),alpha.clone()],&valid_seed,"title",2,0.7).unwrap(), [alpha,beta]);
+    assert!(sv(&[], &valid_seed, "title", 2, 0.7).unwrap().is_empty());
+    assert_eq!(
+        sv(std::slice::from_ref(&alpha), &[], "title", 1, 0.7).unwrap(),
+        [alpha.clone()]
+    );
+    assert_eq!(
+        sv(&[beta.clone(), alpha.clone()], &valid_seed, "title", 2, 0.7).unwrap(),
+        [alpha, beta]
+    );
 
     let provider = FakeEmbeddings::new(2, 2, false);
     let mut pool = VectorPool::default();
-    let cached = EmbedInput::new("cached",Some(2));
-    pool.seed(cached.clone(),vec![1.,0.]);
-    let normalized = EmbedInput::new("another",Some(2));
-    pool.fetch_many(&provider,&[cached.clone(),normalized.clone()]).await.unwrap();
-    assert_eq!(pool.get(&cached),Some(&[1.,0.][..]));
-    assert_eq!(pool.get(&normalized).unwrap().len(),2);
-    assert!(is_normalized(pool.get(&normalized).unwrap(),1e-6));
+    let cached = EmbedInput::new("cached", Some(2));
+    pool.seed(cached.clone(), vec![1., 0.]);
+    let normalized = EmbedInput::new("another", Some(2));
+    pool.fetch_many(&provider, &[cached.clone(), normalized.clone()])
+        .await
+        .unwrap();
+    assert_eq!(pool.get(&cached), Some(&[1., 0.][..]));
+    assert_eq!(pool.get(&normalized).unwrap().len(), 2);
+    assert!(is_normalized(pool.get(&normalized).unwrap(), 1e-6));
     let calls = provider.calls.lock().unwrap();
-    assert_eq!(calls[0].inputs,[normalized]);
+    assert_eq!(calls[0].inputs, [normalized]);
     assert!(centroid(&[]).unwrap().is_empty());
-    assert_eq!(cosine_similarity(&[],&[1.]),0.);
-    assert_eq!(cosine_similarity(&[0.],&[1.]),0.);
-    assert_eq!(sigmie::vector::scale(&[1.,2.],2.),[2.,4.]);
-    let raw = [vec![json!({"_id":"array"}),json!({"_source":{"title":"missing"}})],
-        vec![json!({"_id":"object","_index":"utility","_score":1})]];
-    let ranked = sigmie::semantic::reciprocal_rank_fusion(&raw,&[1.,2.],10,2);
-    assert_eq!(ranked.iter().map(|value| &value["_id"]).collect::<Vec<&Value>>(), [&json!("object"), &json!("array")]);
-    assert_eq!(ranked[0]["_score"],2./11.);
+    assert_eq!(cosine_similarity(&[], &[1.]), 0.);
+    assert_eq!(cosine_similarity(&[0.], &[1.]), 0.);
+    assert_eq!(sigmie::vector::scale(&[1., 2.], 2.), [2., 4.]);
+    let raw = [
+        vec![json!({"_id":"array"}), json!({"_source":{"title":"missing"}})],
+        vec![json!({"_id":"object","_index":"utility","_score":1})],
+    ];
+    let ranked = sigmie::semantic::reciprocal_rank_fusion(&raw, &[1., 2.], 10, 2);
+    assert_eq!(
+        ranked.iter().map(|value| &value["_id"]).collect::<Vec<&Value>>(),
+        [&json!("object"), &json!("array")]
+    );
+    assert_eq!(ranked[0]["_score"], 2. / 11.);
 }

@@ -8,11 +8,9 @@ impl super::Field {
         if !matches!(self.ty(), "date" | "date_nanos" | "date_range") {
             return Err(format!("Field {} is not a date or date range.", self.name));
         }
-        let formats = self.mapping["format"]
-            .as_str()
-            .unwrap_or("strict_date_optional_time");
-        let is_datetime = self.kind() == "date_time"
-            || (self.kind() == "date" && self.mapping["meta"]["type"] != "date");
+        let formats = self.mapping["format"].as_str().unwrap_or("strict_date_optional_time");
+        let is_datetime =
+            self.kind() == "date_time" || (self.kind() == "date" && self.mapping["meta"]["type"] != "date");
         let first = formats.split("||").next().unwrap_or("");
         let calendar = match first {
             "dd/MM/yyyy" | "dd/MM/uuuu" => Some("%d/%m/%Y"),
@@ -26,21 +24,32 @@ impl super::Field {
             return Ok(json!(value.format(pattern).to_string()));
         }
         let accepts_iso = formats.split("||").any(|format| {
-            matches!(format, "strict_date_optional_time" | "strict_date_optional_time_nanos" | "date_optional_time")
-                || (!is_datetime && matches!(format, "date" | "strict_date" | "yyyy-MM-dd" | "uuuu-MM-dd"))
+            matches!(
+                format,
+                "strict_date_optional_time" | "strict_date_optional_time_nanos" | "date_optional_time"
+            ) || (!is_datetime && matches!(format, "date" | "strict_date" | "yyyy-MM-dd" | "uuuu-MM-dd"))
         });
         if !accepts_iso {
-            match formats.split("||").find(|format| matches!(*format, "epoch_second" | "epoch_millis")) {
+            match formats
+                .split("||")
+                .find(|format| matches!(*format, "epoch_second" | "epoch_millis"))
+            {
                 Some("epoch_millis") => return Ok(json!(value.timestamp_millis())),
                 Some("epoch_second") => {
                     let seconds = value.timestamp();
                     let micros = value.timestamp_subsec_micros();
-                    if micros == 0 { return Ok(json!(seconds)); }
+                    if micros == 0 {
+                        return Ok(json!(seconds));
+                    }
                     // Epoch seconds use a decimal string to preserve microseconds before and after 1970.
                     let total = i128::from(seconds) * 1_000_000 + i128::from(micros);
                     let sign = if total < 0 { "-" } else { "" };
                     let magnitude = total.abs();
-                    return Ok(json!(format!("{sign}{}.{:06}", magnitude / 1_000_000, magnitude % 1_000_000)));
+                    return Ok(json!(format!(
+                        "{sign}{}.{:06}",
+                        magnitude / 1_000_000,
+                        magnitude % 1_000_000
+                    )));
                 }
                 _ => {}
             }
@@ -69,9 +78,7 @@ pub(super) fn date_operand(value: &str, format: Option<&str>) -> bool {
                 | "date_optional_time"
                 | "strict_date"
                 | "date" => iso(date),
-                "yyyy-MM-dd" | "uuuu-MM-dd" | "strict_year_month_day" => {
-                    date.len() == 10 && iso(date)
-                }
+                "yyyy-MM-dd" | "uuuu-MM-dd" | "strict_year_month_day" => date.len() == 10 && iso(date),
                 "yyyy" | "uuuu" | "strict_year" => date.len() == 4 && iso(date),
                 "dd/MM/yyyy" | "dd/MM/uuuu" | "MM/dd/yyyy" | "yyyy/MM/dd" => {
                     let v: Vec<_> = date.split('/').collect();
@@ -101,10 +108,7 @@ fn date_math(s: &str) -> bool {
         if op == '/' && !count.is_empty() && count != "1" {
             return false;
         }
-        if !matches!(
-            chars.next(),
-            Some('y' | 'M' | 'w' | 'd' | 'h' | 'H' | 'm' | 's')
-        ) {
+        if !matches!(chars.next(), Some('y' | 'M' | 'w' | 'd' | 'h' | 'H' | 'm' | 's')) {
             return false;
         }
     }
@@ -178,12 +182,8 @@ fn iso(s: &str) -> bool {
             .iter()
             .enumerate()
             .all(|(i, s)| number(s, 2).is_some_and(|n| n <= if i == 0 { 23 } else { 59 }))
-        && fraction.is_none_or(|f| {
-            parts.len() == 3
-                && !f.is_empty()
-                && f.len() <= 9
-                && f.bytes().all(|b| b.is_ascii_digit())
-        })
+        && fraction
+            .is_none_or(|f| parts.len() == 3 && !f.is_empty() && f.len() <= 9 && f.bytes().all(|b| b.is_ascii_digit()))
 }
 
 pub(super) fn epoch(text: &str, seconds: bool) -> Option<i64> {
@@ -193,10 +193,7 @@ pub(super) fn epoch(text: &str, seconds: bool) -> Option<i64> {
     if whole.is_empty()
         || whole.len() > 19
         || frac.len() > if seconds { 9 } else { 6 }
-        || !whole
-            .bytes()
-            .chain(frac.bytes())
-            .all(|b| b.is_ascii_digit())
+        || !whole.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
     {
         return None;
     }
