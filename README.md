@@ -8,6 +8,16 @@ Use Rust 1.88 or later. To add the local crate to an application in a sibling di
 cargo add sigmie --path ../sigmie-rust
 ```
 
+## Use Sigmie in Laravel Rust
+
+The [`sigmie-laravel` crate](crates/sigmie-laravel/) registers Sigmie as a Laravel search driver. Add `SigmieServiceProvider` to your app, set `SEARCH_ENGINE=sigmie`, and search through your model:
+
+```rust
+let page = Product::search("tea").filter(Product::published.eq(true)).paginate(15).await?;
+```
+
+Laravel's `search:import` command and model events use the same driver. The [runnable Laravel application](crates/sigmie-laravel/tests/acceptance/) demonstrates SQLite model synchronization and HTTP pagination on Elasticsearch and OpenSearch. The adapter requires Rust 1.99 or later.
+
 ## Try a product search
 
 The [catalog example](examples/catalog.rs) creates a disposable index, writes two products, and searches for `Trail` with the filter `brand:Summit`. It prints `Trail backpack` and deletes the index it created.

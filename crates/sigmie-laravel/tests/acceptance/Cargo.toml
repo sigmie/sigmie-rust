@@ -1,0 +1,16 @@
+[package]
+name = "sigmie-laravel-acceptance"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[lib]
+name = "app"
+
+[dependencies]
+laravel = { workspace = true, features = ["database-sqlite"] }
+sigmie-laravel = { path = "../.." }
+
+[dev-dependencies]
+sigmie.workspace = true
