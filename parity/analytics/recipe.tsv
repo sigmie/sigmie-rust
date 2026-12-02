@@ -3,7 +3,7 @@ QueryRecipeTest::a_bound_nested_filter_targets_nested_documents	analytics::recip
 QueryRecipeTest::a_csv_field_named_zero_is_checked	analytics::recipe::php_query_recipe_contract	verified	-
 QueryRecipeTest::a_field_named_one_stays_beside_a_nested_field	analytics::recipe::php_query_recipe_contract	verified	-
 QueryRecipeTest::a_grouped_metric_recipe_accepts_trimmed_specs	analytics::recipe::php_query_recipe_contract	verified	-
-QueryRecipeTest::a_recipe_accepts_distinct_date_values	analytics::recipe::php_query_recipe_contract;analytics::recipe::bound_recipes_count_distinct_dates	verified	-
+QueryRecipeTest::a_recipe_accepts_distinct_date_values	analytics::recipe::php_query_recipe_contract + analytics::recipe::bound_recipes_count_distinct_dates	verified	-
 QueryRecipeTest::a_recipe_accepts_the_sort_parsers_geo_coordinates	analytics::recipe::php_query_recipe_contract	verified	-
 QueryRecipeTest::an_optional_slot_inherits_its_template_value	analytics::recipe::php_query_recipe_contract	verified	-
 QueryRecipeTest::grouped_unique_recipes_accept_keyword_fields	analytics::recipe::php_query_recipe_contract	verified	-

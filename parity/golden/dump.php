@@ -1,6 +1,4 @@
 <?php
-// Prints the JSON the upstream PHP library sends for the slice cases, offline.
-// Run: php parity/golden/dump.php /home/nico/sigmie > parity/golden/requests.json
 declare(strict_types=1);
 
 require $argv[1].'/vendor/autoload.php';
@@ -25,7 +23,17 @@ $out['mappings'] = $p->get()->toRaw();
 $made = $sigmie->newIndex('idx')->properties($p)->make();
 $out['index_body'] = ['settings' => $made->settings->toRaw(), 'mappings' => $made->mappings->toRaw(new \Sigmie\Base\Drivers\Elasticsearch)];
 $made = $sigmie->newIndex('idx')->properties($p)->lowercase()->make();
-$out['index_body_lowercase_analysis'] = $made->settings->toRaw()['analysis'];
+$analysis = $made->settings->toRaw()['analysis'];
+$generated = array_key_first($analysis['filter']);
+if (count($analysis['filter']) !== 1 || $analysis['filter'][$generated]['type'] !== 'lowercase') {
+    throw new UnexpectedValueException('Expected one generated lowercase filter.');
+}
+$analysis['filter'] = ['lowercase_fixture' => $analysis['filter'][$generated]];
+foreach ($analysis['analyzer'] as &$analyzer) {
+    $analyzer['filter'] = array_map(fn (string $name): string => $name === $generated ? 'lowercase_fixture' : $name, $analyzer['filter']);
+}
+unset($analyzer);
+$out['index_body_lowercase_analysis'] = $analysis;
 
 $s = fn () => $sigmie->newSearch('idx')->properties($p);
 $out['search_plain'] = $s()->queryString('mickey')->makeSearch()->toRaw();

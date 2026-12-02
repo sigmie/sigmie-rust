@@ -8,10 +8,10 @@ use PHPUnit\Framework\TestListenerDefaultImplementation;
 use PHPUnit\Framework\TestResult;
 use PHPUnit\Framework\TestSuite;
 
-$root = realpath($argv[1]);
-$container = $argv[2];
-if (!preg_match('/\Asigmie-rust-search-oracle-[a-zA-Z0-9-]+\z/', $container)) {
-    throw new InvalidArgumentException('Use a disposable search oracle container.');
+$root = realpath($argv[1] ?? '');
+$container = $argv[2] ?? '';
+if (!$root || !preg_match('/\Asigmie-rust-search-oracle-[a-zA-Z0-9-]+\z/', $container)) {
+    throw new InvalidArgumentException('Pass the upstream checkout and the disposable search oracle container name.');
 }
 $binding = trim((string) shell_exec('docker port '.escapeshellarg($container).' 9200/tcp'));
 if (!preg_match('/\A127\.0\.0\.1:(\d+)\z/', $binding, $match)) {

@@ -1,6 +1,6 @@
 # Search parity
 
-The search port builds native JSON and runs keyword requests through the engine client. The reference is the local Sigmie PHP working tree based on `f2b6538c`. Captures include the working tree's existing changes.
+The search port builds native JSON and runs keyword requests through the engine client. See [PHP capture and replay](../README.md) for the reference checkout and producers.
 
 | Rust entry point | Behavior |
 | --- | --- |
@@ -13,7 +13,7 @@ The search port builds native JSON and runs keyword requests through the engine 
 
 ## Evidence
 
-[cases.tsv](cases.tsv) maps upstream PHPUnit case IDs to Rust checks. For recorded parser, validation and restoration calls, the check compares the Rust result to PHP's actual result. A row establishes the behavior exercised by its Rust test. A snapshot of one operation does not establish every assertion in its parent PHPUnit scenario.
+[cases.tsv](cases.tsv) maps builder, parser, validation, and restoration cases to Rust checks. For recorded calls, the check compares Rust output to the PHP result.
 
 | Reference | Checked inputs |
 | --- | ---: |
@@ -21,7 +21,9 @@ The search port builds native JSON and runs keyword requests through the engine 
 | Mapped field validation | 239 inputs from 71 cases |
 | Analysis component restoration | 74 definitions from 48 cases |
 | Stored analysis settings | 15 upstream provider cases |
-| Specialized requests | 22 field mappings and query shapes, plus 7 nested facet configurations |
+| Specialized requests | 22 field mappings, 22 query shapes, and 7 nested facet configurations |
+| Live parser capture | 892 searches and 1,337 parser calls |
+| Search correctness capture | 77 parser calls from 37 PHPUnit IDs |
 
 Offline tests replay PHP fixtures. Live tests simulate mappings and analysis settings, analyze sample text, render Mustache search templates, and index real documents. The stored hybrid test checks candidate filters, dimension matching, threshold scoring and pagination. The indexed keyword test checks nested hit offsets, disjunctive facet counts, grouped multi-search results and retrieval through a 65,537-value filter.
 
@@ -35,22 +37,10 @@ SIGMIE_TEST_OPENSEARCH=http://127.0.0.1:9201 \
 
 Use one engine variable per run. The indexed keyword test creates and deletes a uniquely named fixture index. The stored hybrid test creates a unique index and script, then deletes both.
 
-## Regenerate the captures
-
-Run from the Rust checkout with a sibling PHP checkout and its Composer development dependencies. The PHP scripts inspect and execute reference code without writing to that checkout.
-
-```bash
-php parity/search/capture.php ../sigmie > parity/search/parsers.json
-php parity/search/validation.php ../sigmie > parity/search/validation.json
-php parity/search/restore.php ../sigmie > parity/search/restore.json
-php parity/search/requests.php ../sigmie > parity/search/requests.json
-php parity/search/stored-analysis.php ../sigmie > parity/search/stored-analysis.json
-php parity/search/coverage.php > parity/search/cases.tsv
-php parity/search/coverage.php --open > parity/search/open-cases.txt
-```
-
 ## Coverage and API differences
 
-[open-cases.txt](open-cases.txt) lists search cases without a direct Rust test mapping. Run `php parity/status.php --open` at the repository root for each case’s classification. The [response](response-status.tsv) and [ranking and batch](ranking-and-batch-status.tsv) ledgers explain differences in formatter, provider and connection APIs.
+The [search contracts](search-cases.tsv), [live parsers](parser-cases.tsv), and [pagination](pagination.tsv) ledgers link the checks for those behaviors. The [response](response-status.tsv) and [ranking and batch](ranking-and-batch-status.tsv) ledgers explain API differences.
+
+Run `php parity/status.php --open` from the repository root for partial, language-specific, and unmapped PHPUnit IDs.
 
 Authored mappings preserve declaration order. Restoring from a `serde_json::Value` uses that value's object iteration order. Generated index metadata identifies the Rust crate version.

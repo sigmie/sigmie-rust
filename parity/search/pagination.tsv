@@ -1,0 +1,9 @@
+php_case	status	rust_case	evidence_type	evidence
+SearchCorrectnessTest::test_a_short_pit_page_finishes_the_scan	mapped	engine_wire::pagination::test_a_short_pit_page_finishes_the_scan	http-fixture	A short page ends the scan without an extra search.
+SearchCorrectnessTest::test_empty_multi_search_returns_no_results_without_sending_a_request	mapped	engine_wire::batch_search::test_empty_multi_search_returns_no_results_without_sending_a_request	http-fixture	An empty batch succeeds even though there is no reachable engine.
+SearchCorrectnessTest::test_failed_pit_close_preserves_the_search_error	mapped	engine_wire::pagination::test_failed_pit_close_preserves_the_search_error	http-fixture	The original search failure remains visible after a failed close.
+SearchCorrectnessTest::test_failed_pit_open_stops_before_searching	mapped	engine_wire::pagination::test_failed_pit_open_stops_before_searching	http-fixture	A failed snapshot open sends no search request.
+SearchCorrectnessTest::test_lazy_query_uses_the_supplied_snapshot	mapped	engine_wire::pagination::test_lazy_query_uses_the_supplied_snapshot	http-fixture	The scan uses the caller's snapshot ID.
+SearchCorrectnessTest::test_opensearch_collapsed_scan_seeks_by_group	mapped	engine_wire::pagination::test_opensearch_collapsed_scan_seeks_by_group	http-fixture	The OpenSearch scan advances by the collapse field.
+SearchCorrectnessTest::test_pit_multi_search_omits_the_index	mapped	engine_wire::batch_search::test_pit_multi_search_omits_the_index	http-fixture	A snapshot search omits the index from the multi-search header.
+SearchCorrectnessTest::test_pit_search_uses_the_cluster_endpoint	mapped	engine_wire::pagination::test_pit_search_uses_the_cluster_endpoint	http-fixture	A snapshot search uses the cluster-level search endpoint.

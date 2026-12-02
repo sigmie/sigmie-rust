@@ -1,0 +1,4 @@
+php_case	status	rust_case	evidence_type	evidence
+NewContextComposerTest::it_composes_context_from_elasticsearch_hits	mapped	context::compose_context_from_live_searches	live-engine	Compose live search hits in returned order with chosen fields and separators.
+NewContextComposerTest::it_composes_custom_context_from_elasticsearch_hits	mapped	context::compose_context_from_live_searches	live-engine	A callback formats context from the live hit.
+NewContextComposerTest::test_context_reads_selected_dotted_fields	mapped	context::test_context_reads_selected_dotted_fields	rust-assertion	Selected dotted fields traverse lists and retain explicit nulls.

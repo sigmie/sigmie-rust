@@ -1,0 +1,41 @@
+{
+  "base_revision": "f2b6538c38faebe0141e8b621a18c536a38e097e",
+  "tree_sha256": "712c486f434349430df009f343267a0d9eb143f6f3040593cf4bb60a99ea1432",
+  "added_files": [
+    "src/Analytics/Scopes.php"
+  ],
+  "working_copy_files": {
+    "src/Analytics/Analytics.php": "397e7e2f141264ebe3737b76b9c64d1f20bb55e33172459d5dd427d661b1af63",
+    "src/Analytics/Enums/Metric.php": "8788b0a3d1a26196dbc019b9f46e3c2dd30a43bb45bdf6adac0d0ce24dc50421",
+    "src/Analytics/Scopes.php": "1783538ce91e3d04cfd703517461fc2fbaa9b58ffada991bc0ac76a0c6a3f15c",
+    "src/Analytics/Widgets/Breakdown.php": "15a200492a6e02812ab152b4456502fd7b58af485f34627f93a84702db246064",
+    "src/Analytics/Widgets/Cumulative.php": "019fc42751fc4b04f6d82afd458419ee19d323890c7dbc0177becee18c1ccc9a",
+    "src/Analytics/Widgets/Distribution.php": "05184192576632c79cd9ab10cf02407165947c2cd25510e6f395d9f3846656d3",
+    "src/Analytics/Widgets/Geo.php": "f68dffe7828ffc9c027844003659deeb4e9fb74ae4ca2934f748e006d6ecd8d6",
+    "src/Analytics/Widgets/GroupedMetrics.php": "6f5d0b7c836e79f1b850e2813c0a4db1c9503a9b7442625d63f8f78317711442",
+    "src/Analytics/Widgets/GroupedTrend.php": "70b5a02e0083d5ec1ec7614c825b1f5aca3144b096938e81e4ea87c43344b997",
+    "src/Analytics/Widgets/Heatmap.php": "9ba4299dd350d20d63d62caff7edf0d0b5cbfc1371cb2ed9974a6df8350af9f9",
+    "src/Analytics/Widgets/HistogramMetric.php": "60bba8582d0a512385bb3423ac16ef7df4c27e04d3702cf759963f7d13703e60",
+    "src/Analytics/Widgets/Kpi.php": "55ca0f01626980dedef693ac403dde01c8d4ad932ff4a5c5c6937134f2c023ed",
+    "src/Analytics/Widgets/KpiDelta.php": "e51b23744d9152b361e4c93c35148cb674e218e09f7306d0f0a6befffaf007f2",
+    "src/Analytics/Widgets/MultiBreakdown.php": "d3311415564d636cf55d2cf982d5a9d444f9c77e1d375653ccf4f96c3b844640",
+    "src/Analytics/Widgets/Percentiles.php": "adc2996d330fe7e15c90620f3241d15dfde15ee83dd796be4101ed492c3dbd32",
+    "src/Analytics/Widgets/Retention.php": "d1f03502ce90793b00d4527bf33abed8204c8ce2d6bd52d72bfab57238b32861",
+    "src/Analytics/Widgets/StatSummary.php": "332d9f5db8edc59db5e707e9393cf406093d7c811df3e10a5c483431ef857315",
+    "src/Analytics/Widgets/Trend.php": "c34a5c0cc78fbc95aa5bef33251c679f646d6effd9e0b5b6aac0a71828732265",
+    "src/Analytics/Widgets/UnionBreakdown.php": "31d80648e877dd883a332230bfe52998de1db5d3cc3764b8cd6438b6c47edbb0",
+    "src/Analytics/Widgets/Widget.php": "4f860d7dedea9d4b05cfa839829a6a34f562104ca95bbeee08e5e058c2c5a5bd",
+    "src/Index/Actions.php": "314dbcff32a7fd7c066ebbfd7b1182a887a8b1872b2260a9da8113adbe205474",
+    "src/Index/IndexRebuild.php": "8f202daa6f370af0104ee4283874489271069371d9137a0ba4db49b622603a41",
+    "src/Index/NewIndex.php": "ca217db610f9d0961213abeb080a4b6f48c11f5dace1338d3b86d6d05dcf34ff",
+    "src/Parse/FacetParser.php": "0a618225a1b0868720d0bee6c3e29a8a0889b604f98e48efcbf85002f140c3f7",
+    "src/Parse/FilterParser.php": "e8d0add7c613437e73b13017afa06f0f7ede302362ac69b7029f42adb0fbc8d4",
+    "src/Sigmie.php": "083a6ae974946566a845ea3bd5a11382f6e7b6aa9c657a16970d34587c1147d9",
+    "tests/AnalyticsTest.php": "b9fb33ce12a09ec321b63c0d2094ff85074f718eba4104a3193e6cdca58bb170",
+    "tests/FacetParserTest.php": "35c48cd884f3ef0b2b92aa6b7e057c2fef24b38a5ca21abc561960896c02a036",
+    "tests/FacetsTest.php": "d2a81b8ea7929d50fd6c320185e167afb0251e231c177c9979977d25d09a2bcd",
+    "tests/IndexAddressedTest.php": "d0ccb4bdd25fb39f9becf999387df6334cbe07c9aa68be5a50fc346972088af7",
+    "tests/IndexUpdateTest.php": "b8d20ea34ddc6fef8534ddc5375bc5df5cd5d7690169c0d7da7c5282d4d74697",
+    "tests/SearchCorrectnessTest.php": "59c0038d41d0a214a63414526f8fba2a1f224e141a22dbaa7398f98a5d7f384e"
+  }
+}

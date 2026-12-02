@@ -15,7 +15,7 @@ All input documents in a merge pass schema validation before the first provider 
 
 Register a `CollectionHook` with `Client::with_collection_hook` or `Collection::with_hook`. Active hooks receive one before and after callback per successful nonempty write. They process documents after embeddings and before each bulk write. Rebuild hooks receive the public alias. A failure in the after callback returns the confirmed writes in `Error::BulkInterrupted`. Use `without_hooks` to skip callbacks on that collection.
 
-The PHP oracle in `validation.php` runs the upstream document processor and records JSON inputs, mapping definitions and validation messages. The Rust suite replays the cases through both the public validator and collection. The live tests use a deterministic embedding provider and disposable, uniquely named indices. Each run deletes the exact indices it creates.
+The [collection validation producer](validation.php) runs the upstream document processor and records JSON inputs, mapping definitions, and validation messages. See [PHP capture and replay](../README.md) for the reference checkout. The Rust suite replays the cases through both the public validator and collection. The live tests use a deterministic embedding provider and disposable, uniquely named indices. Each run deletes the exact indices it creates.
 
 ```bash
 php parity/collection/validation.php ../sigmie | cmp - parity/collection/validation.json
@@ -51,3 +51,5 @@ The [in-memory case map](memory.tsv) links the PHP tests to `cargo test --offlin
 Collection reads page through an engine snapshot. `with_page_size` controls the number of hits requested for `all` and `take`. Partial bulk failures carry ordered item results, including the IDs and physical indices of successful writes.
 
 `Field::date_for_write` converts a typed timestamp using its mapped format. For 250 milliseconds before the Unix epoch, PHP and Rust emit `"-0.250000"` for `epoch_second` and `-250` for `epoch_millis`. Elasticsearch 9.1.3 accepts both. OpenSearch 3.2.0 rejects the negative fractional second with HTTP 400 and accepts the millisecond value.
+
+The memory suite also tests numeric-key reindexing in `merge` and key preservation in `merge_named`.

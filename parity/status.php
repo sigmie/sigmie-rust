@@ -2,15 +2,16 @@
 
 declare(strict_types=1);
 
-// Count distinct PHPUnit case IDs, including named and numbered data sets.
+$mode = $argv[1] ?? '';
+if (!in_array($mode, ['', '--open', '--check'], true)) {
+    fwrite(STDERR, "Usage: php parity/status.php [--open|--check]\n");
+    exit(2);
+}
+
 $inventory = file(__DIR__.'/phpunit-cases.txt', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
 $cases = array_fill_keys($inventory, 'no mapping');
 $rank = ['no mapping' => 0, 'language-specific' => 1, 'partial' => 2, 'mapped' => 3];
-$record = static function (string $id, string $state) use (&$cases, $rank): void {
-    if (isset($cases[$id]) && $rank[$state] > $rank[$cases[$id]]) {
-        $cases[$id] = $state;
-    }
-};
+$references = [];
 
 foreach (glob(__DIR__.'/*/*.tsv') as $path) {
     $rows = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
@@ -18,53 +19,104 @@ foreach (glob(__DIR__.'/*/*.tsv') as $path) {
     if ($header[0] !== 'php_case') {
         continue;
     }
-    $status = array_search('status', $header, true);
-    foreach ($rows as $row) {
+
+    foreach ($rows as $offset => $row) {
+        $location = substr($path, strlen(__DIR__) + 1).':'.($offset + 2);
         $cells = explode("\t", $row);
-        $classification = $status === false ? 'verified' : $cells[$status];
-        if (in_array('rust_equivalent', $header, true)) { $classification = 'php-only'; }
+        if (count($cells) !== count($header)) {
+            throw new UnexpectedValueException("$location has the wrong number of columns.");
+        }
+        $entry = array_combine($header, $cells);
+        $id = $entry['php_case'];
+        if (!isset($cases[$id])) {
+            throw new UnexpectedValueException("$location references unknown PHPUnit case $id.");
+        }
+
+        $classification = $entry['status'] ?? (isset($entry['rust_equivalent']) ? 'php-only' : 'verified');
         $state = match ($classification) {
             'verified', 'covered', 'mapped' => 'mapped',
             'partial', 'definition-replayed' => 'partial',
             'adapter', 'php-only', 'php-specific' => 'language-specific',
-            default => 'no mapping',
+            default => throw new UnexpectedValueException("$location has unknown status $classification."),
         };
-        $record($cells[0], $state);
-    }
-}
-
-$tests = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__).'/tests'));
-foreach ($tests as $file) {
-    if ($file->getExtension() !== 'rs') {
-        continue;
-    }
-    foreach (file($file->getPathname(), FILE_IGNORE_NEW_LINES) as $line) {
-        if (preg_match('/^\s*\/\/ (?:PHP )?(\w+Test::.+)$/', $line, $match)) {
-            $record(trim($match[1]), 'mapped');
+        $previous = $cases[$id];
+        if ($previous !== 'no mapping' && ($previous === 'language-specific') !== ($state === 'language-specific')) {
+            throw new UnexpectedValueException("$location classifies $id as $state, conflicting with $previous.");
+        }
+        $checks = $entry['rust_test'] ?? $entry['rust_case'] ?? '';
+        if (in_array($checks, ['', '-', 'none'], true)) {
+            if ($state !== 'language-specific') {
+                throw new UnexpectedValueException("$location requires a runnable Rust check for $id.");
+            }
+        } else {
+            foreach (explode(' + ', $checks) as $check) {
+                if (!preg_match('/\A\w+(?:::\w+)+\z/', $check)) {
+                    throw new UnexpectedValueException("$location has invalid Rust check $check.");
+                }
+                $references[$check] ??= $location;
+            }
+        }
+        if ($rank[$state] > $rank[$cases[$id]]) {
+            $cases[$id] = $state;
         }
     }
 }
 
-// These two early suites record their case IDs in Markdown.
-$class = null;
-foreach (file(__DIR__.'/engine/README.md', FILE_IGNORE_NEW_LINES) as $line) {
-    if (str_starts_with($line, '#')) {
-        $class = preg_match('/^### (\w+Test)$/', $line, $match) ? $match[1] : null;
-    } elseif ($class && preg_match('/^- `(\w+)`$/', $line, $match)) {
-        $record($class.'::'.$match[1], 'mapped');
+if ($mode === '--check') {
+    // Let Cargo resolve the test targets and libtest report their registered names.
+    $process = proc_open(
+        ['cargo', 'test', '--offline', '--tests', '--no-run', '--message-format=json'],
+        [STDIN, ['pipe', 'w'], STDERR],
+        $pipes,
+        dirname(__DIR__),
+    );
+    if (!is_resource($process)) {
+        throw new RuntimeException('Could not start Cargo.');
     }
-}
-foreach (file(__DIR__.'/semantic/README.md', FILE_IGNORE_NEW_LINES) as $line) {
-    if (preg_match('/^\| `(\w+Test)\.php` \| (.+) \|$/', $line, $match)) {
-        preg_match_all('/`(\w+)`/', $match[2], $methods);
-        foreach ($methods[1] as $method) {
-            $record($match[1].'::'.$method, 'mapped');
+
+    $targets = [];
+    while (($line = fgets($pipes[1])) !== false) {
+        $event = json_decode($line, true, flags: JSON_THROW_ON_ERROR);
+        if ($event['reason'] === 'compiler-message') {
+            fwrite(STDERR, $event['message']['rendered'] ?? '');
+        }
+        if ($event['reason'] !== 'compiler-artifact' || empty($event['profile']['test']) || !$event['executable']) {
+            continue;
+        }
+        $target = in_array('test', $event['target']['kind'], true) ? $event['target']['name'] : 'lib';
+        $targets[$target] = $event['executable'];
+    }
+    fclose($pipes[1]);
+    if (proc_close($process) !== 0 || !$targets) {
+        throw new RuntimeException('Cargo could not build the parity test targets.');
+    }
+
+    $registered = [];
+    foreach ($targets as $target => $executable) {
+        $listing = [];
+        exec(escapeshellarg($executable).' --list --format terse', $listing, $result);
+        if ($result !== 0) {
+            throw new RuntimeException("Could not list tests for $target.");
+        }
+        foreach ($listing as $line) {
+            if (str_ends_with($line, ': test')) {
+                $registered[$target.'::'.substr($line, 0, -6)] = true;
+            }
         }
     }
+    $unknown = array_diff_key($references, $registered);
+    foreach ($unknown as $check => $location) {
+        fwrite(STDERR, "$location references unknown Rust test $check.\n");
+    }
+    if ($unknown) {
+        exit(1);
+    }
+    printf("Verified %d distinct Rust test references across %d PHPUnit IDs.\n", count($references), count($cases));
+    exit;
 }
 
 ksort($cases);
-if (($argv[1] ?? '') === '--open') {
+if ($mode === '--open') {
     foreach ($cases as $id => $state) {
         if ($state !== 'mapped') {
             echo "$state\t$id\n";
@@ -72,6 +124,7 @@ if (($argv[1] ?? '') === '--open') {
     }
     exit;
 }
+
 $groups = [];
 foreach ($cases as $id => $state) {
     $class = explode('::', $id, 2)[0];

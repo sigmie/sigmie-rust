@@ -1,5 +1,4 @@
 <?php
-// Run: php parity/semantic/dump.php /home/nico/sigmie > parity/semantic/queries.json
 declare(strict_types=1);
 
 require $argv[1].'/vendor/autoload.php';

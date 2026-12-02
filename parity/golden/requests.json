@@ -219,12 +219,12 @@
                 "tokenizer": "standard",
                 "char_filter": [],
                 "filter": [
-                    "lowercase_m8kmzrey"
+                    "lowercase_fixture"
                 ]
             }
         },
         "filter": {
-            "lowercase_m8kmzrey": {
+            "lowercase_fixture": {
                 "type": "lowercase"
             }
         },

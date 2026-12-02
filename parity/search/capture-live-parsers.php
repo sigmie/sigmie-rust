@@ -288,8 +288,7 @@ $parsed = [];
 $limit = $argv[4] ?? '';
 // Replay the same upstream methods when refreshing the search correctness fixture.
 if (($argv[5] ?? '') === 'search-correctness' && $limit === '') {
-    $fixture = json_decode(file_get_contents(__DIR__.'/correctness-parsers.json'), true, flags: JSON_THROW_ON_ERROR);
-    $cases = array_unique(array_column($fixture['calls'], 'case'));
+    $cases = file(__DIR__.'/correctness-parser-cases.txt', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
     $limit = '~\A(?:'.implode('|', array_map(fn (string $id): string => preg_quote($id, '~'), $cases)).')\z~';
 }
 $result = new TestResult;

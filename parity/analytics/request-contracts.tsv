@@ -1,0 +1,6 @@
+contract	rust_test	status	detail
+AnalyticsRequest::KEYS/WIDGETS/INTERVAL_PATTERN	analytics::analytics_request_matches_php_contract	verified	-
+contract:widget:*	analytics::analytics_request_matches_php_contract	verified	-
+contract:normalization/fingerprint/dates/bounds	analytics::analytics_request_matches_php_contract	verified	-
+contract:runtime-precision		scope	Rust uses the default PHP precision and serialize_precision settings.
+contract:numeric-unknown-structured-keys		difference	Both reject unknown keys. Rust lists them lexically, PHP can order numeric keys by value.
