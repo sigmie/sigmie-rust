@@ -689,6 +689,21 @@ fn page_and_price_facet_responses() {
 }
 
 #[test]
+fn selecting_a_page_replaces_a_cursor_and_checks_offset_overflow() {
+    let properties = Properties::default();
+    let mut search = Search::new(&properties);
+    search.after(vec![json!("last")]);
+
+    let request = search.page(3, 5).unwrap().make_search().unwrap();
+    assert_eq!(request["from"], 10);
+    assert_eq!(request["size"], 5);
+    assert!(request.get("search_after").is_none());
+    assert!(search.page(0, 5).is_err());
+    assert!(search.page(usize::MAX, 5).is_err());
+    assert_eq!(search.make_search().unwrap(), request);
+}
+
+#[test]
 // PHP SearchCorrectnessTest::test_group_hits_format_html_highlights
 // PHP MappingsAddressedTest::test_html_keeps_highlight_around_plain_text
 fn html_highlight_keeps_original_tags() {
@@ -916,6 +931,12 @@ fn stored_hybrid_template_parameters_and_source() {
         params["_sigmie_embedding_dimensions"],
         json!({"_embeddings_東京":{"128":true}})
     );
+    let params = SearchTemplate::params(json!({
+        "query_string":"\0 STRASSE\u{2003}", "_embeddings_path":"İ ΟΣ"
+    }))
+    .unwrap();
+    assert_eq!(params["_sigmie_boolean_field"], json!({"73747261737365":true}));
+    assert_eq!(params["_sigmie_lowercase"]["_embeddings_path"], "i οσ");
 }
 
 #[path = "search/aggregation.rs"]

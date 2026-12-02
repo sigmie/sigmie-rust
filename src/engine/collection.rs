@@ -2,10 +2,11 @@ mod patch;
 mod write;
 
 use crate::{
+    Provider, ProviderRegistry,
     search::Properties,
     semantic::{EmbeddingProvider, SemanticField},
 };
-use std::{collections::HashMap, num::NonZeroUsize, ops::ControlFlow, sync::Arc};
+use std::{collections::HashSet, future::Future, num::NonZeroUsize, ops::ControlFlow, pin::Pin, sync::Arc};
 
 use serde_json::{Value, json};
 
@@ -33,12 +34,17 @@ impl Refresh {
 
 pub struct HookContext<'a> {
     pub index: &'a str,
+    /// Shares the collection's connection. Collections opened here start without hooks.
     pub client: &'a Client,
     pub properties: &'a Properties,
-    pub providers: &'a HashMap<String, Arc<dyn EmbeddingProvider>>,
+    /// Providers configured for the current batch. Resolve by capability when a name has both.
+    pub providers: &'a ProviderRegistry,
 }
 
-/// Batch hooks run in registration order. A failed write skips the after phase.
+pub type HookFuture<'a> = Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
+
+/// Batch hooks run in registration order. Override the async methods to await I/O.
+/// Their defaults call the synchronous methods. A failed write skips the after phase.
 pub trait CollectionHook: Send + Sync {
     fn should_run(&self, _properties: &Properties) -> bool {
         true
@@ -51,6 +57,22 @@ pub trait CollectionHook: Send + Sync {
     }
     fn after_batch(&self, _documents: &[Document], _context: &HookContext<'_>) -> Result<(), Error> {
         Ok(())
+    }
+
+    fn before_batch_async<'a>(&'a self, context: &'a HookContext<'_>) -> HookFuture<'a> {
+        Box::pin(async move { self.before_batch(context) })
+    }
+
+    fn process_batch_async<'a>(
+        &'a self,
+        documents: &'a mut Vec<Document>,
+        context: &'a HookContext<'_>,
+    ) -> HookFuture<'a> {
+        Box::pin(async move { self.process_batch(documents, context) })
+    }
+
+    fn after_batch_async<'a>(&'a self, documents: &'a [Document], context: &'a HookContext<'_>) -> HookFuture<'a> {
+        Box::pin(async move { self.after_batch(documents, context) })
     }
 }
 
@@ -66,7 +88,7 @@ pub struct Collection {
     page_size: NonZeroUsize,
     properties: Properties,
     semantic_fields: Vec<SemanticField>,
-    providers: HashMap<String, Arc<dyn EmbeddingProvider>>,
+    providers: ProviderRegistry,
     generate_embeddings: bool,
     hooks: Vec<Arc<dyn CollectionHook>>,
     hook_index: Option<String>,
@@ -79,8 +101,10 @@ impl Client {
     }
 
     pub fn collection(&self, index: impl Into<String>) -> Collection {
+        let mut client = self.clone();
+        let hooks = std::mem::take(&mut client.collection_hooks);
         Collection {
-            client: self.clone(),
+            client,
             index: index.into(),
             refresh: Refresh::None,
             require_alias: false,
@@ -89,9 +113,9 @@ impl Client {
             page_size: NonZeroUsize::new(500).unwrap(),
             properties: Properties::default(),
             semantic_fields: Vec::new(),
-            providers: HashMap::new(),
+            providers: ProviderRegistry::default(),
             generate_embeddings: true,
-            hooks: self.collection_hooks.clone(),
+            hooks,
             hook_index: None,
         }
     }
@@ -108,8 +132,12 @@ impl Collection {
         self
     }
 
-    pub(super) fn with_hook_index(mut self, index: &str) -> Self {
-        self.hook_index = Some(index.into());
+    pub(super) fn for_rebuild(mut self, client: &Client, pending: String, alias: &str) -> Self {
+        self.client = client.clone();
+        self.client.collection_hooks.clear();
+        self.index = pending;
+        self.hook_index = Some(alias.into());
+        self.require_alias = true;
         self
     }
 
@@ -122,7 +150,7 @@ impl Collection {
         }
     }
 
-    fn begin_hooks(&self) -> Result<Vec<&dyn CollectionHook>, Error> {
+    async fn begin_hooks(&self, context: &HookContext<'_>) -> Result<Vec<&dyn CollectionHook>, Error> {
         let hooks: Vec<_> = self
             .hooks
             .iter()
@@ -130,7 +158,7 @@ impl Collection {
             .map(Arc::as_ref)
             .collect();
         for hook in &hooks {
-            hook.before_batch(&self.hook_context())?;
+            hook.before_batch_async(context).await?;
         }
         Ok(hooks)
     }
@@ -179,7 +207,12 @@ impl Collection {
     }
 
     pub fn with_embedding_provider(mut self, name: impl Into<String>, provider: Arc<dyn EmbeddingProvider>) -> Self {
-        self.providers.insert(name.into(), provider);
+        self.providers.insert(name.into(), Provider::Embeddings(provider));
+        self
+    }
+
+    pub(crate) fn with_providers(mut self, providers: &ProviderRegistry) -> Self {
+        self.providers.overlay(providers);
         self
     }
 
@@ -301,6 +334,23 @@ impl Collection {
         })
         .await?;
         Ok(documents)
+    }
+
+    /// Materialize documents by ID. Return an ordered list when IDs are missing or repeated.
+    pub async fn to_array(&self) -> Result<crate::collection::Collection<Document>, Error> {
+        let documents = self.all().await?;
+        let mut ids = HashSet::new();
+        if documents
+            .iter()
+            .all(|doc| doc.id.as_deref().is_some_and(|id| ids.insert(id)))
+        {
+            return Ok(crate::collection::Collection::from_entries(
+                documents
+                    .into_iter()
+                    .map(|doc| (doc.id.clone().expect("checked document ID"), doc)),
+            ));
+        }
+        Ok(documents.into_iter().collect())
     }
 
     /// A positive limit reads the first documents. A negative limit reads the last.

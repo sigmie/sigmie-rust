@@ -83,6 +83,46 @@ async fn test_direct_search_and_multi_search_reject_partial_hits() {
 }
 
 #[tokio::test]
+async fn analytics_execution_keeps_php_search_completeness_and_diagnostics() {
+    use sigmie::{analytics::Dashboard, search::MultiSearch};
+
+    let oracle: Value = serde_json::from_str(include_str!("../../parity/analytics/windows.json")).unwrap();
+    for (case, expected) in oracle["status"].as_object().unwrap() {
+        let payload = &expected["payload"];
+        let direct = payload.to_string();
+        let batch = json!({"responses":[payload]}).to_string();
+        let (client, server) = fixture(Engine::Elasticsearch, &[(200, &direct), (200, &direct), (200, &batch)]);
+        let dashboard = Dashboard::default();
+        let mut multi = MultiSearch::new();
+        multi.new_analytics("orders", "dashboard", |_| {});
+
+        let combined = dashboard.execute_with_hits(&client, "orders").await;
+        if expected["dashboard"].is_null() {
+            let result = combined.as_ref().unwrap();
+            assert_eq!(result["hits"], payload["hits"]);
+            assert_eq!(result["took"], payload["took"]);
+            assert_eq!(result["timed_out"], expected["formatted"]);
+        }
+        let outcomes = [
+            ("dashboard", combined.map(|_| ())),
+            ("search", client.search("orders", &json!({"size":1})).await.map(|_| ())),
+            ("batch", multi.execute(&client).await.map(|_| ())),
+        ];
+        for (path, result) in outcomes {
+            match result {
+                Ok(()) => assert!(expected[path].is_null(), "{case} {path}: expected an error"),
+                Err(Error::Engine(error)) => {
+                    assert_eq!(json!(error.status), expected[path], "{case} {path}");
+                    assert_eq!(&error.payload, payload, "{case} {path}");
+                }
+                Err(error) => panic!("{case} {path}: {error}"),
+            }
+        }
+        server.join().unwrap();
+    }
+}
+
+#[tokio::test]
 async fn analytics_batch_keeps_widget_results_and_raw_rows() {
     use sigmie::analytics::{Table, Widget};
     use sigmie::search::MultiSearch;
@@ -123,6 +163,7 @@ async fn analytics_batch_keeps_widget_results_and_raw_rows() {
     let reformatted = batch.format_response(Engine::Elasticsearch, &raw).unwrap();
     assert_eq!(result, reformatted);
     for output in [result, reformatted] {
+        assert!(output.entries().iter().all(|entry| entry.context().is_none()));
         assert_eq!(
             output.entries()[0].value()["orders"]["rows"][0]["document"],
             first["_source"]
@@ -180,6 +221,7 @@ async fn batch_custom_formatters_receive_their_slices_and_keep_raw_hits() {
     let next = batch.format_response(Engine::Elasticsearch, &replaced).unwrap();
     let actual = batch.execute(&client).await.unwrap();
     let php = batch.format_php_response(Engine::Elasticsearch, &replaced).unwrap();
+    assert!(php.entries().iter().all(|entry| entry.context().is_none()));
     assert_eq!(next.hits(), actual.hits());
     assert_eq!(actual, next);
     assert_eq!(first.entries()[1].hits()[0]["_id"], "old");
@@ -222,4 +264,93 @@ async fn batch_custom_formatters_receive_their_slices_and_keep_raw_hits() {
     );
     let extra_slot = json!({"responses":[{},{},{},{},{}]});
     assert!(batch.format_response(Engine::Elasticsearch, &extra_slot).is_err());
+}
+
+#[tokio::test]
+async fn batch_search_contexts_survive_execution_and_both_replay_formats() {
+    use sigmie::SigmieIndex;
+    use sigmie::search::{Field, MultiSearch, Properties};
+    use sigmie::semantic::{SemanticField, SemanticInput, SemanticQuery, VectorField};
+
+    let response = json!({"responses":[
+        {"hits":{"hits":[{"_id":"first"}]}},
+        {"hits":{"hits":[{"_id":"second"}]}},
+        {"aggregations":{}},
+        {"hits":{"hits":[{"_id":"third"}]}},
+        {"hits":{"hits":[{"_id":"fourth"}]}}
+    ]});
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200, &response.to_string())]);
+    let properties = Properties::new([
+        Field::new("title", "text"),
+        Field::new("genre", "keyword").disjunctive(),
+    ]);
+    let index = SigmieIndex::new(client, "books", properties)
+        .unwrap()
+        .with_semantic_fields([SemanticField::new("title", [VectorField::accuracy(1, 2).unwrap()])]);
+    let mut batch = MultiSearch::new();
+    let mut keyword = index.search_request();
+    keyword.query("atlas").size = 2;
+    batch.add(index.name(), "keyword", keyword.clone());
+    keyword.query("guide").offset(3).size = 5;
+
+    let mut inputs = [SemanticQuery::new(SemanticInput::Vector(vec![1., 0.]))];
+    let atlas = index
+        .prepare_semantic_search(&inputs, |search, _| {
+            search.query("volumes").offset(6).size = 3;
+            search.facets = "genre".into();
+            search.selection = "genre:fiction".into();
+        })
+        .await
+        .unwrap();
+    inputs[0].input = SemanticInput::Vector(vec![0., 1.]);
+    let guide = index
+        .prepare_semantic_search(&inputs, |search, _| {
+            search.query("manuals").offset(12).size = 4;
+        })
+        .await
+        .unwrap();
+    batch
+        .semantic(index.name(), "semantic", atlas)
+        .add(index.name(), "keyword", keyword)
+        .semantic(index.name(), "semantic", guide);
+
+    let executed = batch.execute(index.client()).await.unwrap();
+    let captured = batch.format_response(Engine::Elasticsearch, &response).unwrap();
+    let php = batch.format_php_response(Engine::Elasticsearch, &response).unwrap();
+    assert_eq!(executed, captured);
+    assert_eq!(executed, php);
+    let entries = executed.entries();
+    assert_eq!(entries.len(), 4);
+    for (entry, (text, size, from, id)) in entries.iter().zip([
+        ("atlas", 2, 0, "first"),
+        ("volumes", 3, 6, "second"),
+        ("guide", 5, 3, "third"),
+        ("manuals", 4, 12, "fourth"),
+    ]) {
+        let context = entry.context().unwrap();
+        assert_eq!(context.queries.last().unwrap().text, text);
+        assert_eq!((context.size, context.from), (size, from));
+        assert_eq!(entry.hits()[0]["_id"], id);
+    }
+    assert_eq!(entries[0].context().unwrap().queries.len(), 1);
+    assert_eq!(entries[1].context().unwrap().facet_fields, ["genre"]);
+    assert_eq!(entries[1].context().unwrap().facet_filter, "(genre:fiction)");
+    assert_eq!(entries[2].context().unwrap().queries.len(), 2);
+    for index in [0, 2] {
+        assert!(entries[index].context().unwrap().semantic_queries.is_empty());
+        assert_eq!(entries[index].value()["semantic"], false);
+    }
+    for (index, vector) in [(1, vec![1., 0.]), (3, vec![0., 1.])] {
+        assert_eq!(
+            entries[index].context().unwrap().semantic_queries[0].input,
+            SemanticInput::Vector(vector)
+        );
+        assert_eq!(entries[index].value()["semantic"], true);
+    }
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].line, "POST /_msearch HTTP/1.1");
+    let slots = requests[0].ndjson();
+    assert_eq!(slots.len(), 10);
+    assert_eq!(slots[3]["knn"][0]["query_vector"], json!([1., 0.]));
+    assert_eq!(slots[9]["knn"][0]["query_vector"], json!([0., 1.]));
 }

@@ -1,0 +1,87 @@
+[
+    {
+        "source": {
+            "title": "Café / 📚",
+            "sections": [
+                {
+                    "path": "/guide/α",
+                    "heading": "Über",
+                    "rank": 3.0
+                }
+            ],
+            "score": -0.0,
+            "whole": 1.0e+17,
+            "separator": "\u2028",
+            "café/α": null
+        },
+        "fields": [],
+        "context": "{\"title\":\"Caf\\u00e9 \\/ \\ud83d\\udcda\",\"sections\":[{\"path\":\"\\/guide\\/\\u03b1\",\"heading\":\"\\u00dcber\",\"rank\":3}],\"score\":-0,\"whole\":1.0e+17,\"separator\":\"\\u2028\",\"caf\\u00e9\\/\\u03b1\":null}"
+    },
+    {
+        "source": {
+            "title": "Café / 📚",
+            "sections": [
+                {
+                    "path": "/guide/α",
+                    "heading": "Über",
+                    "rank": 3.0
+                }
+            ],
+            "score": -0.0,
+            "whole": 1.0e+17,
+            "separator": "\u2028",
+            "café/α": null
+        },
+        "fields": [
+            "café/α",
+            "sections.path",
+            "title",
+            "missing",
+            "whole"
+        ],
+        "context": "{\"caf\\u00e9\\/\\u03b1\":null,\"sections.path\":\"\\/guide\\/\\u03b1\",\"title\":\"Caf\\u00e9 \\/ \\ud83d\\udcda\",\"whole\":1.0e+17}"
+    },
+    {
+        "source": {
+            "title": "Café / 📚",
+            "sections": [
+                {
+                    "path": "/guide/α",
+                    "heading": "Über",
+                    "rank": 3.0
+                }
+            ],
+            "score": -0.0,
+            "whole": 1.0e+17,
+            "separator": "\u2028",
+            "café/α": null
+        },
+        "fields": [
+            "missing"
+        ],
+        "context": "{}"
+    },
+    {
+        "source": {},
+        "fields": [],
+        "context": "{}"
+    },
+    {
+        "source": [
+            "first",
+            "second"
+        ],
+        "fields": [],
+        "context": "{\"0\":\"first\",\"1\":\"second\"}"
+    },
+    {
+        "source": null,
+        "fields": [],
+        "context": "{}"
+    },
+    {
+        "source": "scalar",
+        "fields": [],
+        "context": "{\"0\":\"scalar\"}"
+    }
+]

@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
 use super::{
-    Collection, CollectionHook,
+    Collection, CollectionHook, HookContext,
     patch::{Snapshot, merge_source},
 };
 use crate::source::document_values;
@@ -22,14 +22,15 @@ impl Collection {
     }
 
     async fn store(&self, mut document: Document, replace: bool) -> Result<Document, Error> {
-        let hooks = self.begin_hooks()?;
+        let context = self.hook_context();
+        let hooks = self.begin_hooks(&context).await?;
         self.validate(&document)?;
         self.combos(&mut document.source, false, None);
         self.embed(std::slice::from_mut(&mut document.source), &[None]).await?;
         if !hooks.is_empty() {
             let mut docs = vec![document];
             for hook in &hooks {
-                hook.process_batch(&mut docs, &self.hook_context())?;
+                hook.process_batch_async(&mut docs, &context).await?;
                 if docs.is_empty() {
                     return Err(Error::InvalidInput("single document hook returned no documents"));
                 }
@@ -52,7 +53,7 @@ impl Collection {
         document.id = item.id.clone().or(document.id);
         document.index = item.index.clone();
         for hook in hooks {
-            if let Err(error) = hook.after_batch(std::slice::from_ref(&document), &self.hook_context()) {
+            if let Err(error) = hook.after_batch_async(std::slice::from_ref(&document), &context).await {
                 return Err(response.interrupted(error));
             }
         }
@@ -102,7 +103,7 @@ impl Collection {
         }
         for field in &self.semantic_fields {
             if self.generate_embeddings
-                && !self.providers.is_empty()
+                && self.providers.embeddings().next().is_some()
                 && field
                     .vectors
                     .iter()
@@ -181,14 +182,13 @@ impl Collection {
     }
 
     async fn embed(&self, sources: &mut [Value], patches: &[Option<EmbeddingPatch<'_>>]) -> Result<(), Error> {
-        if !self.generate_embeddings || self.providers.is_empty() || self.semantic_fields.is_empty() {
+        if !self.generate_embeddings || self.semantic_fields.is_empty() {
             return Ok(());
         }
-        let providers = self
-            .providers
-            .iter()
-            .map(|(key, provider)| (key.clone(), provider.as_ref()))
-            .collect();
+        let providers: HashMap<_, _> = self.providers.embeddings().collect();
+        if providers.is_empty() {
+            return Ok(());
+        }
         let schema = (!self.properties.0.is_empty()).then_some(&self.properties);
         embed_prepared(sources, &self.semantic_fields, &providers, patches, schema)
             .await
@@ -202,7 +202,8 @@ impl Collection {
         if documents.is_empty() {
             return Ok(result);
         }
-        let hooks = self.begin_hooks()?;
+        let context = self.hook_context();
+        let hooks = self.begin_hooks(&context).await?;
         let mut written = Vec::new();
         let mut reads = Vec::with_capacity(documents.len());
         let mut contextual = HashSet::new();
@@ -224,7 +225,13 @@ impl Collection {
                 && !seen.insert(id)
             {
                 let batch = self
-                    .write_batch(&documents[start..pos], &reads[start..pos], &hooks, &mut written)
+                    .write_batch(
+                        &documents[start..pos],
+                        &reads[start..pos],
+                        &context,
+                        &hooks,
+                        &mut written,
+                    )
                     .await;
                 append_batch(&mut result, batch)?;
                 seen.clear();
@@ -233,11 +240,11 @@ impl Collection {
             }
         }
         let batch = self
-            .write_batch(&documents[start..], &reads[start..], &hooks, &mut written)
+            .write_batch(&documents[start..], &reads[start..], &context, &hooks, &mut written)
             .await;
         append_batch(&mut result, batch)?;
         for hook in hooks {
-            if let Err(error) = hook.after_batch(&written, &self.hook_context()) {
+            if let Err(error) = hook.after_batch_async(&written, &context).await {
                 return Err(result.interrupted(error));
             }
         }
@@ -248,6 +255,7 @@ impl Collection {
         &self,
         docs: &[Document],
         reads: &[Option<&str>],
+        context: &HookContext<'_>,
         hooks: &[&dyn CollectionHook],
         written: &mut Vec<Document>,
     ) -> Result<BulkResponse, Error> {
@@ -297,7 +305,7 @@ impl Collection {
             })
             .collect();
         for hook in hooks {
-            hook.process_batch(&mut prepared, &self.hook_context())?;
+            hook.process_batch_async(&mut prepared, context).await?;
         }
 
         let start = written.len();

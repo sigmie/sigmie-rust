@@ -22,15 +22,15 @@ AnalyticsRequestTest::it_rejects_invalid_request_contracts#2	analytics::analytic
 AnalyticsRequestTest::it_rejects_invalid_request_contracts#3	analytics::analytics_request_matches_php_contract	verified	-
 AnalyticsRequestTest::it_rejects_invalid_request_contracts#4	analytics::analytics_request_matches_php_contract	verified	-
 AnalyticsRequestTest::it_rejects_invalid_request_contracts#5	analytics::analytics_request_matches_php_contract	verified	-
-AnalyticsRequestTest::it_rejects_invalid_request_contracts#6		php-only	PHP distinguishes native stdClass objects from associative arrays
+AnalyticsRequestTest::it_rejects_invalid_request_contracts#6	analytics::analytics_request_matches_php_contract	verified	Rust rejects a JSON object in scalar filters with the same error.
 AnalyticsRequestTest::it_rejects_invalid_request_contracts#7	analytics::analytics_request_matches_php_contract	verified	-
 AnalyticsRequestTest::it_rejects_invalid_request_contracts#8	analytics::analytics_request_matches_php_contract	verified	-
 AnalyticsRequestTest::it_rejects_invalid_request_contracts#9	analytics::analytics_request_matches_php_contract	verified	-
 AnalyticsRequestTest::it_rejects_invalid_request_contracts#10	analytics::analytics_request_matches_php_contract	verified	-
 AnalyticsRequestTest::it_rejects_invalid_request_contracts#11		php-only	JSON cannot represent native PHP non-finite floats
-AnalyticsRequestTest::it_rejects_invalid_request_contracts#12		php-only	PHP distinguishes native stdClass objects from associative arrays
+AnalyticsRequestTest::it_rejects_invalid_request_contracts#12	analytics::analytics_request_matches_php_contract	adapter	PHP rejects native stdClass. Rust reads the JSON object and rejects its missing metric.
 AnalyticsRequestTest::it_rejects_invalid_request_contracts#13	analytics::analytics_request_matches_php_contract	verified	-
-AnalyticsRequestTest::it_rejects_invalid_request_contracts#14		php-only	PHP distinguishes native stdClass objects from associative arrays
+AnalyticsRequestTest::it_rejects_invalid_request_contracts#14	analytics::analytics_request_matches_php_contract	adapter	Rust rejects the JSON object as a non-list fields argument.
 AnalyticsRequestTest::it_rejects_invalid_request_contracts#15	analytics::analytics_request_matches_php_contract	verified	-
 AnalyticsRequestTest::it_rejects_invalid_request_contracts#16	analytics::analytics_request_matches_php_contract	verified	-
 AnalyticsRequestTest::it_rejects_invalid_request_contracts#17	analytics::analytics_request_matches_php_contract	verified	-

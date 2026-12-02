@@ -4,13 +4,14 @@ mod dashboard;
 mod grouped_trend;
 pub use grouped_trend::GroupedTrend;
 mod grouped_metrics;
+use crate::php_json;
 use crate::search::aggregation::{date_format, date_string};
 pub use breakdown::{Breakdown, Direction, MultiBreakdown};
 pub use dashboard::{Dashboard, Widget};
 pub use grouped_metrics::{GroupedMetric, GroupedMetrics};
 mod period;
 mod window;
-pub use window::{AnalyticsWindow, WindowFormat};
+pub use window::{AnalyticsWindow, CustomWindowFormat, WindowFormat};
 mod execute;
 mod recipe;
 mod request;
@@ -237,20 +238,21 @@ pub struct NumericSummary<'a> {
 
 fn percentile_entries(raw: &Value, requested: &[f64]) -> Vec<(String, Value)> {
     let Some(raw) = raw.as_object() else { return vec![] };
+    let label = |percent: f64| php_json::encode(&json!(percent));
     let mut values = std::collections::BTreeMap::new();
     let mut names = vec![];
     for (name, value) in raw {
         if let Ok(number) = name.parse::<f64>()
             && number.is_finite()
         {
-            let name = number.to_string();
+            let name = label(number);
             names.push(name.clone());
             values.insert(name, value);
         }
     }
     requested
         .iter()
-        .map(f64::to_string)
+        .map(|&percent| label(percent))
         .chain(names)
         .filter_map(|name| values.remove(&name).map(|value| (name, value.clone())))
         .collect()
@@ -344,7 +346,7 @@ pub struct Histogram<'a> {
     pub from: &'a str,
     pub to: &'a str,
     pub field: &'a str,
-    pub interval: std::num::NonZeroU32,
+    pub interval: std::num::NonZeroU64,
     pub metric: Option<Metric<'a>>,
 }
 
@@ -400,9 +402,10 @@ impl Histogram<'_> {
 
         let mut rows = Vec::new();
         let mut last_step = None;
+        let width = interval as f64;
         for bucket in buckets {
             let key = bucket["key"].as_f64().ok_or("Expected numeric histogram key")?;
-            let step = (key / f64::from(interval)).round();
+            let step = (key / width).round();
             if let Some(previous) = last_step {
                 let distance: f64 = step - previous;
                 if distance <= 0. {
@@ -412,7 +415,7 @@ impl Histogram<'_> {
                     return Err("Histogram exceeds 100,000 buckets. Use a larger interval.");
                 }
                 for n in 1..distance as usize {
-                    rows.push(json!({"label":(previous+n as f64)*f64::from(interval),"count":0}));
+                    rows.push(json!({"label":(previous+n as f64)*width,"count":0}));
                 }
             }
             rows.push(json!({"label":bucket["key"],"count":bucket["doc_count"].as_u64().unwrap_or(0)}));

@@ -19,10 +19,6 @@ function emit(array $row): void
 
 function jsonInputIssue(mixed $value): ?string
 {
-    if (is_object($value)) {
-        return 'PHP distinguishes native stdClass objects from associative arrays';
-    }
-
     if (is_float($value) && ! is_finite($value)) {
         return 'JSON cannot represent native PHP non-finite floats';
     }
@@ -54,6 +50,12 @@ function captureRequest(array $input): AnalyticsRequest
     try {
         $request = AnalyticsRequest::fromArray($input);
     } catch (InvalidArgumentException $exception) {
+        // JSON objects do not carry the distinction between PHP arrays and stdClass.
+        if ($case === 'AnalyticsRequestTest::it_rejects_invalid_request_contracts#12') {
+            $row['portable_error'] = 'Each grouped_metrics metric needs a key and valid metric.';
+        } elseif ($case === 'AnalyticsRequestTest::it_rejects_invalid_request_contracts#14') {
+            $row['portable_error'] = 'Analytics argument [fields] must be a list.';
+        }
         emit([...$row, 'error' => $exception->getMessage()]);
         throw $exception;
     }

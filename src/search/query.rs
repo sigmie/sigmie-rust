@@ -229,6 +229,7 @@ pub fn boosted(mut clause: Value, weight: f64) -> Result<Value, String> {
             | "regexp"
             | "fuzzy"
             | "match"
+            | "match_bool_prefix"
             | "match_phrase"
             | "match_phrase_prefix"
             | "range" => body

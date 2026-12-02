@@ -27,6 +27,13 @@ physical index during that interval. Keep the synchronous update handle to
 retry interrupted retirement. Persist asynchronous updates using `pack`.
 `rebuilding` finds pending manual rebuilds while their pending alias exists.
 
+An update packed without `owns_update_lock` resumes an existing reindex task.
+Block source writes and refresh the source before starting a full copy. Rust
+checks the completed task's physical indices and the document counts before
+cutover. Terminal failure restores writes when the named source still serves
+its alias and no other update holds the lock. Recovery keeps pre-existing write
+blocks.
+
 Physical generations use a UTC timestamp with microsecond precision. Long and
 mixed-case aliases use PHP's SHA-256 prefix. The process clock allocates unique
 timestamps within a process. The engine rejects a conflicting physical name

@@ -594,7 +594,7 @@ async fn rerank_preserves_explanations_and_scores_and_rejects_duplicate_indexes(
     hits[1]["_matches"] = json!({"title": "best"});
     let rerank = Rerank {
         query: Some("best".into()),
-        top_k: 2,
+        top_k: Some(2),
         ..Default::default()
     };
     let result = rerank.run(&hits, &adapter).await.unwrap();
@@ -624,7 +624,7 @@ async fn rerank_skips_blank_queries_and_zero_top_k_and_clamps_the_limit() {
     for (query, k, count) in [(" \t\u{a0}", 2, 1), ("guide", 0, 0)] {
         let rerank = Rerank {
             query: Some(query.into()),
-            top_k: k,
+            top_k: Some(k),
             ..Default::default()
         };
         assert_eq!(rerank.run(&hits, &adapter).await.unwrap().len(), count);
@@ -632,7 +632,7 @@ async fn rerank_skips_blank_queries_and_zero_top_k_and_clamps_the_limit() {
     assert!(adapter.calls.lock().unwrap().is_empty());
     let rerank = Rerank {
         query: Some("guide".into()),
-        top_k: 5,
+        top_k: Some(5),
         ..Default::default()
     };
     assert_eq!(rerank.run(&hits, &adapter).await.unwrap()[0]["_id"], "only");
@@ -1480,7 +1480,7 @@ async fn noop_embeddings_return_one_placeholder_per_input() {
     let plan = Rerank {
         query: Some("hello".into()),
         fields: vec!["title".into()],
-        top_k: 1,
+        top_k: Some(1),
     };
     let ranked = plan
         .run(&[hit("first", json!({"title":"hello"}))], &NoopReranker)

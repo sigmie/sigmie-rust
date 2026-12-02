@@ -49,6 +49,25 @@ impl ManagedIndex {
         self.client.collection(&self.alias).require_alias()
     }
 
+    /// Analyze text with a named analyzer on this physical generation.
+    pub async fn analyze(&self, text: &str, analyzer: &str) -> Result<Vec<String>, Error> {
+        let response = self
+            .client
+            .analyze(&self.metadata.name, &json!({"analyzer": analyzer, "text": text}))
+            .await?;
+        response["tokens"]
+            .as_array()
+            .ok_or(Error::InvalidResponse("expected an array of analysis tokens"))?
+            .iter()
+            .map(|entry| {
+                entry["token"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or(Error::InvalidResponse("expected a token string"))
+            })
+            .collect()
+    }
+
     /// Delete this generation after checking that its alias still points to it.
     pub async fn delete(self) -> Result<(), Error> {
         let current = self.client.promoted_index(&self.alias, &self.metadata.name).await?;
@@ -374,6 +393,7 @@ pub(super) fn setting_text(value: &Value) -> String {
 pub(super) enum PromotionGuard {
     Rebuild { fill_routing: Option<String> },
     Update,
+    ExternalUpdate { owner: String },
 }
 
 #[derive(Clone)]
@@ -390,13 +410,14 @@ impl Promotion {
     pub(super) fn pending_marker(&self) -> String {
         match &self.guard {
             PromotionGuard::Rebuild { .. } => pending_marker(&self.destination),
-            PromotionGuard::Update => update_lock(&self.sources[0]),
+            PromotionGuard::Update | PromotionGuard::ExternalUpdate { .. } => update_lock(&self.sources[0]),
         }
     }
 
     pub(super) fn owner(&self) -> Option<String> {
-        match self.guard {
+        match &self.guard {
             PromotionGuard::Update => Some(source_marker(&self.destination)),
+            PromotionGuard::ExternalUpdate { owner } => Some(owner.clone()),
             PromotionGuard::Rebuild { .. } => None,
         }
     }

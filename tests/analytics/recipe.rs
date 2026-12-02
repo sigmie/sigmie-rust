@@ -1,3 +1,4 @@
+use crate::analytics_client;
 use serde_json::{Value, json};
 use sigmie::{analytics::QueryRecipe, search::Properties};
 
@@ -49,11 +50,11 @@ fn php_query_recipe_contract() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn bound_recipes_count_distinct_dates() -> Result<(), Box<dyn std::error::Error>> {
-    use sigmie::engine::{Client, Document, Engine, Refresh};
+    use sigmie::engine::{Document, Refresh};
     use sigmie::{SigmieIndex, ai::IndexTools};
-    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?, Engine::Elasticsearch)?;
+    let client = analytics_client()?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();

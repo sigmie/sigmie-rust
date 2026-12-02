@@ -8,8 +8,8 @@ The search port builds native JSON and runs keyword requests through the engine 
 | `parse_filter`, `parse_sort`, `parse_facets` | Parse typed and nested operands, ordering, geo clauses and disjunctive facet selections. |
 | `query`, `aggregation`, `analysis` | Build low-level JSON, register analyzers and normalizers, configure field pipelines, and restore stored analysis settings. |
 | `Search` | Build hit and facet requests, execute a keyword search, format facets, page metadata, highlights and nested matches. |
-| `SearchTemplate` | Build stored keyword and hybrid templates. Set `semantic_fields` to the index vector definitions. Save with `SearchTemplate::save`. The returned handle prepares parameters for render and execution and can retrieve or delete the stored source. |
-| `MultiSearch` | Batch keyword searches and raw JSON, or iterate entries in order using a paged cursor or callback. |
+| `SearchTemplate` | Build stored keyword and hybrid templates. `SigmieIndex::search_template` supplies the index schema, engine, and configured vector definitions. Save with `SearchTemplate::save`. The returned handle renders, executes, retrieves, or deletes the stored template. |
+| `MultiSearch` | Batch keyword, semantic, raw, analytics, and custom entries. Keyword and semantic results retain their search context. Iterate supported entries in order using a paged cursor or callback. |
 
 ## Evidence
 
@@ -41,6 +41,6 @@ Use one engine variable per run. The indexed keyword test creates and deletes a 
 
 The [search contracts](search-cases.tsv), [live parsers](parser-cases.tsv), and [pagination](pagination.tsv) ledgers link the checks for those behaviors. The [response](response-status.tsv) and [ranking and batch](ranking-and-batch-status.tsv) ledgers explain API differences.
 
-Run `php parity/status.php --open` from the repository root for partial, language-specific, and unmapped PHPUnit IDs.
+Run `php parity/status.php --open` from the repository root for partial, adapter, language-specific, and unmapped PHPUnit IDs.
 
 Authored mappings preserve declaration order. Restoring from a `serde_json::Value` uses that value's object iteration order. Generated index metadata identifies the Rust crate version.

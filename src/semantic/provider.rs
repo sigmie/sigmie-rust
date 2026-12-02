@@ -15,14 +15,29 @@ pub type ProviderFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send +
 pub struct EmbedInput {
     pub text: String,
     pub dimensions: Option<usize>,
+    omit_default_dimensions: bool,
 }
 
 impl EmbedInput {
+    /// With `None`, let the adapter choose its default for this operation.
     pub fn new(text: impl Into<String>, dimensions: Option<usize>) -> Self {
         Self {
             text: text.into(),
             dimensions,
+            omit_default_dimensions: false,
         }
+    }
+
+    /// Leave dimensions unspecified even when the adapter supplies a batch default.
+    pub fn without_dimensions(text: impl Into<String>) -> Self {
+        Self {
+            omit_default_dimensions: true,
+            ..Self::new(text, None)
+        }
+    }
+
+    pub fn uses_default_dimensions(&self) -> bool {
+        self.dimensions.is_none() && !self.omit_default_dimensions
     }
 }
 
@@ -145,6 +160,8 @@ impl CohereInput {
 pub enum EmbeddingService {
     OpenAi,
     Voyage,
+    /// Send Voyage inputs without task-specific conditioning.
+    VoyageLegacy,
     Cohere(CohereInput),
     Infinity,
     InfinityClip,
@@ -156,6 +173,7 @@ impl EmbeddingService {
         match self {
             Self::OpenAi => ("https://api.openai.com", "text-embedding-3-small", 60),
             Self::Voyage => ("https://api.voyageai.com", "voyage-2", 60),
+            Self::VoyageLegacy => ("https://api.voyageai.com", "voyage-3", 60),
             Self::Cohere(_) => ("https://api.cohere.ai", "embed-english-v3.0", 60),
             Self::Infinity => ("http://localhost:7997", "BAAI/bge-small-en-v1.5", 60),
             Self::InfinityClip => ("http://localhost:7996", "wkcn/TinyCLIP-ViT-8M-16-Text-3M-YFCC15M", 120),
@@ -230,10 +248,11 @@ impl<T: JsonTransport> HttpEmbeddings<T> {
     fn batch_cost(&self, text: &str, mode: EmbeddingMode) -> usize {
         match self.service {
             EmbeddingService::OpenAi => text.len().min(8192),
-            EmbeddingService::Voyage => {
-                let prefix = match mode {
-                    EmbeddingMode::Document => "Represent the document for retrieval: ",
-                    EmbeddingMode::Query => "Represent the query for retrieving supporting documents: ",
+            EmbeddingService::Voyage | EmbeddingService::VoyageLegacy => {
+                let prefix = match (self.service, mode) {
+                    (EmbeddingService::VoyageLegacy, _) => "",
+                    (_, EmbeddingMode::Document) => "Represent the document for retrieval: ",
+                    (_, EmbeddingMode::Query) => "Represent the query for retrieving supporting documents: ",
                 };
                 let legacy = self.model.ends_with("-2") || self.model == "voyage-large-2-instruct";
                 (text.len() + prefix.len()) * if legacy || !text.is_ascii() { 3 } else { 1 } + 5
@@ -245,7 +264,7 @@ impl<T: JsonTransport> HttpEmbeddings<T> {
     fn token_limit(&self) -> usize {
         match self.service {
             EmbeddingService::OpenAi => 300_000,
-            EmbeddingService::Voyage => match self.model.as_str() {
+            EmbeddingService::Voyage | EmbeddingService::VoyageLegacy => match self.model.as_str() {
                 "voyage-4-lite" | "voyage-3.5-lite" => 1_000_000,
                 "voyage-4" | "voyage-3.5" | "voyage-2" => 320_000,
                 "voyage-4-large"
@@ -269,7 +288,11 @@ impl<T: JsonTransport> HttpEmbeddings<T> {
         single: bool,
         image: bool,
     ) -> Result<Vec<Vec<f64>>> {
-        let input = if single { inputs[0].clone() } else { json!(inputs) };
+        let input = if single && self.service != EmbeddingService::VoyageLegacy {
+            inputs[0].clone()
+        } else {
+            json!(inputs)
+        };
         let mut body = json!({"model": self.model, "input": input});
         let path = match self.service {
             EmbeddingService::OpenAi => {
@@ -288,12 +311,14 @@ impl<T: JsonTransport> HttpEmbeddings<T> {
                 }
                 "/v1/embeddings"
             }
-            EmbeddingService::Voyage => {
-                body["input_type"] = json!(if mode == EmbeddingMode::Query {
-                    "query"
-                } else {
-                    "document"
-                });
+            EmbeddingService::Voyage | EmbeddingService::VoyageLegacy => {
+                if self.service == EmbeddingService::Voyage {
+                    body["input_type"] = json!(if mode == EmbeddingMode::Query {
+                        "query"
+                    } else {
+                        "document"
+                    });
+                }
                 if self.voyage_dimensions(dimensions) {
                     body["output_dimension"] = json!(dimensions);
                 }
@@ -329,7 +354,10 @@ impl<T: JsonTransport> HttpEmbeddings<T> {
         let mut vectors = parse_embeddings(self.service, &response, inputs.len())?;
         if matches!(
             self.service,
-            EmbeddingService::Voyage | EmbeddingService::Cohere(_) | EmbeddingService::JinaClip
+            EmbeddingService::Voyage
+                | EmbeddingService::VoyageLegacy
+                | EmbeddingService::Cohere(_)
+                | EmbeddingService::JinaClip
         ) {
             if let Some(dims) = dimensions.filter(|dims| *dims > 0) {
                 for vector in &mut vectors {
@@ -363,7 +391,7 @@ impl<T: JsonTransport> EmbeddingProvider for HttpEmbeddings<T> {
     fn max_batch_size(&self) -> usize {
         match self.service {
             EmbeddingService::Cohere(_) => 96,
-            EmbeddingService::Voyage => 1000,
+            EmbeddingService::Voyage | EmbeddingService::VoyageLegacy => 1000,
             EmbeddingService::InfinityClip => 512,
             _ => 2048,
         }
@@ -375,9 +403,11 @@ impl<T: JsonTransport> EmbeddingProvider for HttpEmbeddings<T> {
             let mut groups: Vec<Group> = Vec::new();
             for (position, input) in inputs.iter().enumerate() {
                 let (prepared, image) = self.input(&input.text)?;
-                let dimensions = input
-                    .dimensions
-                    .or_else(|| (self.service == EmbeddingService::OpenAi).then(|| self.openai_default_dimensions()));
+                let dimensions = if self.service == EmbeddingService::OpenAi && input.uses_default_dimensions() {
+                    Some(self.openai_default_dimensions())
+                } else {
+                    input.dimensions
+                };
                 let modality = self.service == EmbeddingService::InfinityClip && image;
                 if let Some((_, _, entries)) = groups.iter_mut().find(|(d, m, _)| *d == dimensions && *m == modality) {
                     entries.push((position, prepared));
@@ -389,9 +419,14 @@ impl<T: JsonTransport> EmbeddingProvider for HttpEmbeddings<T> {
             let mut vectors = vec![vec![]; inputs.len()];
             for (dimensions, image, entries) in groups {
                 let limit = if image { 32 } else { self.max_batch_size() };
-                for window in batches(&entries, limit, self.token_limit(), |(slot, _)| {
-                    self.batch_cost(&inputs[*slot].text, mode)
-                }) {
+                let budget = self.token_limit();
+                // PHP applies the token budget independently to each input-count page.
+                let windows = entries.chunks(limit).flat_map(|page| {
+                    batches(page, page.len(), budget, |(slot, _)| {
+                        self.batch_cost(&inputs[*slot].text, mode)
+                    })
+                });
+                for window in windows {
                     let values: Vec<_> = window.iter().map(|(_, value)| value.clone()).collect();
                     let response = self.request(&values, dimensions, mode, false, image).await?;
                     for ((slot, _), vector) in window.iter().zip(response) {

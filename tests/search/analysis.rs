@@ -601,6 +601,45 @@ fn builtin_and_native_components_restore() {
 }
 
 #[test]
+fn analyzer_restoration_supplies_legacy_autocomplete_filters() {
+    let analyzed = Analysis::from_raw(json!({
+        "analyzer":{
+            "english":{"tokenizer":"standard","filter":[
+                "autocomplete_english_lowercase","autocomplete_english_stopwords","autocomplete_english_stemmer"
+            ]},
+            "german":{"tokenizer":"standard","filter":[
+                "autocomplete_german_lowercase","autocomplete_german_stopwords","autocomplete_german_light_stemmer"
+            ]},
+            "greek":{"tokenizer":"standard","filter":[
+                "autocomplete_greek_lowercase","autocomplete_greek_stopwords","autocomplete_greek_stemmer"
+            ]}
+        },
+        "filter":{"autocomplete_english_stopwords":{"type":"stop","stopwords":["example"]}}
+    }))
+    .unwrap();
+    let raw = analyzed.to_raw();
+    for language in ["english", "german", "greek"] {
+        let lower = &raw["filter"][format!("autocomplete_{language}_lowercase")];
+        let stop = &raw["filter"][format!("autocomplete_{language}_stopwords")];
+        let stemmer = if language == "german" { "light_german" } else { language };
+        let stemmer_name = if language == "german" { "german_light" } else { language };
+        assert_eq!(
+            raw["filter"][format!("autocomplete_{stemmer_name}_stemmer")],
+            json!({"type":"stemmer","language":stemmer})
+        );
+        assert_eq!(lower["type"], "lowercase");
+        if language != "english" {
+            assert_eq!(stop["stopwords"], format!("_{language}_"));
+        }
+    }
+    assert_eq!(raw["filter"]["autocomplete_greek_lowercase"]["language"], "greek");
+    assert_eq!(
+        raw["filter"]["autocomplete_english_stopwords"]["stopwords"],
+        json!(["example"])
+    );
+}
+
+#[test]
 // PHP AnalysisAddressedTest::the_search_synonym_analyzer_keeps_normalization_and_leaves_shingles_on_the_default
 fn synonym_pipeline_settings_keep_shingles_on_default() {
     let mut analysis = Analysis::default();
@@ -856,4 +895,74 @@ fn utility_analysis_registry_retains_native_filters_and_tokenizer_options() {
     assert_eq!(native["analyzer"]["paths_analyzer"]["tokenizer"], "paths");
     let restored = Analysis::from_raw(native.clone()).unwrap();
     assert_eq!(restored.to_raw(), native);
+}
+
+#[test]
+fn language_presets_match_php_filters_and_preserve_the_pipeline() {
+    use sigmie::search::analysis::{Language, LanguageFilter::*};
+    let mut analysis = Analysis::default();
+    analysis.language = Some(Language::Greek);
+    let mut pipeline = analysis.pipeline("default");
+    for filter in [
+        EnglishLightStemmer,
+        EnglishLovinsStemmer,
+        EnglishLowercase,
+        EnglishMinimalStemmer,
+        EnglishPorter2Stemmer,
+        EnglishPossessiveStemmer,
+        EnglishStemmer,
+        EnglishStopwords,
+        GermanLightStemmer,
+        GermanLowercase,
+        GermanMinimalStemmer,
+        GermanNormalize,
+        GermanStemmer,
+        GermanStemmer2,
+        GermanStopwords,
+        GreekLowercase,
+        GreekStemmer,
+        GreekStopwords,
+    ] {
+        pipeline.language_filter(filter, None).unwrap();
+    }
+    pipeline.language_filter(GreekLowercase, Some("fold_greek")).unwrap();
+    let body = analysis.index_body(&Properties::default(), 3, 1);
+    let raw = &body["settings"]["analysis"];
+    let mut fixture: Value = serde_json::from_str(include_str!("../../parity/search/requests.json")).unwrap();
+    let expected = fixture["language_filters"].as_object_mut().unwrap();
+    expected.insert("fold_greek".into(), expected["greek_lowercase"].clone());
+    assert_eq!(raw["filter"].as_object().unwrap(), expected);
+    let order: Vec<_> = expected.keys().collect();
+    assert_eq!(raw["analyzer"]["default"]["filter"], json!(order));
+    assert_eq!(body["mappings"]["_meta"]["language"], "greek");
+    assert_eq!(Analysis::from_settings(&body).unwrap().language, Some(Language::Greek));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable Elasticsearch or OpenSearch endpoint"]
+async fn language_filters_analyze_text_on_the_engine() {
+    use sigmie::search::analysis::LanguageFilter::*;
+    let mut analysis = Analysis::default();
+    for (name, filters) in [
+        (
+            "english_words",
+            vec![EnglishLowercase, EnglishStopwords, EnglishStemmer],
+        ),
+        ("german_words", vec![GermanLowercase, GermanNormalize]),
+        ("greek_words", vec![GreekLowercase]),
+    ] {
+        analysis.analyzer(name, "standard", &[], &[]);
+        let mut pipeline = analysis.pipeline(name);
+        for filter in filters {
+            pipeline.language_filter(filter, None).unwrap();
+        }
+    }
+    let index = AnalysisIndex::create(analysis.index_body(&Properties::default(), 1, 0)).await;
+    let english = index.tokens("THE backpacks", Some("english_words"), None).await;
+    let german = index.tokens("Tür", Some("german_words"), None).await;
+    let greek = index.tokens("Κόσμος", Some("greek_words"), None).await;
+    index.delete().await;
+    assert_eq!(english, ["backpack"]);
+    assert_eq!(german, ["tur"]);
+    assert_eq!(greek, ["κοσμοσ"]);
 }

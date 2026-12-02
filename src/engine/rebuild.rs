@@ -3,6 +3,8 @@ use std::future::Future;
 use reqwest::Method;
 use serde_json::{Value, json};
 
+use crate::ProviderRegistry;
+
 use super::{
     Client, Collection, Error, IndexDefinition, ManagedIndex,
     definition::{CONTENT_BLOCKS, METADATA_BLOCKS, unsigned},
@@ -19,6 +21,7 @@ use super::{
 pub struct IndexRebuild {
     client: Client,
     promotion: Promotion,
+    collection: Collection,
 }
 
 impl Client {
@@ -70,9 +73,9 @@ impl Client {
         )
         .await?;
 
-        Ok(IndexRebuild {
-            client: self.clone(),
-            promotion: Promotion {
+        Ok(IndexRebuild::new(
+            self,
+            Promotion {
                 sources,
                 destination: name,
                 old_alias: alias.into(),
@@ -80,7 +83,7 @@ impl Client {
                 settings,
                 guard: PromotionGuard::Rebuild { fill_routing: routing },
             },
-        })
+        ))
     }
 
     /// Find the newest pending generation, including hidden generations created by PHP.
@@ -130,9 +133,9 @@ impl Client {
             let date = unsigned(&raw["settings"]["index"]["creation_date"]).unwrap_or(0);
             pending.push((
                 date,
-                IndexRebuild {
-                    client: self.clone(),
-                    promotion: Promotion {
+                IndexRebuild::new(
+                    self,
+                    Promotion {
                         sources,
                         destination: name,
                         old_alias: alias.into(),
@@ -142,7 +145,7 @@ impl Client {
                             fill_routing: options["index_routing"].as_str().map(str::to_owned),
                         },
                     },
-                },
+                ),
             ));
         }
         pending.sort_unstable_by(|(left_date, left), (right_date, right)| {
@@ -173,6 +176,29 @@ impl Client {
 }
 
 impl IndexRebuild {
+    fn new(client: &Client, promotion: Promotion) -> Self {
+        let collection = client.collection(&promotion.new_alias).for_rebuild(
+            client,
+            promotion.pending_marker(),
+            &promotion.new_alias,
+        );
+        Self {
+            client: client.clone(),
+            promotion,
+            collection,
+        }
+    }
+
+    pub(crate) fn with_collection(mut self, collection: Collection) -> Self {
+        self.collection = collection.for_rebuild(&self.client, self.promotion.pending_marker(), self.alias());
+        self
+    }
+
+    pub(crate) fn with_providers(mut self, providers: &ProviderRegistry) -> Self {
+        self.collection = self.collection.with_providers(providers);
+        self
+    }
+
     pub fn alias(&self) -> &str {
         &self.promotion.new_alias
     }
@@ -182,10 +208,7 @@ impl IndexRebuild {
     }
 
     pub fn collection(&self) -> Collection {
-        self.client
-            .collection(self.promotion.pending_marker())
-            .with_hook_index(self.alias())
-            .require_alias()
+        self.collection.clone()
     }
 
     pub async fn count(&self) -> Result<u64, Error> {
@@ -229,17 +252,22 @@ impl IndexRebuild {
     }
 
     pub async fn abort(&self) -> Result<(), Error> {
+        let pending = self.promotion.pending_marker();
         let aborted = marker(".sigmie-rebuild-aborted", self.name());
         match self
             .client
             .update_aliases(&[
-                remove_alias(self.name(), &self.promotion.pending_marker()),
+                remove_alias(self.name(), &pending),
                 add_alias(self.name(), &aborted, json!({"is_hidden": true})),
             ])
             .await
         {
             Err(error) if error.kind() == Some("index_not_found_exception") => return Ok(()),
             Err(error) if error.kind() == Some("aliases_not_found_exception") => {}
+            // Elasticsearch 7 reports a failed must_exist removal as a missing resource.
+            Err(error)
+                if error.kind() == Some("resource_not_found_exception")
+                    && error.reason() == Some(format!("required alias [{pending}] does not exist").as_str()) => {}
             result => result?,
         }
         self.client.remove_marked_index(self.name(), &aborted).await

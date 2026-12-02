@@ -1,7 +1,7 @@
 use super::{
     Parsed, Search,
     builder::Compiled,
-    response::{FormattedSearch, SearchOutput},
+    response::{FormattedSearch, SearchContext, SearchOutput},
 };
 use crate::engine::{Client, Error, MultiSearchRequest};
 use crate::semantic::{EmbeddingProvider, SemanticError, SemanticField, SemanticQuery, SemanticSearch, VectorPool};
@@ -11,6 +11,7 @@ use std::collections::HashMap;
 /// A semantic request and its formatter, ready for individual or batched execution.
 pub struct PreparedSemanticSearch<'a> {
     search: Search<'a>,
+    inputs: Vec<SemanticQuery>,
     plan: Compiled,
     scan_plan: Option<Compiled>,
     enabled: bool,
@@ -53,6 +54,7 @@ impl SemanticSearch {
         };
         Ok(PreparedSemanticSearch {
             search,
+            inputs: inputs.to_vec(),
             plan,
             scan_plan,
             enabled: self.enabled,
@@ -124,6 +126,12 @@ impl PreparedSemanticSearch<'_> {
         Ok(response)
     }
 
+    pub(super) fn context(&self) -> SearchContext {
+        let mut context = self.search.context(&self.plan);
+        context.semantic_queries.clone_from(&self.inputs);
+        context
+    }
+
     pub async fn execute(&self, client: &Client, index: &str) -> Result<Value, Error> {
         Ok(self.run(client, index).await?.formatted.php)
     }
@@ -154,6 +162,7 @@ impl PreparedSemanticSearch<'_> {
             raw,
             raw_facets,
             formatted,
+            context: self.context(),
         })
     }
 }

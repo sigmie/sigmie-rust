@@ -8,6 +8,26 @@ fn rows(values: Value) -> Collection<Value> {
     Collection::from_json(values).unwrap()
 }
 
+#[test]
+fn unique_uses_php_scalar_keys_for_decimal_and_exponent_values() {
+    let values = rows(json!([
+        1.2345678901234567,
+        "1.2345678901235",
+        1e-5,
+        "1.0E-5",
+        1e14,
+        "1.0E+14",
+        100000000000000_i64,
+        1.0,
+        "1",
+        0.0,
+        -0.0,
+        "-0"
+    ]));
+    let keys = values.unique().keys().filter_map(Key::as_index).collect::<Vec<_>>();
+    assert_eq!(keys, [0, 2, 4, 6, 7, 9, 10]);
+}
+
 fn titles() -> Collection<Value> {
     let documents: Collection<_> = [
         ("Alpha Guide", "public", 1, true),

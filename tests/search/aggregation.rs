@@ -96,6 +96,17 @@ fn option_shapes() {
             script
         );
     }
+    let scripted = A::scripted_date_histogram(
+        json!({"source":"return 0","params":[1],"options":[]}),
+        Interval::Calendar("1d"),
+    );
+    assert_eq!(
+        scripted.to_raw(),
+        json!({"date_histogram":{
+            "calendar_interval":"1d","min_doc_count":0,
+            "script":{"source":"return 0","params":{"0":1},"options":{}}
+        }})
+    );
     for (agg, kind, key, expected) in [
         (
             A::terms("brand").option("exclude", json!(["a"])),
@@ -279,12 +290,13 @@ async fn elasticsearch_aggregation_results() {
         }
         let by_day = A::date_histogram("date",Interval::Calendar("1d"));
         let by_group = A::terms("status").child("revenue",A::field("sum","amount"))
-            .child("rank",A::bucket_sort(vec![json!({"revenue":{"order":"desc"}})],None,None));
+            .child("rank",A::sort_bucket("revenue","desc"));
         for (name,agg) in [
             ("groups",by_group),("rare",A::rare_terms("status",1)),("auto",A::auto_date_histogram("date",2,"day")),
             ("days",by_day.clone().child("sales",A::rate(Some("amount"),None)).child("inner",by_day)),
             ("nested",A::nested("items").child("scope",A::range_filter("items.date",[(">=".into(),json!("2019-01-01")),("<=".into(),json!("2019-01-01"))].into_iter().collect()).child("hist",A::date_histogram("items.date",Interval::Calendar("year")).child("highest",A::field("max","items.count"))))),
             ("ranges",A::range("amount",[(None,Some(json!(10))),(Some(json!(10)),Some(json!(30))),(Some(json!(30)),None)])),
+            ("scripted_days",A::scripted_date_histogram(json!({"source":"return params.day","params":{"day":1704067200000_i64}}),Interval::Calendar("1d"))),
             ("adjusted",A::field("avg","amount").option("missing",json!(35))),
             ("cuts",A::field("percentiles","amount").option("percents",json!([50.0,90.0]))),
             ("ranks",A::field("percentile_ranks","amount").option("values",json!([2,3]))),
@@ -308,6 +320,8 @@ async fn elasticsearch_aggregation_results() {
         assert_eq!(val("rare.buckets.0.key"),"beta");
         assert_eq!(val("next_page.buckets.0.key.status"),"beta");
         assert_eq!(val("days.buckets.0.inner.buckets.0.doc_count"),2);
+        assert_eq!(val("scripted_days.buckets.0.key"),1704067200000_i64);
+        assert_eq!(val("scripted_days.buckets.0.doc_count"),4);
         assert_eq!(val("auto.buckets").as_array().unwrap().len(),2);
         assert_eq!(val("ranges.buckets").as_array().unwrap().iter().map(|b|b["doc_count"].as_u64().unwrap()).collect::<Vec<_>>(),[1,1,1]);
         assert_eq!(val("cuts.values.50.0"),10.);

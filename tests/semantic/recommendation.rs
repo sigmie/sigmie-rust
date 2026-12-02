@@ -116,6 +116,10 @@ async fn live_recommendations_and_reranking_keep_engine_identity_and_scores() {
             .merge(&[
                 Document::new(json!({"title":"Notebook","category":"stationery","price":80})).with_id(seed),
                 Document::new(json!({"title":"Notebook refill","category":"stationery","price":30})).with_id("refill"),
+                Document::new(json!({"title":"Notebook refill","category":"stationery","price":100}))
+                    .with_id("expensive-refill"),
+                Document::new(json!({"title":"Notebook refill","category":"clearance","price":20}))
+                    .with_id("clearance-refill"),
                 Document::new(json!({"title":"Laptop case","category":"electronics","price":100})).with_id("case"),
                 Document::new(json!({"title":"Wireless Earbuds","category":"electronics","price":150}))
                     .with_id("wireless-earbuds"),
@@ -139,9 +143,10 @@ async fn live_recommendations_and_reranking_keep_engine_identity_and_scores() {
             fields: vec![("title".into(), 1.)],
             seed_ids: vec![seed.into()],
             top_k: 1001,
-            filter: json!({"term":{"category":"stationery"}}),
             ..Default::default()
-        };
+        }
+        .with_filter(&props, "category:'stationery' AND price<=30")
+        .unwrap();
         let seed_doc = collection.get(seed).await.unwrap().unwrap();
         let stored_seed = json!({"_id":seed,"_source":seed_doc.source});
         let make = recommendation.make(engine, &fields, &[stored_seed]).unwrap();
@@ -191,7 +196,7 @@ async fn live_recommendations_and_reranking_keep_engine_identity_and_scores() {
         let rank = Rerank {
             query: Some("web framework".into()),
             fields: vec!["title".into()],
-            top_k: 2,
+            top_k: Some(2),
         };
         let ranked = rank.run(&docs, &reranker).await.unwrap();
         assert_eq!(ranked.len(), 2);
@@ -227,7 +232,7 @@ async fn live_recommendations_and_reranking_keep_engine_identity_and_scores() {
         Rerank {
             query: Some("search relevance".into()),
             fields: vec!["experience".into()],
-            top_k: 1,
+            top_k: Some(1),
         }
         .rerank_response(&mut legacy, &reranker, 0.)
         .await

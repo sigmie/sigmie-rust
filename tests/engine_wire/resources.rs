@@ -6,13 +6,33 @@ use crate::loopback::fixture;
 #[tokio::test]
 async fn test_search_template_save_reports_missing_acknowledgement() {
     // HttpAddressedTest::test_search_template_save_reports_missing_acknowledgement
-    let (client, server) = fixture(Engine::Elasticsearch, &[(200, r#"{"acknowledged":false}"#)]);
-    let script = json!({ "script": { "lang": "mustache", "source": "{}" } });
+    use sigmie::SigmieIndex;
+    use sigmie::search::{Field, Properties};
+    use sigmie::semantic::{SemanticField, VectorField};
+
+    let (client, server) = fixture(Engine::OpenSearch, &[(200, r#"{"acknowledged":false}"#)]);
+    let props = Properties::new([Field::new("title", "text"), Field::new("description", "text")]);
+    let index = SigmieIndex::new(client, "movies", props)
+        .unwrap()
+        .with_semantic_fields([
+            SemanticField::new("title", [VectorField::accuracy(1, 4).unwrap()]),
+            SemanticField::new("description", [VectorField::accuracy(1, 8).unwrap()]),
+        ]);
+    let mut template = index.search_template();
+    template.search.fields = Some(vec!["title".into()]);
     assert!(matches!(
-        client.put_search_script("movies", &script).await,
+        template.save(index.client(), "popular").await,
         Err(Error::Engine(_))
     ));
-    assert_eq!(server.join().unwrap()[0].json(), script);
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].line, "PUT /_scripts/popular HTTP/1.1");
+    let script = requests[0].json();
+    assert_eq!(script["script"]["lang"], "mustache");
+    let source = script["script"]["source"].as_str().unwrap();
+    let vector = VectorField::accuracy(1, 4).unwrap().name(&Default::default());
+    assert!(source.contains(&format!(r#""knn":{{"_embeddings.title.{vector}""#)));
+    assert!(source.contains("{{#_sigmie_embedding_dimensions._embeddings_title.4}}"));
+    assert!(!source.contains("_embeddings_description"));
 }
 
 #[tokio::test]

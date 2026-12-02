@@ -1,4 +1,4 @@
-use std::{error, fmt};
+use std::{error, fmt, ops::Deref};
 
 use serde_json::{Map, Value};
 
@@ -11,7 +11,7 @@ pub enum Error {
     InvalidInput(&'static str),
     Validation(String),
     Embedding(Box<SemanticError>),
-    Transport(reqwest::Error),
+    Transport(TransportError),
     NoLiveNodes,
     InvalidResponse(&'static str),
     Lifecycle(String),
@@ -26,6 +26,46 @@ pub enum Error {
         partial: Box<BulkResponse>,
         cause: Box<Error>,
     },
+}
+
+/// A request failure or an HTTP error returned in strict status mode.
+#[derive(Debug)]
+pub struct TransportError {
+    source: reqwest::Error,
+    /// Available when strict HTTP status handling rejects a response.
+    pub request: Option<Box<RequestDetails>>,
+    /// The response body with signing credentials redacted.
+    pub response_body: Option<String>,
+}
+
+impl Deref for TransportError {
+    type Target = reqwest::Error;
+
+    fn deref(&self) -> &Self::Target {
+        &self.source
+    }
+}
+
+impl fmt::Display for TransportError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.source, formatter)
+    }
+}
+
+impl error::Error for TransportError {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+impl TransportError {
+    pub(super) fn with_response(error: reqwest::Error, request: RequestDetails, response_body: String) -> Self {
+        Self {
+            source: error.without_url(),
+            request: Some(Box::new(request)),
+            response_body: Some(response_body),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -60,6 +100,14 @@ impl EngineError {
 }
 
 impl Error {
+    pub(super) fn transport(error: reqwest::Error) -> Self {
+        Self::Transport(TransportError {
+            source: error.without_url(),
+            request: None,
+            response_body: None,
+        })
+    }
+
     pub fn status(&self) -> Option<u16> {
         match self {
             Self::Engine(error) => Some(error.status),
@@ -127,7 +175,7 @@ impl fmt::Display for Error {
 impl error::Error for Error {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match self {
-            Self::Transport(error) => Some(error),
+            Self::Transport(error) => Some(&error.source),
             Self::Embedding(error) => Some(error.as_ref()),
             Self::BulkInterrupted { cause, .. } | Self::LifecycleRecovery { cause, .. } => Some(cause.as_ref()),
             _ => None,

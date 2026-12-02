@@ -7,6 +7,8 @@ use chrono::NaiveDate;
 use ring::digest::{SHA256, digest};
 use serde_json::{Map, Value, value::RawValue};
 
+use crate::php_json;
+
 /// A validated analytics argument map with canonical values and a stable fingerprint.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnalyticsRequest {
@@ -172,8 +174,7 @@ impl AnalyticsRequest {
 
     /// The lowercase SHA-256 of the canonical request encoded with PHP JSON defaults.
     pub fn fingerprint(&self) -> String {
-        let mut encoded = String::new();
-        write_object(&mut encoded, &self.arguments);
+        let encoded = php_json::encode_object(&self.arguments);
         let mut fingerprint = String::with_capacity(64);
         for byte in digest(&SHA256, encoded.as_bytes()).as_ref() {
             write!(fingerprint, "{byte:02x}").expect("writing to a String cannot fail");
@@ -270,10 +271,7 @@ fn scalar(value: &Value, full_precision: bool) -> Option<String> {
     match value {
         Value::String(value) => Some(value.clone()),
         Value::Bool(value) => Some(if *value { "1".into() } else { String::new() }),
-        Value::Number(value) => value
-            .as_i64()
-            .map(|number| number.to_string())
-            .or_else(|| value.as_f64().map(|number| php_float(number, full_precision))),
+        Value::Number(value) => Some(php_json::number(value, full_precision)),
         _ => None,
     }
 }
@@ -530,7 +528,7 @@ fn validated_request(normalized: Arguments) -> Result<AnalyticsRequest> {
             let value = match value {
                 Argument::Text(value) => Value::String(value),
                 Argument::Integer(value) => Value::from(value),
-                Argument::List(items) => Value::String(php_json(&Value::Array(items))),
+                Argument::List(items) => Value::String(php_json::encode(&Value::Array(items))),
             };
             (key, value)
         })
@@ -703,9 +701,9 @@ fn alias_value(value: &Value) -> Result<Value> {
         Value::Bool(_) | Value::String(_) => Ok(value.clone()),
         Value::Number(number) if number.is_i64() => Ok(value.clone()),
         Value::Number(number) => {
-            let number = number.as_f64().expect("JSON numbers are finite");
             // PHP decodes integral literals in the canonical JSON as integers, including -0.
-            let integer = php_float(number, true).parse::<i64>();
+            let integer = php_json::number(number, true).parse::<i64>();
+            let number = number.as_f64().expect("JSON numbers are finite");
             Ok(integer.map_or_else(|_| Value::from(number), Value::from))
         }
         _ => Err(error("Each bucket_aliases value must be a scalar.")),
@@ -787,105 +785,4 @@ pub(super) fn iso_date(value: &str) -> bool {
         }
     }
     parse(value.as_bytes()).is_some()
-}
-
-pub(super) fn php_json(value: &Value) -> String {
-    let mut encoded = String::new();
-    write_json(&mut encoded, value);
-    encoded
-}
-
-fn write_json(encoded: &mut String, value: &Value) {
-    match value {
-        Value::String(value) => write_string(encoded, value),
-        Value::Number(_) => encoded.push_str(&scalar(value, true).expect("JSON numbers are finite")),
-        Value::Array(values) => {
-            encoded.push('[');
-            for (index, value) in values.iter().enumerate() {
-                if index > 0 {
-                    encoded.push(',');
-                }
-                write_json(encoded, value);
-            }
-            encoded.push(']');
-        }
-        Value::Object(value) => write_object(encoded, value),
-        Value::Bool(true) => encoded.push_str("true"),
-        Value::Bool(false) => encoded.push_str("false"),
-        Value::Null => encoded.push_str("null"),
-    }
-}
-
-fn write_object(encoded: &mut String, object: &Map<String, Value>) {
-    encoded.push('{');
-    for (index, (key, value)) in object.iter().enumerate() {
-        if index > 0 {
-            encoded.push(',');
-        }
-        write_string(encoded, key);
-        encoded.push(':');
-        write_json(encoded, value);
-    }
-    encoded.push('}');
-}
-
-fn write_string(encoded: &mut String, value: &str) {
-    encoded.push('"');
-    for unit in value.encode_utf16() {
-        match unit {
-            0x22 => encoded.push_str("\\\""),
-            0x5c => encoded.push_str("\\\\"),
-            0x2f => encoded.push_str("\\/"),
-            0x08 => encoded.push_str("\\b"),
-            0x0c => encoded.push_str("\\f"),
-            0x0a => encoded.push_str("\\n"),
-            0x0d => encoded.push_str("\\r"),
-            0x09 => encoded.push_str("\\t"),
-            0x20..=0x7f => encoded.push(unit as u8 as char),
-            _ => write!(encoded, "\\u{unit:04x}").expect("writing to a String cannot fail"),
-        }
-    }
-    encoded.push('"');
-}
-
-fn php_float(value: f64, full_precision: bool) -> String {
-    let decimal = if full_precision {
-        // PHP and serde_json round shortest decimal ties to even.
-        Value::from(value).to_string()
-    } else {
-        format!("{value:.13e}")
-    };
-    let (mantissa, exponent) = decimal
-        .split_once('e')
-        .map_or((decimal.as_str(), 0), |(mantissa, exponent)| {
-            let exponent = exponent.parse::<i32>().expect("finite float has an integer exponent");
-            (mantissa, exponent)
-        });
-    let sign = if value.is_sign_negative() { "-" } else { "" };
-    let unsigned = mantissa.trim_start_matches('-');
-    let point = unsigned.find('.').unwrap_or(unsigned.len()) as i32;
-    let digits = unsigned.replace('.', "");
-    let significant = digits.trim_start_matches('0');
-    let point = point + exponent - (digits.len() - significant.len()) as i32;
-    let digits = significant.trim_end_matches('0');
-    if digits.is_empty() {
-        return format!("{sign}0");
-    }
-
-    let exponent = point - 1;
-    let last_fixed = if full_precision { 16 } else { 13 };
-    if !(-4..=last_fixed).contains(&exponent) {
-        let mark = if full_precision { 'e' } else { 'E' };
-        let fraction = if digits.len() == 1 { "0" } else { &digits[1..] };
-        return format!("{sign}{}.{fraction}{mark}{exponent:+}", &digits[..1]);
-    }
-
-    if point <= 0 {
-        return format!("{sign}0.{}{digits}", "0".repeat((-point) as usize));
-    }
-    let split = point as usize;
-    if split >= digits.len() {
-        return format!("{sign}{digits}{}", "0".repeat(split - digits.len()));
-    }
-    format!("{sign}{}.{}", &digits[..split], &digits[split..])
 }

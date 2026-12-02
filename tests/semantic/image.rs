@@ -10,6 +10,19 @@ use sigmie::{
 
 use super::fakes::{FakeEmbeddings, vector};
 
+// A 7x5 image with alpha, encoded by PHP GD's imageavif().
+const AVIF_WITH_ALPHA: &str = concat!(
+    "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAGGbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAA",
+    "AAAAAAAAAAAOcGl0bQAAAAAAAQAAACxpbG9jAAAAAEQAAAIAAQAAAAEAAAHUAAAAOgACAAAAAQAAAa4AAAAmAAAAQmlpbmYA",
+    "AAAAAAIAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAABppbmZlAgAAAAACAABhdjAxQWxwaGEAAAAAGmlyZWYAAAAAAAAA",
+    "DmF1eGwAAgABAAEAAADDaXBycAAAAJ1pcGNvAAAAFGlzcGUAAAAAAAAABwAAAAUAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOB",
+    "AAwAAAAAE2NvbHJuY2x4AAEADQABgAAAAA5waXhpAAAAAAEIAAAADGF2MUOBABwAAAAAOGF1eEMAAAAAdXJuOm1wZWc6bXBl",
+    "Z0I6Y2ljcDpzeXN0ZW1zOmF1eGlsaWFyeTphbHBoYQAAAAAeaXBtYQAAAAAAAAACAAEEAQKDBAACBAEFhgcAAABobWRhdBIA",
+    "CgUYCLRhUDIbFYAUUQDtnLcOEGZTlws6c3mG45HTFnP20oJcEgAKCBgItGiAhoDCMiwVh4eGZUKKKL5QAAAASFcTQZ20I8e8",
+    "IAf///fdT0rKRV5hmHqKuu/u/yZTYA==",
+);
+const GD2: &[u8] = b"gd2\0\0\x02\0\x01\0\x01\0\x40\0\x03\0\x01\0\x01\x01\xff\xff\xff\xff\0\xff\xff\xff";
+
 #[tokio::test]
 #[ignore = "requires SIGMIE_TEST_ELASTICSEARCH and SIGMIE_TEST_OPENSEARCH"]
 // PHP ImageSearchTest::define_image_field_with_semantic_embeddings
@@ -289,6 +302,342 @@ async fn image_preprocessing_is_independent_of_base64_form() {
 }
 
 #[tokio::test]
+async fn image_source_classification_matches_php_fileinfo() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use sigmie::semantic::{image_data_uri, image_url};
+
+    // PHP 8.5.10 ImageHelper::isUrl and base64ImageUri.
+    for (url, expected) in [
+        ("https://example.com/a\u{a0}b.jpg", true),
+        ("https://foo_bar.test/a", false),
+        ("https://-foo.test/a", false),
+        ("https:///example.com", false),
+        ("file:///tmp/photo.bmp", true),
+        ("mailto:user@example.com", true),
+        ("ftp://example.com/photo.bmp", true),
+    ] {
+        assert_eq!(image_url(url), expected, "{url}");
+    }
+
+    for (bytes, mime) in [
+        (&b"GIF8"[..], Some("image/gif")),
+        (b"BM", None),
+        (b"\x89PNG\r\n\x1a\n", None),
+        (b"\xff\xd8\xff", None),
+        (b"<svg:svg/>", Some("image/svg+xml")),
+        (b"  <svg/>", None),
+        (b"<!-- logo --><svg/>", None),
+        (b"<?xml version=\"1.0\"?><root><svg/></root>", Some("image/svg+xml")),
+        (b"P6\n2 1\n255\nABCDEF", Some("image/x-portable-pixmap")),
+        (b"P7\nWIDTH 2", Some("image/x-portable-arbitrarymap")),
+        (b"\xff\x0aABCDEF", Some("image/jxl")),
+        (b"DDS \0\0\0\0", None),
+        (b"\0\0\x04\x08\0\0\0\0\0\0\0\0", None),
+    ] {
+        let payload = STANDARD.encode(bytes);
+        let expected = mime.map(|mime| format!("data:{mime};base64,{payload}"));
+        assert_eq!(image_data_uri(&payload), expected, "{bytes:?}");
+        assert_eq!(fetch_image(&payload).await.ok().as_deref(), mime.map(|_| bytes));
+    }
+
+    let noncanonical = "DATA:IMAGE/PNG;name=pixel;BASE64,%520lG%0BODlhYR==";
+    assert_eq!(
+        image_data_uri(noncanonical).as_deref(),
+        Some("DATA:IMAGE/PNG;name=pixel;BASE64,R0lGODlhYR==")
+    );
+    assert_eq!(fetch_image(noncanonical).await.unwrap(), b"GIF89aa");
+    assert_eq!(fetch_image("R0lGODlhYR").await.unwrap(), b"GIF89aa");
+    assert_eq!(image_data_uri("R0lGODlhYQ="), None);
+}
+
+#[test]
+fn image_resize_matches_php_dimensions_area_filter_and_decoder_set() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use image::{DynamicImage, ImageFormat, Rgb, RgbImage, load_from_memory};
+    use sigmie::semantic::{SemanticError, resize_image};
+    use std::io::Cursor;
+
+    // PHP 8.5.10 GD 2.3.3: 22 * (30 / 44) truncates to 14.
+    let source = DynamicImage::ImageRgb8(RgbImage::from_pixel(44, 22, Rgb([120, 60, 30])));
+    for format in [
+        ImageFormat::Bmp,
+        ImageFormat::Gif,
+        ImageFormat::Png,
+        ImageFormat::WebP,
+        ImageFormat::Jpeg,
+    ] {
+        let mut bytes = Cursor::new(Vec::new());
+        source.write_to(&mut bytes, format).unwrap();
+        let jpeg = resize_image(bytes.get_ref(), 30).unwrap();
+        assert_eq!(
+            load_from_memory(&jpeg).unwrap().to_rgb8().dimensions(),
+            (30, 14),
+            "{format:?}"
+        );
+        let jpeg = resize_image(bytes.get_ref(), 100).unwrap();
+        assert_eq!(
+            load_from_memory(&jpeg).unwrap().to_rgb8().dimensions(),
+            (44, 22),
+            "{format:?}"
+        );
+    }
+    for format in [ImageFormat::Ico, ImageFormat::Tiff] {
+        let mut bytes = Cursor::new(Vec::new());
+        source.write_to(&mut bytes, format).unwrap();
+        assert!(
+            matches!(resize_image(bytes.get_ref(), 30), Err(SemanticError::Image(_))),
+            "{format:?}"
+        );
+    }
+    // GD accepts this with imagecreatefromstring, while fileinfo reports application/octet-stream.
+    let wbmp = STANDARD.decode("AAAECAAAAAAAAAAA").unwrap();
+    let jpeg = resize_image(&wbmp, 224).unwrap();
+    let decoded = load_from_memory(&jpeg).unwrap().to_rgb8();
+    assert_eq!(decoded.dimensions(), (4, 8));
+    assert_eq!(decoded.get_pixel(0, 0).0, [0; 3]);
+    assert!(matches!(resize_image(&wbmp[..11], 224), Err(SemanticError::Image(_))));
+
+    // GD averages 2.5 source pixels per output pixel. Two transparent end pixels become white.
+    let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAUAAAABCAYAAAAW/mTzAAAACXBIWXMAAA7EAAAOxAGVKw4bAAAAF0lEQVQImWP4//8/AwMDw38Y/v//PwMAXLgI+FzQv8AAAAAASUVORK5CYII=").unwrap();
+    let jpeg = resize_image(&png, 2).unwrap();
+    let decoded = load_from_memory(&jpeg).unwrap().to_rgb8();
+    assert_eq!(decoded.dimensions(), (2, 1));
+    assert!(
+        decoded
+            .pixels()
+            .all(|pixel| pixel.0.into_iter().all(|value| value.abs_diff(102) <= 2))
+    );
+    let luma_table = [0xff, 0xdb, 0x00, 0x43, 0x00, 13, 9, 10, 11];
+    assert!(jpeg.windows(luma_table.len()).any(|window| window == luma_table));
+}
+
+#[test]
+fn animated_image_resize_matches_php_frame_and_format_handling() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use sigmie::semantic::{SemanticError, image_data_uri, resize_image};
+
+    // GD uses the 40x40 GIF frame at (10, 15) and ignores the 100x80 logical screen.
+    let gif =
+        "R0lGODlhZABQAPAAAP8AAAAAACH5BAAAAAAALAoADwAoACgAAAInhI+py+0Po5y02ouz3rz7D4biSJbmiabqyrbuC8fyTNf2jef6ziMFADs=";
+    let jpeg = resize_image(&STANDARD.decode(gif).unwrap(), 224).unwrap();
+    let pixels = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+    assert_eq!(pixels.dimensions(), (40, 40));
+    assert!(
+        pixels
+            .pixels()
+            .all(|pixel| pixel[0] > 240 && pixel[1] < 15 && pixel[2] < 15)
+    );
+
+    // fileinfo detects animated WebP, but GD refuses to decode it.
+    let webp = concat!(
+        "UklGRsAAAABXRUJQVlA4WAoAAAACAAAABwAABwAAQU5JTQYAAAD/////AABBTk1GSAAAAAAAAAAAAAcAAAcAAPQBAAJWUDggMAAA",
+        "ANABAJ0BKggACAACADQloAJ0ugH4AAOwAP7wxAv/ILlhdcjX/yA/5Af8gP/48gAAAEFOTUZEAAAAAAAAAAAABwAABwAA9AEAAFZQ",
+        "OCAsAAAAlAEAnQEqCAAIAAAANCWgAnS6AAOYAP75k2//kB//kB//kB//ID/iF3sgMAA="
+    );
+    assert_eq!(image_data_uri(webp), Some(format!("data:image/webp;base64,{webp}")));
+    assert!(matches!(
+        resize_image(&STANDARD.decode(webp).unwrap(), 224),
+        Err(SemanticError::Image(_))
+    ));
+}
+
+#[tokio::test]
+async fn avif_forwarding_and_resize_follow_the_selected_backend() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use image::GenericImageView;
+    use sigmie::semantic::{SemanticError, image_data_uri, process_image, resize_image};
+
+    let avif = STANDARD.decode(AVIF_WITH_ALPHA).unwrap();
+    assert_eq!(
+        image_data_uri(AVIF_WITH_ALPHA).unwrap(),
+        format!("data:image/avif;base64,{AVIF_WITH_ALPHA}")
+    );
+    assert_eq!(fetch_image(AVIF_WITH_ALPHA).await.unwrap(), avif);
+    let processed = process_image(AVIF_WITH_ALPHA, 4).await;
+    if cfg!(feature = "php-gd") {
+        let processed = processed.unwrap();
+        let jpeg = STANDARD.decode(&processed).unwrap();
+        assert_eq!(image::load_from_memory(&jpeg).unwrap().dimensions(), (4, 2));
+        let mut compatible = avif.clone();
+        compatible[8..12].copy_from_slice(b"mif1");
+        let encoded = STANDARD.encode(&compatible);
+        assert_eq!(process_image(&encoded, 4).await.unwrap(), processed);
+    } else {
+        assert!(matches!(processed, Err(SemanticError::Image(_))));
+    }
+
+    for rejected in [GD2, &avif[..32]] {
+        assert!(matches!(resize_image(rejected, 4), Err(SemanticError::Image(_))));
+    }
+}
+
+#[cfg(feature = "php-gd")]
+#[test]
+fn gd_resize_checks_the_pixel_limit_before_decoding() {
+    use sigmie::semantic::{SemanticError, resize_image};
+
+    // A BMP header with 8192 x 4097 pixels and no pixel data.
+    let mut bmp = [0; 54];
+    bmp[..2].copy_from_slice(b"BM");
+    bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+    bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+    bmp[18..22].copy_from_slice(&8192u32.to_le_bytes());
+    bmp[22..26].copy_from_slice(&4097u32.to_le_bytes());
+    bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+    bmp[28..30].copy_from_slice(&24u16.to_le_bytes());
+    assert!(matches!(
+        resize_image(&bmp, 224),
+        Err(SemanticError::Image(message)) if message == "Image exceeds the GD pixel limit."
+    ));
+}
+
+#[cfg(feature = "php-gd")]
+#[tokio::test]
+#[ignore = "requires PHP CLI with the reference ImageHelper and matching system GD codecs"]
+async fn gd_jpeg_and_retry_boundary_match_php_byte_for_byte() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use image::{DynamicImage, GrayImage, ImageFormat, Luma, Rgba, RgbaImage};
+    use sigmie::semantic::{SemanticError, process_image, resize_image};
+    use std::io::Cursor;
+
+    let avif = STANDARD.decode(AVIF_WITH_ALPHA).unwrap();
+    for limit in [4, 7] {
+        assert_eq!(
+            resize_image(&avif, limit).unwrap(),
+            php_image(&avif, limit, false).unwrap()
+        );
+        assert_eq!(
+            process_image(AVIF_WITH_ALPHA, limit).await.unwrap().as_bytes(),
+            php_image(&avif, limit, true).unwrap()
+        );
+    }
+
+    let image = DynamicImage::ImageRgba8(RgbaImage::from_fn(44, 22, |x, y| {
+        Rgba([(x * 5) as u8, (y * 11) as u8, (x * 3 + y * 5) as u8, (x * y) as u8])
+    }));
+    let rgb = image.to_rgb8();
+    for format in [
+        ImageFormat::Bmp,
+        ImageFormat::Gif,
+        ImageFormat::Jpeg,
+        ImageFormat::Png,
+        ImageFormat::WebP,
+    ] {
+        let mut input = Cursor::new(Vec::new());
+        if matches!(format, ImageFormat::Bmp | ImageFormat::Jpeg) {
+            rgb.write_to(&mut input, format).unwrap();
+        } else {
+            image.write_to(&mut input, format).unwrap();
+        }
+        let input = input.get_ref();
+        let expected = php_image(input, 30, false).unwrap_or_else(|| panic!("PHP rejected {format:?}"));
+        let actual = resize_image(input, 30).unwrap_or_else(|error| panic!("Rust rejected {format:?}: {error}"));
+        assert_eq!(actual, expected, "{format:?}");
+    }
+    let wbmp = STANDARD.decode("AAAECAAAAAAAAAAA").unwrap();
+    assert_eq!(resize_image(&wbmp, 224).unwrap(), php_image(&wbmp, 224, false).unwrap());
+
+    for rejected in [GD2, &avif[..32], &wbmp[..11], b"\x89PNG\r\n\x1a\nIHDR"] {
+        assert!(php_image(rejected, 224, false).is_none());
+        assert!(matches!(resize_image(rejected, 224), Err(SemanticError::Image(_))));
+    }
+
+    for (mut seed, full_length, output_width) in [(119u32, 100_000, 400), (9, 100_004, 128)] {
+        let pixels = GrayImage::from_fn(400, 393, |_, _| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            Luma([(seed >> 24) as u8])
+        });
+        let mut input = Cursor::new(Vec::new());
+        pixels.write_to(&mut input, ImageFormat::Png).unwrap();
+        let input = input.get_ref();
+        let php_full = php_image(input, 400, false).unwrap();
+        assert_eq!(STANDARD.encode(&php_full).len(), full_length);
+        assert!(
+            resize_image(input, 400).unwrap() == php_full,
+            "full JPEG differs at {full_length}"
+        );
+        let php_processed = php_image(input, 400, true).unwrap();
+        let rust_processed = process_image(&STANDARD.encode(input), 400).await.unwrap();
+        assert!(
+            rust_processed.as_bytes() == php_processed,
+            "processed JPEG differs at {full_length}"
+        );
+        let jpeg = STANDARD.decode(rust_processed).unwrap();
+        assert_eq!(image::load_from_memory(&jpeg).unwrap().width(), output_width);
+    }
+}
+
+#[cfg(feature = "php-gd")]
+fn php_image(bytes: &[u8], limit: u32, process: bool) -> Option<Vec<u8>> {
+    use std::{
+        io::Write as _,
+        path::PathBuf,
+        process::{Command, Stdio},
+    };
+
+    let reference = std::env::var_os("SIGMIE_PHP_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sigmie"));
+    let mut child = Command::new("php")
+        .args([
+            "-r",
+            r#"
+                require $argv[1];
+                $bytes = stream_get_contents(STDIN);
+                $limit = (int) $argv[2];
+                try {
+                    echo $argv[3] === 'process'
+                        ? Sigmie\Helpers\ImageHelper::processImageForEmbedding(base64_encode($bytes), $limit)
+                        : Sigmie\Helpers\ImageHelper::resizeImage($bytes, $limit);
+                } catch (Exception $error) {
+                    fwrite(STDERR, $error->getMessage());
+                    exit(2);
+                }
+            "#,
+            "--",
+        ])
+        .arg(reference.join("src/Helpers/ImageHelper.php"))
+        .arg(limit.to_string())
+        .arg(if process { "process" } else { "resize" })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    let output = child.wait_with_output().unwrap();
+    match output.status.code() {
+        Some(0) => Some(output.stdout),
+        Some(2) if output.stderr == b"Failed to create image from content" => None,
+        _ => panic!("PHP ImageHelper failed: {}", String::from_utf8_lossy(&output.stderr)),
+    }
+}
+
+#[tokio::test]
+async fn image_processing_retries_at_128_when_base64_exceeds_php_limit() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use image::{DynamicImage, GrayImage, ImageFormat, Luma, load_from_memory};
+    use sigmie::semantic::{process_image, resize_image};
+    use std::io::Cursor;
+
+    let mut random = 1u32;
+    let pixels = GrayImage::from_fn(512, 512, |_, _| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        Luma([(random >> 24) as u8])
+    });
+    let mut png = Cursor::new(Vec::new());
+    DynamicImage::ImageLuma8(pixels)
+        .write_to(&mut png, ImageFormat::Png)
+        .unwrap();
+    let original = resize_image(png.get_ref(), 512).unwrap();
+    assert!(STANDARD.encode(original).len() > 100_000);
+    let processed = process_image(&STANDARD.encode(png.get_ref()), 512).await.unwrap();
+    let jpeg = STANDARD.decode(&processed).unwrap();
+    assert_eq!(load_from_memory(&jpeg).unwrap().to_rgb8().dimensions(), (128, 128));
+    assert!(processed.len() <= 100_000);
+}
+
+#[tokio::test]
 // PHP ImageSearchTest::local_image_path
 // PHP ImageSearchTest::error_handling_for_invalid_image_sources
 // PHP ImageSearchCorrectnessTest::a_file_finfo_cannot_read_is_not_an_image
@@ -306,6 +655,10 @@ async fn supported_image_sources_reject_invalid_local_content() {
     let source = path.to_str().unwrap();
     assert!(matches!(ImageSource::detect(source), ImageSource::File(_)));
     assert_eq!(fetch_image(source).await.unwrap(), gif);
+    let file_url = format!("file://{source}");
+    assert!(matches!(ImageSource::detect(&file_url), ImageSource::Url(_)));
+    assert_eq!(fetch_image(&file_url).await.unwrap(), gif);
+    assert_eq!(fetch_image(&format!("file://localhost{source}")).await.unwrap(), gif);
     let provider = FakeEmbeddings::new(32, 8, true);
     let stored = provider
         .embed(&EmbedInput::new(source, Some(32)), EmbeddingMode::Document)
@@ -420,20 +773,37 @@ async fn image_helpers_reject_http_errors_and_non_image_content() {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = socket.local_addr().unwrap();
     let worker = std::thread::spawn(move || {
-        for (request, status) in [("/missing", "404 Not Found"), ("/html", "200 OK")] {
+        let gif = b"GIF89a";
+        for (request, status, content_type, bytes) in [
+            ("/missing", "404 Not Found", "text/html", &b"html"[..]),
+            ("/html", "200 OK", "image/png", &b"html"[..]),
+            ("/pixel.jpg", "200 OK", "text/plain", &gif[..]),
+        ] {
             let (mut client, _) = socket.accept().unwrap();
             let received = crate::loopback::read_request(&mut client);
             assert_eq!(received.line, format!("GET {request} HTTP/1.1"));
+            assert!(
+                received
+                    .headers
+                    .iter()
+                    .any(|header| header.eq_ignore_ascii_case("user-agent: Sigmie/1.0\r\n"))
+            );
             write!(
                 client,
-                "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\nhtml"
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
             )
             .unwrap();
+            client.write_all(bytes).unwrap();
         }
     });
     let missing = fetch_image(&format!("http://{address}/missing")).await.unwrap_err();
     assert!(matches!(missing,SemanticError::Transport(error) if error.status().is_some_and(|code|code==404)));
     let invalid = fetch_image(&format!("http://{address}/html")).await.unwrap_err();
     assert!(matches!(invalid, SemanticError::Image(_)));
+    assert_eq!(
+        fetch_image(&format!("http://{address}/pixel.jpg")).await.unwrap(),
+        b"GIF89a"
+    );
     worker.join().unwrap();
 }

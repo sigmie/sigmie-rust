@@ -2,11 +2,23 @@ use super::Properties;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct InnerHits {
     paths: Vec<(String, Vec<String>, usize)>,
 }
 impl InnerHits {
+    pub fn requested(&self) -> bool {
+        !self.paths.is_empty()
+    }
+
+    /// The source fields and result limit for an explicitly requested nested path.
+    pub fn settings(&self, path: &str) -> Option<(&[String], usize)> {
+        self.paths
+            .iter()
+            .find(|(requested, _, _)| requested == path)
+            .map(|(_, fields, size)| (fields.as_slice(), *size))
+    }
+
     /// Return the total and the visible items for the nearest requested nested path.
     pub fn matches<'a>(hit: &'a Value, mut path: &str) -> (u64, &'a [Value]) {
         let groups = &hit["_matches"];

@@ -56,6 +56,7 @@ async fn provider_vectors_follow_input_indexes_across_dimensions() {
     for service in [
         EmbeddingService::OpenAi,
         EmbeddingService::Voyage,
+        EmbeddingService::VoyageLegacy,
         EmbeddingService::Infinity,
         EmbeddingService::InfinityClip,
     ] {
@@ -73,7 +74,7 @@ async fn provider_vectors_follow_input_indexes_across_dimensions() {
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].1["input"], json!(["one", "three"]));
         assert_eq!(requests[1].1["input"], json!(["two"]));
-        let expected = if service == EmbeddingService::Voyage {
+        let expected = if matches!(service, EmbeddingService::Voyage | EmbeddingService::VoyageLegacy) {
             vec![1.0, 0.0]
         } else {
             vec![1.0]
@@ -83,20 +84,83 @@ async fn provider_vectors_follow_input_indexes_across_dimensions() {
 }
 
 #[tokio::test]
+// PHP AiApisTest::a_null_dimension_is_not_sent_as_zero
+async fn openai_batch_distinguishes_default_and_omitted_dimensions() {
+    let wire = MockTransport::new(|_, body| {
+        let width = body["dimensions"].as_u64().unwrap_or(1536) as usize;
+        let rows = body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(index, text)| {
+                let marker = match (text.as_str().unwrap(), body.get("dimensions")) {
+                    ("shared", Some(_)) => 1.,
+                    ("shared", None) => 2.,
+                    ("custom", _) => 3.,
+                    ("explicit-default", _) => 4.,
+                    ("omitted", _) => 5.,
+                    _ => unreachable!(),
+                };
+                json!({"index": index, "embedding": vec![marker; width]})
+            })
+            .collect::<Vec<_>>();
+        json!({"data": rows})
+    });
+    let adapter = HttpEmbeddings::with_transport(EmbeddingService::OpenAi, "text-embedding-3-small", wire.clone());
+    let inputs = [
+        EmbedInput::new("shared", None),
+        EmbedInput::without_dimensions("shared"),
+        EmbedInput::new("custom", Some(256)),
+        EmbedInput::new("explicit-default", Some(1536)),
+        EmbedInput::without_dimensions("omitted"),
+    ];
+    let mut pool = VectorPool::new(false);
+    pool.fetch_many(&adapter, &inputs).await.unwrap();
+
+    let expected = [
+        json!({"model":"text-embedding-3-small","input":["shared","explicit-default"],"dimensions":1536}),
+        json!({"model":"text-embedding-3-small","input":["shared","omitted"]}),
+        json!({"model":"text-embedding-3-small","input":["custom"],"dimensions":256}),
+    ];
+    assert_eq!(wire.requests(), expected.map(|body| ("/v1/embeddings".into(), body)));
+    let decoded: Vec<_> = inputs
+        .iter()
+        .map(|input| {
+            let vector = pool.get(input).unwrap();
+            (vector.len(), vector[0])
+        })
+        .collect();
+    assert_eq!(decoded, [(1536, 1.), (1536, 2.), (256, 3.), (1536, 4.), (1536, 5.)]);
+}
+
+#[tokio::test]
 async fn provider_limits_and_native_default_dimensions() {
     let wire = MockTransport::new(indexed_reversed);
     let params = [
         (EmbeddingService::OpenAi, "text-embedding-3-large", 2048),
         (EmbeddingService::Infinity, "mount/model", 2048),
         (EmbeddingService::Voyage, "unknown", 1000),
+        (EmbeddingService::VoyageLegacy, "voyage-3", 1000),
         (EmbeddingService::JinaClip, "ViT", 2048),
     ];
     for (service, model, limit) in params {
         let wire = wire.clone();
         let adapter = HttpEmbeddings::with_transport(service, model, wire.clone());
+        assert!(
+            adapter
+                .embed_batch(&[], EmbeddingMode::Document)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         let items: Vec<_> = (0..limit + 1).map(|_| EmbedInput::new("a book", None)).collect();
         let all = adapter.embed_batch(&items, EmbeddingMode::Document).await.unwrap();
         assert_eq!(all.len(), items.len());
+        assert_eq!(adapter.max_batch_size(), limit);
+        assert_eq!(all[limit - 1], [limit as f64]);
+        assert_eq!(all[limit], [1.]);
         let mut requests = wire.requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
         let input = if service == EmbeddingService::JinaClip {
@@ -111,6 +175,57 @@ async fn provider_limits_and_native_default_dimensions() {
         }
         requests.clear();
     }
+}
+
+#[tokio::test]
+async fn legacy_voyage_omits_task_conditioning_and_budgets_the_unmodified_text() {
+    let service = EmbeddingService::VoyageLegacy;
+    assert_eq!(
+        HttpEmbeddings::new(service, None, None, None).unwrap().model(),
+        "voyage-3"
+    );
+    let wire = MockTransport::new(indexed_reversed);
+    let adapter = HttpEmbeddings::with_transport(service, "voyage-3-large", wire.clone());
+    for mode in [EmbeddingMode::Query, EmbeddingMode::Document] {
+        let vector = adapter.embed(&EmbedInput::new("book", Some(256)), mode).await.unwrap();
+        assert_eq!(vector.len(), 256);
+        assert_eq!(&vector[..2], &[1., 0.]);
+    }
+
+    let texts = vec![EmbedInput::new("a".repeat(7995), Some(256)); 16];
+    let vectors = adapter.embed_batch(&texts, EmbeddingMode::Query).await.unwrap();
+    assert_eq!(vectors[14][0], 15.);
+    assert_eq!(vectors[15][0], 1.);
+    let requests = wire.requests();
+    assert_eq!(requests[0].1["input"], json!(["book"]));
+    assert_eq!(requests[1].1["input"], json!(["book"]));
+    assert_eq!(requests[2].1["input"].as_array().unwrap().len(), 15);
+    assert_eq!(requests[3].1["input"].as_array().unwrap().len(), 1);
+    for (path, body) in requests {
+        assert_eq!(path, "/v1/embeddings");
+        assert_eq!(body["output_dimension"], 256);
+        assert!(body.get("input_type").is_none());
+    }
+}
+
+#[tokio::test]
+async fn legacy_voyage_resizes_fixed_width_models_without_sending_output_dimension() {
+    let wire = MockTransport::new(indexed_reversed);
+    let adapter = HttpEmbeddings::with_transport(EmbeddingService::VoyageLegacy, "voyage-3", wire.clone());
+    let input = EmbedInput::new("book", Some(3));
+    assert_eq!(
+        adapter.embed(&input, EmbeddingMode::Document).await.unwrap(),
+        [1., 0., 0.]
+    );
+    assert_eq!(
+        adapter.embed_batch(&[input], EmbeddingMode::Document).await.unwrap(),
+        [vec![1., 0., 0.]]
+    );
+    assert!(
+        wire.requests()
+            .iter()
+            .all(|(_, body)| body.get("output_dimension").is_none())
+    );
 }
 
 #[tokio::test]
@@ -145,24 +260,83 @@ async fn openai_and_voyage_embedding_token_budgets_split_before_item_limits() {
 }
 
 #[tokio::test]
+async fn embedding_token_budgets_restart_at_php_count_page_boundaries_on_the_wire() {
+    use EmbeddingMode::{Document, Query};
+    use EmbeddingService::{OpenAi, Voyage, VoyageLegacy};
+
+    let cases = [
+        (VoyageLegacy, "voyage-3-large", Document, None, [585, 415, 1].as_slice()),
+        (Voyage, "voyage-3-large", Document, Some("document"), &[493, 493, 14, 1]),
+        (Voyage, "voyage-3-large", Query, Some("query"), &[458, 458, 84, 1]),
+        (OpenAi, "text-embedding-3-small", Document, None, &[1500, 548, 1]),
+    ];
+    for (service, model, mode, input_type, sizes) in cases {
+        let (record, captured) = std::sync::mpsc::channel();
+        let (endpoint, server) = serve_requests(sizes.len(), move |request| {
+            assert_eq!(request.line, "POST /v1/embeddings HTTP/1.1");
+            let body = request.json();
+            let response = indexed_reversed("", &body);
+            record.send(body).unwrap();
+            (200, "", response.to_string().into_bytes())
+        });
+        let adapter = HttpEmbeddings::new(service, Some(&endpoint), Some(model), None).unwrap();
+        let inputs: Vec<_> = (0..sizes.iter().sum::<usize>())
+            .map(|index| EmbedInput::new(format!("{index:04}{}", "a".repeat(196)), Some(256)))
+            .collect();
+        let vectors = adapter.embed_batch(&inputs, mode).await.unwrap();
+
+        let bodies: Vec<_> = captured.try_iter().collect();
+        let actual: Vec<_> = bodies
+            .iter()
+            .map(|body| body["input"].as_array().unwrap().len())
+            .collect();
+        assert_eq!(actual, sizes, "{service:?} {mode:?}");
+        let mut start = 0;
+        for (body, &size) in bodies.iter().zip(sizes) {
+            let end = start + size;
+            let texts: Vec<_> = inputs[start..end].iter().map(|input| &input.text).collect();
+            let dimension_key = if service == OpenAi {
+                "dimensions"
+            } else {
+                "output_dimension"
+            };
+            let mut expected = json!({"model":model, "input":texts, dimension_key:256});
+            if let Some(input_type) = input_type {
+                expected["input_type"] = json!(input_type);
+            }
+            assert_eq!(*body, expected);
+            for (index, vector) in vectors[start..end].iter().enumerate() {
+                assert_eq!(vector[0], (index + 1) as f64);
+            }
+            start = end;
+        }
+        server.join().unwrap();
+    }
+}
+
+#[tokio::test]
 async fn openai_validates_model_width_and_voyage_sends_only_supported_dimensions() {
     let wire = MockTransport::new(indexed_reversed);
     let api = HttpEmbeddings::with_transport(EmbeddingService::OpenAi, "text-embedding-ada-002", wire.clone());
     let input = EmbedInput::new("book", Some(1536));
     api.embed(&input, EmbeddingMode::Document).await.unwrap();
-    assert!(wire.requests()[0].1.get("dimensions").is_none());
+    api.embed_batch(&[input], EmbeddingMode::Document).await.unwrap();
+    assert!(wire.requests().iter().all(|(_, body)| body.get("dimensions").is_none()));
     for model in ["text-embedding-3-small", "text-embedding-ada-002"] {
         let openai = HttpEmbeddings::with_transport(EmbeddingService::OpenAi, model, wire.clone());
         for width in [0, 2048] {
+            let input = EmbedInput::new("book", Some(width));
             assert!(matches!(
-                openai
-                    .embed(&EmbedInput::new("book", Some(width)), EmbeddingMode::Document)
-                    .await,
+                openai.embed(&input, EmbeddingMode::Document).await,
+                Err(SemanticError::Configuration(_))
+            ));
+            assert!(matches!(
+                openai.embed_batch(&[input], EmbeddingMode::Document).await,
                 Err(SemanticError::Configuration(_))
             ));
         }
     }
-    assert_eq!(wire.requests().len(), 1);
+    assert_eq!(wire.requests().len(), 2);
     let voyage = HttpEmbeddings::with_transport(EmbeddingService::Voyage, "voyage-3-large", wire.clone());
     assert_eq!(
         voyage
@@ -182,11 +356,11 @@ async fn openai_validates_model_width_and_voyage_sends_only_supported_dimensions
         .await
         .unwrap();
     let sent = wire.requests();
-    assert_eq!(sent[1].1["output_dimension"], 256);
-    assert_eq!(sent[1].1["input_type"], "query");
-    assert_eq!(sent[2].1["input_type"], "document");
-    assert!(sent[2].1.get("output_dimension").is_none());
+    assert_eq!(sent[2].1["output_dimension"], 256);
+    assert_eq!(sent[2].1["input_type"], "query");
+    assert_eq!(sent[3].1["input_type"], "document");
     assert!(sent[3].1.get("output_dimension").is_none());
+    assert!(sent[4].1.get("output_dimension").is_none());
 }
 
 #[tokio::test]
@@ -320,6 +494,7 @@ async fn image_inputs_decode_valid_wrapped_escaped_and_svg_data() {
     assert!(!image_url("größe.jpg"));
     assert!(!image_url("ein Bild von Bäumen"));
     assert_eq!(image_data_uri("aGVsbG8="), None);
+    assert_eq!(image_data_uri("ZmFyYmZlbGQAAAABAAAAAQAAAAAAAP//"), None);
 
     let wrapped = GIF
         .as_bytes()
@@ -338,6 +513,82 @@ async fn image_inputs_decode_valid_wrapped_escaped_and_svg_data() {
         fetch_image(svg).await.unwrap(),
         b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"
     );
+}
+
+#[tokio::test]
+async fn clip_adapters_forward_svg_with_an_xml_prolog() {
+    use base64::{Engine as _, engine::general_purpose};
+
+    for (service, field) in [
+        (EmbeddingService::InfinityClip, "input"),
+        (EmbeddingService::JinaClip, "data"),
+    ] {
+        let transport = MockTransport::new(|_, _| json!({"data":[{"embedding":[1,0]}]}));
+        let adapter = HttpEmbeddings::with_transport(service, "clip", transport.clone());
+        for svg in [
+            "<?xml version=\"1.0\"?><!DOCTYPE svg [<!ELEMENT svg ANY>]><svg/>",
+            "<?xml version=\"1.0\"?><!-- logo --><svg/>",
+        ] {
+            let uri = format!("data:image/svg+xml;base64,{}", general_purpose::STANDARD.encode(svg));
+            assert_eq!(fetch_image(&uri).await.unwrap(), svg.as_bytes());
+            adapter
+                .embed(&EmbedInput::new(&uri, Some(2)), EmbeddingMode::Document)
+                .await
+                .unwrap();
+            let requests = transport.requests();
+            let payload = &requests.last().unwrap().1[field];
+            match service {
+                EmbeddingService::InfinityClip => assert_eq!(*payload, json!(uri)),
+                _ => assert_eq!(*payload, json!([{"uri":uri}])),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn clip_adapters_match_php_image_or_text_payloads() {
+    let cases = [
+        (
+            "DATA:IMAGE/PNG;name=pixel;BASE64,%520lG%0BODlhYR==",
+            Some("DATA:IMAGE/PNG;name=pixel;BASE64,R0lGODlhYR=="),
+        ),
+        ("R0lGODlhYR", Some("data:image/gif;base64,R0lGODlhYR")),
+        (
+            "UDYKMiAxCjI1NQpBQkNERUY=",
+            Some("data:image/x-portable-pixmap;base64,UDYKMiAxCjI1NQpBQkNERUY="),
+        ),
+        ("file:///tmp/cover.bmp", Some("file:///tmp/cover.bmp")),
+        ("https://example.com/cover.bmp", Some("https://example.com/cover.bmp")),
+        ("https://foo_bar.test/cover.bmp", None),
+        ("data:image/png;base64,UE5H", None),
+        ("data:image/png;base64,iVBORw0KGgo=", None),
+        ("R0lGODlhYQ=", None),
+    ];
+    for service in [EmbeddingService::InfinityClip, EmbeddingService::JinaClip] {
+        let transport = MockTransport::new(|_, _| json!({"data":[{"embedding":[1,0]}]}));
+        let adapter = HttpEmbeddings::with_transport(service, "clip", transport.clone());
+        for (source, _) in cases {
+            adapter
+                .embed(&EmbedInput::new(source, Some(2)), EmbeddingMode::Document)
+                .await
+                .unwrap();
+        }
+        for ((source, uri), (_, request)) in cases.into_iter().zip(transport.requests()) {
+            match service {
+                EmbeddingService::InfinityClip => {
+                    assert_eq!(request["input"], uri.unwrap_or(source));
+                    assert_eq!(request["modality"], if uri.is_some() { "image" } else { "text" });
+                }
+                _ => assert_eq!(
+                    request["data"],
+                    match uri {
+                        Some(uri) => json!([{"uri":uri}]),
+                        None => json!([{"text":source}]),
+                    }
+                ),
+            }
+        }
+    }
 }
 
 #[test]
@@ -472,7 +723,6 @@ async fn recommendation_hits_fetches_seeds_runs_multisearch_and_hides_embeddings
 // PHP AiApisTest::test_clip_providers_send_canonical_base64_image_data
 // PHP AiApisTest::infinity_sends_local_image_bytes_for_all_embedding_methods
 // PHP AiApisTest::infinity_sends_dimensions_for_text_and_image
-// PHP AiApisTest::a_null_dimension_is_not_sent_as_zero
 // PHP AiApisTest::test_provider_jina_uploads_local_image_bytes
 async fn image_adapters_preserve_payload_width_and_local_bytes() {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -603,6 +853,7 @@ async fn malformed_provider_shapes_fail_at_the_adapter_boundary() {
 
 #[tokio::test]
 // PHP AiApisTest::test_batch_dimensions_match_the_fake_request
+// PHP AiApisTest::a_null_dimension_is_not_sent_as_zero
 // PHP AiApisTest::test_provider_batch_requests_respect_adapter_limits"Cohere"
 // PHP AiApisTest::test_provider_cohere_omits_dimensions_outside_model_options
 // PHP AiApisTest::cohere_embed_reads_the_embeddings_float_vector
@@ -619,12 +870,12 @@ async fn provider_widths_and_cohere_limits_survive_native_batching() {
         "embed-v4.0",
         wire.clone(),
     );
-    let result = cohere
-        .embed_batch(&vec![EmbedInput::new("guide", Some(256)); 97], EmbeddingMode::Document)
-        .await
-        .unwrap();
-    assert_eq!(result.len(), 97);
+    let mut inputs = vec![EmbedInput::new("guide", Some(256)); 97];
+    inputs.push(EmbedInput::without_dimensions("guide"));
+    let result = cohere.embed_batch(&inputs, EmbeddingMode::Document).await.unwrap();
+    assert_eq!(result.len(), 98);
     assert_eq!(result[96].len(), 256);
+    assert_eq!(result[97], [1., 1.]);
     let response = cohere
         .embed(&EmbedInput::new("guide", Some(5)), EmbeddingMode::Document)
         .await
@@ -640,12 +891,13 @@ async fn provider_widths_and_cohere_limits_survive_native_batching() {
         reqs.iter()
             .map(|(_, body)| body["texts"].as_array().unwrap().len())
             .collect::<Vec<_>>(),
-        [96, 1, 1, 1]
+        [96, 1, 1, 1, 1]
     );
     assert_eq!(reqs[0].1["output_dimension"], 256);
     assert!(reqs[2].1.get("output_dimension").is_none());
-    assert_eq!(reqs[3].1["output_dimension"], 256);
-    assert_eq!(reqs[3].1["input_type"], "search_query");
+    assert!(reqs[3].1.get("output_dimension").is_none());
+    assert_eq!(reqs[4].1["output_dimension"], 256);
+    assert_eq!(reqs[4].1["input_type"], "search_query");
 
     let wire = MockTransport::new(|_, _| json!({"data":[{"index":0,"embedding":vec![1.;1536]}]}));
     let ada = HttpEmbeddings::with_transport(EmbeddingService::OpenAi, "text-embedding-ada-002", wire.clone());
@@ -662,23 +914,34 @@ async fn provider_widths_and_cohere_limits_survive_native_batching() {
 
 #[tokio::test]
 // PHP AiApisTest::test_provider_decodes_packed_float_embeddings"OpenAI"
+// PHP AiApisTest::test_provider_decodes_packed_float_embeddings"Legacy OpenAI"
 // PHP AiApisTest::test_provider_decodes_packed_float_embeddings"Voyage"
+// PHP AiApisTest::test_provider_decodes_packed_float_embeddings"Legacy Voyage"
 // PHP AiApisTest::test_provider_decodes_packed_float_embeddings"Infinity"
 // PHP AiApisTest::test_provider_decodes_packed_float_embeddings"Infinity CLIP"
 async fn packed_float_embeddings_are_decoded_in_native_adapter_outputs() {
     for service in [
         EmbeddingService::OpenAi,
         EmbeddingService::Voyage,
+        EmbeddingService::VoyageLegacy,
         EmbeddingService::Infinity,
         EmbeddingService::InfinityClip,
     ] {
-        let wire = MockTransport::new(|_, _| json!({"data":[{"index":0,"embedding":"AACAPwAAAMA="}]}));
+        let wire = MockTransport::new(|_, body| {
+            let mut rows = vec![json!({"index":0,"embedding":"AACAPwAAAMA="})];
+            if body["input"].as_array().is_some_and(|inputs| inputs.len() == 2) {
+                rows.insert(0, json!({"index":1,"embedding":"AAAAwAAAgD8="}));
+            }
+            json!({"data":rows})
+        });
         let adapter = HttpEmbeddings::with_transport(service, "model", wire);
+        let input = EmbedInput::new("book", Some(2));
+        assert_eq!(adapter.embed(&input, EmbeddingMode::Document).await.unwrap(), [1., -2.]);
         let vectors = adapter
-            .embed_batch(&[EmbedInput::new("book", Some(2))], EmbeddingMode::Document)
+            .embed_batch(&[input, EmbedInput::new("guide", Some(2))], EmbeddingMode::Document)
             .await
             .unwrap();
-        assert_eq!(vectors, [vec![1., -2.]]);
+        assert_eq!(vectors, [vec![1., -2.], vec![-2., 1.]]);
     }
 }
 
@@ -744,7 +1007,7 @@ async fn rerank_adapters_send_ordered_structured_document_strings() {
     .collect::<Vec<_>>();
     let plan = Rerank {
         query: Some("book".into()),
-        top_k: 2,
+        top_k: Some(2),
         ..Default::default()
     };
     for service in [RerankService::Cohere, RerankService::Voyage, RerankService::Infinity] {
@@ -945,6 +1208,7 @@ async fn configured_embedding_adapters_index_and_search_documents() {
             ),
             ("infinity", EmbeddingService::Infinity, "BAAI/bge-small-en-v1.5"),
             ("voyage", EmbeddingService::Voyage, "voyage-2"),
+            ("voyage-legacy", EmbeddingService::VoyageLegacy, "voyage-3"),
         ] {
             let wire = MockTransport::new(adapter_vectors);
             let adapter = Arc::new(HttpEmbeddings::with_transport(service, model, wire.clone()));
@@ -1028,6 +1292,9 @@ async fn configured_embedding_adapters_index_and_search_documents() {
                 );
                 if service == EmbeddingService::Voyage {
                     assert_eq!(requests.last().unwrap().1["input_type"], "query");
+                }
+                if service == EmbeddingService::VoyageLegacy {
+                    assert!(requests.iter().all(|(_, body)| body.get("input_type").is_none()));
                 }
             })
             .await;
@@ -1233,7 +1500,7 @@ async fn configured_rerank_adapters_reorder_semantic_engine_hits() {
                 let ranked = Rerank {
                     query: Some("best framework".into()),
                     fields,
-                    top_k: 2,
+                    top_k: Some(2),
                 }
                 .run_formatted(response.php(), &adapter)
                 .await

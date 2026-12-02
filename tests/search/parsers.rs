@@ -10,6 +10,46 @@ use sigmie::{
     search::{Parsed, Properties, Search, parse_facets, parse_filter, parse_filter_for_facet, parse_sort},
 };
 
+#[test]
+fn scalar_comparisons_and_document_ids_keep_their_operator() {
+    let properties = Properties::new([sigmie::search::Field::new("price", "integer")]);
+    for (filter, expected) in [
+        ("_id:1..9", json!({"ids":{"values":["1..9"],"boost":1}})),
+        ("_id:..", json!({"ids":{"values":[".."],"boost":1}})),
+    ] {
+        let query = parse_filter(&properties, filter).unwrap().strict().unwrap();
+        assert_eq!(query["bool"]["must"][0], expected, "{filter}");
+    }
+
+    for filter in ["price>=[1,2]", "price>=0..10"] {
+        let parsed = parse_filter(&properties, filter).unwrap();
+        assert_eq!(
+            parsed.value["bool"]["must"][0],
+            json!({"match_none":{"boost":1}}),
+            "{filter}"
+        );
+        assert!(parsed.strict().is_err(), "{filter}");
+    }
+    assert!(parse_filter(&properties, "_id:3km[1,2]").unwrap().strict().is_err());
+}
+
+#[test]
+fn wildcard_filters_accept_engine_fields_with_exact_values() {
+    let properties = Properties::from_raw(&json!({
+        "labels":{"type":"flattened"},
+        "release":{"type":"version"},
+        "title":{"type":"match_only_text","fields":{"keyword":{"type":"keyword"}}}
+    }));
+    for (input, field) in [
+        ("labels:release*", "labels"),
+        ("release:1.*", "release"),
+        ("title:D*", "title.keyword"),
+    ] {
+        let query = parse_filter(&properties, input).unwrap().strict().unwrap();
+        assert!(query["bool"]["must"][0]["wildcard"][field].is_object(), "{query}");
+    }
+}
+
 fn capture() -> Value {
     serde_json::from_str(include_str!("../../parity/search/parser-capture.json")).unwrap()
 }

@@ -47,8 +47,14 @@ impl<'a> IndexAssertions<'a> {
 
     /// Assert whether at least one document satisfies every query clause.
     pub async fn assert_match(&self, clauses: &[Value], expected: bool) -> Result<(), Error> {
-        let query = json!({"bool":{"filter":clauses}});
-        let actual = self.client.count(self.target, Some(&query)).await? != 0;
+        let body = json!({"query":{"bool":{"filter":clauses}},"size":0,"track_total_hits":1});
+        let total = self
+            .client
+            .search(self.target, &body)
+            .await?
+            .total()
+            .ok_or(Error::InvalidResponse("expected an engine search total"))?;
+        let actual = total.value != 0;
         if actual == expected {
             return Ok(());
         }

@@ -49,6 +49,32 @@ async fn simulate_index_and_analyze() {
         .map(|t| t["token"].as_str().unwrap())
         .collect();
     assert_eq!(terms, ["hello", "world"]);
+
+    let legacy = Analysis::from_raw(json!({"analyzer":{"legacy":{
+        "tokenizer":"standard","filter":[
+            "autocomplete_english_lowercase","autocomplete_english_stopwords","autocomplete_english_stemmer"
+        ]
+    }}}))
+    .unwrap()
+    .to_raw();
+    let filters: Vec<_> = legacy["analyzer"]["legacy"]["filter"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| legacy["filter"][name.as_str().unwrap()].clone())
+        .collect();
+    let result: Value = client
+        .post(format!("{endpoint}/_analyze"))
+        .json(&json!({"tokenizer":"standard","filter":filters,"text":"THE running"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tokens = result["tokens"].as_array().expect("legacy filter tokens");
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0]["token"], "run");
 }
 
 #[tokio::test]
@@ -68,6 +94,7 @@ async fn render_keyword_search_template() {
         Field::new("author", "text"),
         Field::new("status", "keyword"),
         Field::new("enabled", "boolean"),
+        Field::new("Straße", "boolean"),
         Field::new("path", "path"),
     ]);
     let mut search = Search::new(&props);
@@ -80,16 +107,20 @@ async fn render_keyword_search_template() {
         .push(json!({"term":{"raw":"{{untouched}}"}}));
     let source = template.source().unwrap();
     let client = reqwest::Client::new();
-    for (input, params) in [
-        ("", json!({})),
+    for (input, lowercase, params) in [
+        ("", "", json!({})),
         (
             "enaBLED",
+            "enabled",
             json!({"query_string":"enaBLED","filters":[],"size":0,"sort":"author","facets":{}}),
         ),
         (
             "Mixed \"Quoted\" Path",
+            "mixed \"quoted\" path",
             json!({"query_string":"Mixed \"Quoted\" Path","sort":[]}),
         ),
+        ("STRASSE", "strasse", json!({"query_string":"STRASSE"})),
+        ("/İ/ΟΣ", "/i/οσ", json!({"query_string":"/İ/ΟΣ","sort":[]})),
     ] {
         let body = json!({"source":source,"params":SearchTemplate::params(params).unwrap()});
         let response = client
@@ -114,15 +145,14 @@ async fn render_keyword_search_template() {
             assert_eq!(must[0]["bool"]["filter"], json!([]));
             let clauses = must[1]["bool"]["should"].as_array().unwrap();
             assert!(clauses.contains(&json!({"term":{"enabled":{"boost":1,"value":true}}})));
+        } else if input == "STRASSE" {
+            let clauses = must[1]["bool"]["should"].as_array().unwrap();
+            assert!(clauses.contains(&json!({"term":{"Straße":{"boost":1,"value":true}}})));
         } else {
             assert_eq!(result["sort"], json!([]));
             let clauses = must[1]["bool"]["should"].as_array().unwrap();
             assert!(clauses.iter().any(|q| q["match"]["author"]["query"] == input));
-            assert!(
-                clauses
-                    .iter()
-                    .any(|q| q["prefix"]["path"]["value"] == input.to_lowercase())
-            );
+            assert!(clauses.iter().any(|q| q["prefix"]["path"]["value"] == lowercase));
         }
     }
 }
@@ -199,7 +229,7 @@ async fn indexed_keyword_filters_facets_and_inner_hits() {
     let checks = tokio::spawn(async move {
         let docs = client.collection(&index);
         docs.merge(&[
-            Document::new(json!({"title":"Desk lamp","sku":"id-65537","brand":"one","stock":12,"variants":[{"color":"blue"},{"color":"red"}]})).with_id("last"),
+            Document::new(json!({"title":"Desk lamp","sku":"id-65537","brand":"one","stock":12,"variants":[{"color":"blue"},{"color":"red"}]})).with_id("1..9"),
             Document::new(json!({"title":"Desk lamp","sku":"other","brand":"two","stock":7,"variants":[{"color":"red"}]})).with_id("other"),
             Document::new(json!({"title":"Desk lamp","sku":"sold","brand":"three","stock":0,"variants":[{"color":"red"}]})).with_id("sold"),
         ]).await.unwrap();
@@ -220,7 +250,7 @@ async fn indexed_keyword_filters_facets_and_inner_hits() {
         search.sort = "stock:desc".into();
         let result = search.execute(&client, &index).await.unwrap();
         assert_eq!(result["hits"].as_array().unwrap().len(), 1);
-        assert_eq!(result["hits"][0]["_id"], "last");
+        assert_eq!(result["hits"][0]["_id"], "1..9");
         assert_eq!(result["facets"]["brand"], json!({"one":1,"two":1}));
         assert_eq!(
             result["hits"][0]["_matches"]["variants"]["items"],
@@ -237,7 +267,7 @@ async fn indexed_keyword_filters_facets_and_inner_hits() {
             .raw(&index, "all", json!({}));
         let batch = batch.execute(&client).await.unwrap();
         let groups = batch.grouped_hits();
-        assert_eq!(groups["selected"][0]["_id"], "last");
+        assert_eq!(groups["selected"][0]["_id"], "1..9");
         assert_eq!(groups["remaining"][0]["_id"], "other");
         assert_eq!(groups["all"].as_array().unwrap().len(), 3);
         assert_eq!(batch.hits()[1]["_id"], "other");
@@ -249,7 +279,11 @@ async fn indexed_keyword_filters_facets_and_inner_hits() {
         large.filters = format!("sku:[{values}]");
         let result = large.execute(&client, &index).await.unwrap();
         assert_eq!(result["total"], 1);
-        assert_eq!(result["hits"][0]["_id"], "last");
+        assert_eq!(result["hits"][0]["_id"], "1..9");
+        large.filters = "_id:1..9".into();
+        let result = large.execute(&client, &index).await.unwrap();
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["hits"][0]["_id"], "1..9");
     }).await;
     cleanup.delete_index(&fixture_name).await.unwrap();
     checks.unwrap();
@@ -531,9 +565,10 @@ async fn formats_existing_multi_search_engine_response() -> Result<(), Box<dyn s
 // PHP SearchCorrectnessTest::test_template_weights_vector_matches
 // PHP SearchCorrectnessTest::test_a_semantic_template_respects_explicit_zero_min_score
 async fn execute_stored_hybrid_template() {
+    use sigmie::SigmieIndex;
     use sigmie::engine::{Client, Document, Engine};
-    use sigmie::search::{Search, SearchTemplate, query};
-    use sigmie::semantic::{SemanticField, VectorField, embedding_mapping};
+    use sigmie::search::{SearchTemplate, query};
+    use sigmie::semantic::{SemanticField, VectorField};
     let engine = if std::env::var_os("SIGMIE_TEST_OPENSEARCH").is_some() {
         Engine::OpenSearch
     } else {
@@ -546,21 +581,6 @@ async fn execute_stored_hybrid_template() {
         .as_nanos();
     let index = format!("sigmie-hybrid-template-{}-{stamp}", std::process::id());
     let request = |params| json!({"id":index, "params": SearchTemplate::params(params).unwrap()});
-    let hits = |params| {
-        let body = request(params);
-        let (client, index) = (&client, &index);
-        async move {
-            client
-                .search_template(index, &body)
-                .await
-                .unwrap()
-                .hits()
-                .unwrap()
-                .into_iter()
-                .map(|hit| hit.document.id.unwrap())
-                .collect::<Vec<_>>()
-        }
-    };
 
     let props = Properties::new([
         Field::new("title", "text"),
@@ -576,14 +596,13 @@ async fn execute_stored_hybrid_template() {
     );
     let approximate = title.vectors[0].name(&title.kind);
     let exact = title.vectors[1].name(&title.kind);
-    let mut definition = Analysis::default().index_body(&props, 1, 0);
-    definition["mappings"]["properties"]["_embeddings"] =
-        embedding_mapping(std::slice::from_ref(&title), engine).unwrap();
-    if engine == Engine::OpenSearch {
-        definition["settings"]["index.knn"] = json!(true);
-    }
+    let mut owner = SigmieIndex::new(client.clone(), &index, props)
+        .unwrap()
+        .with_semantic_fields([title]);
+    owner.replicas = 0;
+    let definition = owner.definition().unwrap();
     client
-        .create_index(&index, &definition["settings"], &definition["mappings"])
+        .create_index(&index, &json!(definition.settings()), definition.mappings())
         .await
         .unwrap();
     let collection = client.collection(&index);
@@ -617,28 +636,49 @@ async fn execute_stored_hybrid_template() {
         .unwrap();
     collection.refresh().await.unwrap();
 
-    let mut template = SearchTemplate::new(Search::new(&props));
-    template.search.engine = engine;
+    let mut template = owner.search_template();
     template.search.fields = Some(vec!["title".into()]);
     template.search.filters = "category:book".into();
+    template.search.highlighting(&["title"], "<em>", "</em>");
     template.search.filter_clauses.push(query::term("visible", true));
-    template.semantic_fields = vec![title];
     template.semantic_threshold = 0.9;
-    client
-        .put_search_script(&index, &template.stored_script().unwrap())
-        .await
-        .unwrap();
+    let stored = template.save(owner.client(), &index).await.unwrap();
+    let hits = |params| {
+        let (stored, index) = (&stored, &index);
+        async move {
+            stored
+                .run(index, params)
+                .await
+                .unwrap()
+                .hits()
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.document.id.unwrap())
+                .collect::<Vec<_>>()
+        }
+    };
 
     let vector = json!({"_embeddings_title":[1,0,0,0],"query_string":"nomatch"});
     assert_eq!(hits(vector.clone()).await, ["first"]);
+    let highlighted = client
+        .search_template(
+            &index,
+            &request(json!({"query_string":"Atlas","_embeddings_title":[1,0,0,0]})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        highlighted.raw()["hits"]["hits"][0]["highlight"]["title"],
+        json!(["<em>Atlas</em> guide"])
+    );
     assert!(
         hits(json!({"_embeddings_title":[1,0],"query_string":"nomatch"}))
             .await
             .is_empty()
     );
     assert_eq!(hits(json!({"_embeddings_title":[1,0,0]})).await, ["first"]);
-    let rendered = client.render_template(&request(vector.clone())).await.unwrap();
-    let must = &rendered["template_output"]["query"]["bool"]["must"];
+    let rendered = stored.render(vector.clone()).await.unwrap().unwrap();
+    let must = &rendered["query"]["bool"]["must"];
     let score = &must[1]["bool"]["should"][0]["function_score"];
     assert_eq!(score["boost_mode"], "replace");
     let knn = &score["query"]["bool"]["should"][0]["bool"]["should"][0]["knn"];
@@ -782,6 +822,7 @@ async fn render_scoped_hybrid_template() {
     template.search.engine = engine;
     let selected = ["authorname", "author.name", "title+subtitle", "東京"];
     template.search.fields = Some(selected.iter().map(|name| name.to_string()).collect());
+    template.search.highlighting(&["authorname"], "<em>", "</em>");
     template.semantic_fields = selected
         .into_iter()
         .chain(["ignored"])
@@ -799,6 +840,14 @@ async fn render_scoped_hybrid_template() {
         .render_template(&json!({"source":source,"params":params}))
         .await
         .unwrap();
+    assert_eq!(
+        result["template_output"]["highlight"]["fields"]["authorname"]["type"],
+        if engine == Engine::Elasticsearch {
+            "unified"
+        } else {
+            "plain"
+        }
+    );
     let alternatives = &result["template_output"]["query"]["bool"]["must"][1]["bool"]["should"][0]["function_score"]["query"]
         ["bool"]["should"];
     assert_eq!(alternatives.as_array().unwrap().len(), 4);
@@ -820,6 +869,10 @@ async fn render_scoped_hybrid_template() {
         .await
         .unwrap();
     let clauses = &result["template_output"]["query"]["bool"]["must"][1]["bool"]["should"];
+    assert_eq!(
+        result["template_output"]["highlight"]["fields"]["authorname"]["type"],
+        "plain"
+    );
     assert_eq!(clauses.as_array().unwrap().len(), 1);
     assert_eq!(clauses[0]["match"]["plain"]["query"], "words");
 }

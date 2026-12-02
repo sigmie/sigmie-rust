@@ -40,6 +40,7 @@ pub mod testing;
 pub mod vector;
 
 mod index;
+mod php_json;
 mod source;
 
-pub use index::{Provider, Sigmie, SigmieIndex};
+pub use index::{Provider, ProviderRegistry, Sigmie, SigmieIndex};

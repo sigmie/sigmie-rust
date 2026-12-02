@@ -95,7 +95,7 @@ fn ordered_vector_math_preserves_components_and_numeric_limits() {
 async fn vector_pool_only_populates_requested_text_and_dimension_pairs() {
     let source = FakeEmbeddings::new(4, 4, false);
     let known = EmbedInput::new("cached", Some(2));
-    let none = EmbedInput::new("same", None);
+    let none = EmbedInput::without_dimensions("same");
     let zero = EmbedInput::new("same", Some(0));
     let mut pool = VectorPool::new(true);
     pool.seed(known.clone(), vec![3., 4.]);

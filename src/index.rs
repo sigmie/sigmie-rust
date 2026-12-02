@@ -1,11 +1,13 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, mem::discriminant, ops::Index, sync::Arc};
 
 use crate::analytics::Dashboard;
 use crate::engine::{
-    BulkResponse, Client, Collection, Document, Error, IndexDefinition, ManagedIndex, Refresh, SearchResponse,
+    BulkResponse, Client, Collection, CollectionHook, Document, Error, IndexDefinition, IndexRebuild, ManagedIndex,
+    Refresh, SearchResponse,
 };
 use crate::search::{
-    MultiSearch, Parsed, PreparedSemanticSearch, Properties, Search, SearchResult, analysis::Analysis, parse_filter,
+    MultiSearch, Parsed, PreparedSemanticSearch, Properties, Search, SearchResult, SearchTemplate, analysis::Analysis,
+    parse_filter,
 };
 use crate::semantic::{EmbeddingProvider, FieldKind, RerankProvider, SemanticField, SemanticQuery, SemanticSearch};
 use serde_json::{Map, Value, json};
@@ -16,20 +18,116 @@ pub enum Provider {
     Rerank(Arc<dyn RerankProvider>),
 }
 
+impl Provider {
+    fn as_embeddings(&self) -> Option<&dyn EmbeddingProvider> {
+        match self {
+            Self::Embeddings(provider) => Some(provider.as_ref()),
+            Self::Rerank(_) => None,
+        }
+    }
+}
+
+/// Named providers available to a facade, index, or collection hook.
+/// A name can hold one registration per capability. A new registration replaces
+/// the same capability, and untyped lookup returns the latest registration.
+#[derive(Clone, Default)]
+pub struct ProviderRegistry(HashMap<String, Vec<Provider>>);
+
+impl ProviderRegistry {
+    pub fn get(&self, name: &str) -> Option<&Provider> {
+        self.0.get(name)?.last()
+    }
+
+    pub fn embedding(&self, name: &str) -> Option<&dyn EmbeddingProvider> {
+        self.0.get(name)?.iter().find_map(Provider::as_embeddings)
+    }
+
+    pub fn reranker(&self, name: &str) -> Option<&dyn RerankProvider> {
+        self.0.get(name)?.iter().find_map(|provider| match provider {
+            Provider::Rerank(provider) => Some(provider.as_ref()),
+            Provider::Embeddings(_) => None,
+        })
+    }
+
+    pub(crate) fn embeddings(&self) -> impl Iterator<Item = (String, &dyn EmbeddingProvider)> {
+        self.0.iter().filter_map(|(name, providers)| {
+            providers
+                .iter()
+                .find_map(Provider::as_embeddings)
+                .map(|provider| (name.clone(), provider))
+        })
+    }
+
+    pub(crate) fn insert(&mut self, name: String, provider: Provider) {
+        let providers = self.0.entry(name).or_default();
+        let capability = discriminant(&provider);
+        providers.retain(|entry| discriminant(entry) != capability);
+        providers.push(provider);
+    }
+
+    pub(crate) fn overlay(&mut self, other: &Self) {
+        for (name, providers) in &other.0 {
+            for provider in providers {
+                self.insert(name.clone(), provider.clone());
+            }
+        }
+    }
+}
+
+impl Index<&str> for ProviderRegistry {
+    type Output = Provider;
+
+    fn index(&self, name: &str) -> &Self::Output {
+        self.get(name).expect("no provider registered with this name")
+    }
+}
+
 /// Shared application configuration for constructing named indexes.
 #[derive(Clone)]
 pub struct Sigmie {
     client: Client,
     application: String,
-    providers: HashMap<String, Provider>,
+    providers: ProviderRegistry,
 }
 
+static PLUGINS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
 impl Sigmie {
+    /// Run a package's registration immediately against this facade.
+    pub fn extend(&mut self, register: impl FnOnce(&mut Self)) {
+        register(self);
+    }
+
+    /// Add a hook to collections and rebuilds created by this facade.
+    pub fn add_collection_hook(&mut self, hook: Arc<dyn CollectionHook>) {
+        self.client = self.client.clone().with_collection_hook(hook);
+    }
+
+    /// Register plugin names for this process. Registration accumulates across clients.
+    pub fn register_plugins(names: impl IntoIterator<Item = impl Into<String>>) {
+        let names: Vec<_> = names.into_iter().map(Into::into).collect();
+        PLUGINS.write().expect("plugin registry lock poisoned").extend(names);
+    }
+
+    /// Return names in registration order, including repeated registrations.
+    pub fn registered_plugins() -> Vec<String> {
+        PLUGINS.read().expect("plugin registry lock poisoned").clone()
+    }
+
+    /// Check the exact, case-sensitive name supplied during registration.
+    pub fn is_plugin_registered(name: &str) -> bool {
+        PLUGINS
+            .read()
+            .expect("plugin registry lock poisoned")
+            .iter()
+            .any(|entry| entry == name)
+    }
+
     pub fn new(client: Client) -> Self {
         Self {
             client,
             application: String::new(),
-            providers: HashMap::new(),
+            providers: ProviderRegistry::default(),
         }
     }
 
@@ -54,11 +152,13 @@ impl Sigmie {
         self.client.is_connected().await
     }
 
+    /// Register a provider by name and replace any registration of the same capability.
     pub fn register_api(&mut self, name: impl Into<String>, provider: Provider) -> &mut Self {
         self.providers.insert(name.into(), provider);
         self
     }
 
+    /// Return the latest provider registered under this name.
     pub fn api(&self, name: &str) -> Result<&Provider, Error> {
         self.providers
             .get(name)
@@ -66,26 +166,32 @@ impl Sigmie {
     }
 
     pub fn has_api(&self, name: &str) -> bool {
-        self.providers.contains_key(name)
+        self.providers.get(name).is_some()
     }
 
     pub fn reranker(&self, name: &str) -> Result<&dyn RerankProvider, Error> {
-        match self.api(name)? {
-            Provider::Rerank(provider) => Ok(provider.as_ref()),
-            Provider::Embeddings(_) => Err(Error::Validation(format!(
-                "Registered API \"{name}\" is not a reranking provider."
-            ))),
+        if let Some(provider) = self.providers.reranker(name) {
+            return Ok(provider);
         }
+        self.api(name)?;
+        Err(Error::Validation(format!(
+            "Registered API \"{name}\" is not a reranking provider."
+        )))
     }
 
     pub fn index(&self, name: impl Into<String>, properties: Properties) -> Result<SigmieIndex, Error> {
         let mut index = SigmieIndex::new(self.client.clone(), name, properties)?;
-        for (name, provider) in &self.providers {
-            if let Provider::Embeddings(provider) = provider {
-                index = index.with_embedding_provider(name.clone(), provider.clone());
-            }
-        }
+        index.providers.clone_from(&self.providers);
         Ok(index)
+    }
+
+    /// Resume the pending rebuild of an alias with the APIs registered on this facade.
+    pub async fn rebuilding(&self, alias: &str) -> Result<Option<IndexRebuild>, Error> {
+        Ok(self
+            .client
+            .rebuilding(alias)
+            .await?
+            .map(|rebuild| rebuild.with_providers(&self.providers)))
     }
 }
 
@@ -98,7 +204,7 @@ pub struct SigmieIndex {
     metadata: Map<String, Value>,
     write_collection: Collection,
     semantic_fields: Option<Vec<SemanticField>>,
-    embedding_providers: HashMap<String, Arc<dyn EmbeddingProvider>>,
+    providers: ProviderRegistry,
     pub analysis: Analysis,
     pub shards: u32,
     pub replicas: u32,
@@ -212,7 +318,7 @@ impl SigmieIndex {
             write_collection,
             analysis,
             semantic_fields: None,
-            embedding_providers: HashMap::new(),
+            providers: ProviderRegistry::default(),
             shards: 1,
             replicas: 2,
         })
@@ -257,20 +363,19 @@ impl SigmieIndex {
         self
     }
 
+    /// Set an index embedding provider, overriding an inherited embedding with the same name.
     pub fn with_embedding_provider(mut self, name: impl Into<String>, provider: Arc<dyn EmbeddingProvider>) -> Self {
-        self.embedding_providers.insert(name.into(), provider);
+        self.providers.insert(name.into(), Provider::Embeddings(provider));
         self
     }
 
+    /// Build the write collection. Index providers override its registrations of the same capability and name.
     pub fn collect(&self) -> Collection {
         let mut collection = self.write_collection.clone();
         if let Some(fields) = &self.semantic_fields {
             collection = collection.with_semantic_fields(fields.clone());
         }
-        for (name, provider) in &self.embedding_providers {
-            collection = collection.with_embedding_provider(name, provider.clone());
-        }
-        collection
+        collection.with_providers(&self.providers)
     }
 
     pub async fn merge(&self, documents: &[Document], refresh: Refresh) -> Result<BulkResponse, Error> {
@@ -296,6 +401,14 @@ impl SigmieIndex {
         search
     }
 
+    /// Build a stored search template with this index's schema, engine, and vector definitions.
+    pub fn search_template(&self) -> SearchTemplate<'_> {
+        SearchTemplate {
+            semantic_fields: self.semantic_fields.clone().unwrap_or_default(),
+            ..SearchTemplate::new(self.search_request())
+        }
+    }
+
     /// Prepare a semantic request for batch execution or cursor iteration.
     pub async fn prepare_semantic_search(
         &self,
@@ -318,11 +431,7 @@ impl SigmieIndex {
         mut semantic: SemanticSearch,
     ) -> Result<PreparedSemanticSearch<'a>, Error> {
         semantic.engine = self.client.engine();
-        let providers = self
-            .embedding_providers
-            .iter()
-            .map(|(name, provider)| (name.clone(), provider.as_ref()))
-            .collect();
+        let providers = self.providers.embeddings().collect();
         semantic
             .prepare_search(
                 search,
@@ -412,6 +521,24 @@ impl SigmieIndex {
         self.client.create_managed_index(&self.name, &self.definition()?).await
     }
 
+    /// Start a rebuild whose collection uses this index's write configuration.
+    pub async fn start_rebuild(&self) -> Result<IndexRebuild, Error> {
+        Ok(self
+            .client
+            .start_rebuild(&self.name, &self.definition()?)
+            .await?
+            .with_collection(self.collect()))
+    }
+
+    /// Resume this index's pending rebuild with its current write configuration.
+    pub async fn rebuilding(&self) -> Result<Option<IndexRebuild>, Error> {
+        Ok(self
+            .client
+            .rebuilding(&self.name)
+            .await?
+            .map(|rebuild| rebuild.with_collection(self.collect())))
+    }
+
     pub async fn update(&self) -> Result<ManagedIndex, Error> {
         self.client.upsert_index(&self.name, &self.definition()?).await
     }
@@ -421,23 +548,6 @@ impl SigmieIndex {
     }
 
     pub async fn delete(&self) -> Result<(), Error> {
-        let Some(raw) = self.client.get_index(&self.name).await? else {
-            return Ok(());
-        };
-        let targets = raw
-            .as_object()
-            .ok_or(Error::InvalidResponse("expected index metadata"))?;
-        for (physical, metadata) in targets {
-            crate::engine::literal_name(physical)?;
-            if physical != &self.name && !metadata["aliases"][&self.name].is_object() {
-                return Err(Error::InvalidResponse(
-                    "index does not match the requested name or alias",
-                ));
-            }
-        }
-        for physical in targets.keys() {
-            self.client.delete_index(physical).await?;
-        }
-        Ok(())
+        self.client.delete_indices(&[&self.name]).await
     }
 }

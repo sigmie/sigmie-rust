@@ -1,3 +1,5 @@
+mod redaction;
+
 use std::{
     collections::VecDeque,
     io::Read,
@@ -15,7 +17,12 @@ use reqwest::header::{ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, 
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 
-use super::response::{Error, RequestDetails, SearchResponse, check_engine_error, engine_error, object};
+use self::redaction::SigningRedactions;
+use super::response::{
+    Error, RequestDetails, SearchResponse, TransportError, check_engine_error, engine_error, object,
+};
+
+type RequestCustomizer = dyn Fn(&mut reqwest::Request) -> Result<(), Error> + Send + Sync;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Engine {
@@ -35,8 +42,10 @@ enum Authentication {
 pub struct Client {
     nodes: Arc<Mutex<VecDeque<Url>>>,
     http: reqwest::Client,
+    redirects_disabled: bool,
     engine: Engine,
     authentication: Option<Authentication>,
+    request_customizer: Option<Arc<RequestCustomizer>>,
     serverless: bool,
     http_errors: bool,
     pub(super) collection_hooks: Vec<std::sync::Arc<dyn super::CollectionHook>>,
@@ -72,25 +81,44 @@ pub(super) struct Response {
     pub json: Value,
     request: reqwest::Request,
     body: reqwest::Body,
+    pub(super) signing_redactions: Option<SigningRedactions>,
 }
 
 impl Response {
+    pub(super) fn body_bytes(&self) -> &[u8] {
+        self.body.as_bytes().expect("buffered engine response")
+    }
+
     pub fn check(&self) -> Result<(), Error> {
         check_engine_error(self.status, &self.json).map_err(|error| self.diagnostics(error))
     }
 
-    pub fn diagnostics(&self, error: Error) -> Error {
-        request_diagnostics(error, &self.request, self.body.as_bytes())
+    pub(super) fn multi_get_item_error(&self, item: &Value) -> Error {
+        let status = item["status"]
+            .as_u64()
+            .and_then(|code| u16::try_from(code).ok())
+            .unwrap_or(0);
+        self.diagnostics(engine_error(status, item.clone()))
     }
 
-    pub fn into_error(self) -> Error {
-        let Self {
-            status,
-            json,
-            request,
-            body,
-        } = self;
-        request_diagnostics(engine_error(status, json), &request, body.as_bytes())
+    pub fn diagnostics(&self, mut error: Error) -> Error {
+        let body = if let Some(redactions) = &self.signing_redactions {
+            if let Error::Engine(engine) = &mut error {
+                redactions.apply(&mut engine.payload);
+                for text in [&mut engine.kind, &mut engine.reason].into_iter().flatten() {
+                    redactions.text(text);
+                }
+            }
+            None
+        } else {
+            Some(self.body_bytes())
+        };
+        request_diagnostics(error, &self.request, body, self.signing_redactions.as_ref())
+    }
+
+    pub fn into_error(mut self) -> Error {
+        let error = engine_error(self.status, self.json.take());
+        self.diagnostics(error)
     }
 
     pub fn into_search(mut self) -> Result<SearchResponse, Error> {
@@ -145,20 +173,34 @@ impl Client {
     /// A connection failure retires that host for the lifetime of the pool.
     /// The caller receives the original failure, including for writes.
     pub fn from_hosts<'a>(hosts: impl IntoIterator<Item = &'a str>, engine: Engine) -> Result<Self, Error> {
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|error| Error::Transport(error.without_url()))?;
-        Self::with_pool(hosts, engine, http)
+        Self::with_http_builder(
+            hosts,
+            engine,
+            reqwest::Client::builder().timeout(Duration::from_secs(30)),
+        )
     }
 
-    /// Supply a preconfigured pool, for example to trust an engine's own TLS certificate.
+    /// Configure an HTTP pool, including TLS settings. Sigmie disables redirects before building it.
+    pub fn with_http_builder<'a>(
+        hosts: impl IntoIterator<Item = &'a str>,
+        engine: Engine,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self, Error> {
+        let http = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(Error::transport)?;
+        let mut client = Self::with_pool(hosts, engine, http)?;
+        client.redirects_disabled = true;
+        Ok(client)
+    }
+
+    /// Supply a preconfigured HTTP client for unsigned requests.
     pub fn with_http_client(endpoint: &str, engine: Engine, http: reqwest::Client) -> Result<Self, Error> {
         Self::with_pool([endpoint], engine, http)
     }
 
-    /// Use a configured HTTP client with a separate set of live engine nodes.
+    /// Use a configured HTTP client for unsigned requests with a separate set of live engine nodes.
     pub fn with_pool<'a>(
         hosts: impl IntoIterator<Item = &'a str>,
         engine: Engine,
@@ -176,8 +218,10 @@ impl Client {
         Ok(Self {
             nodes: Arc::new(Mutex::new(nodes)),
             http,
+            redirects_disabled: false,
             engine,
             authentication: None,
+            request_customizer: None,
             serverless: false,
             http_errors: false,
             collection_hooks: Vec::new(),
@@ -185,6 +229,7 @@ impl Client {
     }
 
     /// Return HTTP 4xx and 5xx statuses as transport errors before decoding the engine response.
+    /// The error includes the redacted request details and response body.
     /// The default lets callers interpret statuses such as a missing index on HEAD.
     pub fn with_http_errors(mut self, enabled: bool) -> Self {
         self.http_errors = enabled;
@@ -205,6 +250,20 @@ impl Client {
 
     pub fn with_bearer_token(self, token: &str) -> Result<Self, Error> {
         self.with_authorization("Bearer", token)
+    }
+
+    /// Customize the built request before dispatch. The callback sees Sigmie's headers,
+    /// URL, query parameters, and serialized body. Callback errors pass through before dispatch.
+    /// Use a client from `new`, `from_hosts`, or `with_http_builder` so signed
+    /// requests stop at redirects. Mark custom credential headers with
+    /// `HeaderValue::set_sensitive`. Sigmie also recognizes standard credential
+    /// headers and redacts query parameters added by the callback.
+    pub fn with_request_customizer(
+        mut self,
+        customize: impl Fn(&mut reqwest::Request) -> Result<(), Error> + Send + Sync + 'static,
+    ) -> Self {
+        self.request_customizer = Some(Arc::new(customize));
+        self
     }
 
     fn with_authorization(mut self, scheme: &str, credential: &str) -> Result<Self, Error> {
@@ -311,12 +370,16 @@ impl Client {
         query: &[(&str, &str)],
         body: Body<'_>,
     ) -> Result<Response, Error> {
+        if self.request_customizer.is_some() && !self.redirects_disabled {
+            return Err(Error::InvalidInput(
+                "request customization requires a Sigmie client with redirects disabled. Use with_http_builder",
+            ));
+        }
         let node = self.next_node()?;
         let mut url = node.clone();
         let full_path = format!("{}{path}", url.path().trim_end_matches('/'));
         url.set_path(&full_path);
 
-        let head = method == Method::HEAD;
         let mut request = self
             .http
             .request(method, url)
@@ -333,56 +396,80 @@ impl Client {
             Some(Authentication::Authorization(header)) => request.header(AUTHORIZATION, header.clone()),
             None => request,
         };
-        let request = request.build().map_err(|error| Error::Transport(error.without_url()))?;
-        let dispatched = request
+        let mut request = request.build().map_err(Error::transport)?;
+        let original = request
             .try_clone()
             .expect("JSON and NDJSON engine request bodies can be cloned");
+        if let Some(customize) = &self.request_customizer {
+            customize(&mut request)?;
+        }
+        let redactions = (self.request_customizer.is_some() || self.http_errors && self.authentication.is_some())
+            .then(|| SigningRedactions::new(&original, &mut request));
+        let head = request.method() == Method::HEAD;
         let response = self.http.execute(request).await.map_err(|error| {
             if error.is_connect() {
                 self.nodes.lock().expect("node pool lock").retain(|live| live != &node);
             }
-            Error::Transport(error.without_url())
+            Error::transport(error)
         })?;
-        if self.http_errors {
-            response
-                .error_for_status_ref()
-                .map_err(|error| Error::Transport(error.without_url()))?;
-        }
+        let status_error = if self.http_errors {
+            response.error_for_status_ref().err()
+        } else {
+            None
+        };
         let status = response.status().as_u16();
         let gzip = response
             .headers()
             .get(CONTENT_ENCODING)
             .is_some_and(|encoding| encoding.as_bytes().eq_ignore_ascii_case(b"gzip"));
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| Error::Transport(error.without_url()))?;
+        let bytes = response.bytes().await.map_err(Error::transport)?;
         let body = if gzip && !bytes.is_empty() && !head {
             let mut decoded = Vec::new();
-            MultiGzDecoder::new(bytes.as_ref())
-                .read_to_end(&mut decoded)
-                .map_err(|_| {
-                    request_diagnostics(
+            match MultiGzDecoder::new(bytes.as_ref()).read_to_end(&mut decoded) {
+                Ok(_) => reqwest::Body::from(decoded),
+                Err(_) if status_error.is_some() => reqwest::Body::from(bytes),
+                Err(_) => {
+                    return Err(request_diagnostics(
                         engine_error(status, json!({ "type": "invalid_gzip_response" })),
-                        &dispatched,
+                        &original,
                         None,
-                    )
-                })?;
-            reqwest::Body::from(decoded)
+                        redactions.as_ref(),
+                    ));
+                }
+            }
         } else {
             reqwest::Body::from(bytes)
         };
         let bytes = body.as_bytes().expect("buffered engine response");
+        if let Some(error) = status_error {
+            let response_body = match &redactions {
+                Some(redactions) => redactions.response_body(bytes),
+                None => String::from_utf8_lossy(bytes).into_owned(),
+            };
+            return Err(Error::Transport(TransportError::with_response(
+                error,
+                request_details(&original, redactions.as_ref()),
+                response_body,
+            )));
+        }
         let json = if head || bytes.is_empty() {
             Value::Null
         } else {
-            decode_json(status, bytes).map_err(|error| request_diagnostics(error, &dispatched, Some(bytes)))?
+            decode_json(status, bytes).map_err(|error| {
+                request_diagnostics(
+                    error,
+                    &original,
+                    redactions.is_none().then_some(bytes),
+                    redactions.as_ref(),
+                )
+            })?
         };
         Ok(Response {
             status,
             json,
-            request: dispatched,
+            request: original,
             body,
+            signing_redactions: redactions,
         })
     }
 
@@ -396,11 +483,8 @@ impl Client {
     }
 }
 
-fn request_diagnostics(mut error: Error, request: &reqwest::Request, response: Option<&[u8]>) -> Error {
-    let Error::Engine(engine) = &mut error else {
-        return error;
-    };
-    let body = request.body().and_then(reqwest::Body::as_bytes).and_then(|bytes| {
+fn request_details(request: &reqwest::Request, redactions: Option<&SigningRedactions>) -> RequestDetails {
+    let mut body = request.body().and_then(reqwest::Body::as_bytes).and_then(|bytes| {
         let content_type = request
             .headers()
             .get(CONTENT_TYPE)
@@ -418,11 +502,30 @@ fn request_diagnostics(mut error: Error, request: &reqwest::Request, response: O
             serde_json::from_slice(bytes).ok()
         }
     });
-    engine.request = Some(RequestDetails {
+    let mut uri = request.url().to_string();
+    if let Some(redactions) = redactions {
+        redactions.text(&mut uri);
+        if let Some(body) = &mut body {
+            redactions.apply(body);
+        }
+    }
+    RequestDetails {
         method: request.method().to_string(),
-        uri: request.url().to_string(),
+        uri,
         body,
-    });
+    }
+}
+
+fn request_diagnostics(
+    mut error: Error,
+    request: &reqwest::Request,
+    response: Option<&[u8]>,
+    redactions: Option<&SigningRedactions>,
+) -> Error {
+    let Error::Engine(engine) = &mut error else {
+        return error;
+    };
+    engine.request = Some(request_details(request, redactions));
     engine.response_body = response.map(|bytes| String::from_utf8_lossy(bytes).into_owned());
     error
 }
@@ -495,7 +598,7 @@ pub(super) fn require_target(index: &str) -> Result<(), Error> {
 }
 
 fn decode_json(status: u16, bytes: &[u8]) -> Result<Value, Error> {
-    match serde_json::from_slice(bytes) {
+    match crate::php_json::decode(bytes, i64::MAX as u64) {
         Ok(value) => Ok(value),
         Err(_) if !(200..300).contains(&status) => Ok(Value::String(String::from_utf8_lossy(bytes).into_owned())),
         Err(error) => Err(engine_error(

@@ -444,7 +444,7 @@ async fn forged_hit_metadata_and_nested_private_values_are_removed_from_response
     }));
     let (index, server) = scripted(
         vec![json!({"hits":{"total":{"value":1},"hits":[{
-            "_id":"actual", "_source":{"_id":"fake","_matches":{"fake":{}},"0":"zero","title":"Title",
+            "_id":"actual", "_source":{"_id":"fake","_matches":{"fake":{}},"1":"kept","2":"also","0":"zero","title":"Title",
                 "sections-list":[{"topic":"public","private":"hidden"}], "sections-list.private":"hidden"},
             "inner_hits":{"sections-list#1":{"hits":{"total":{"value":1},"hits":[{
                 "_nested":{"field":"sections-list","offset":0},"_source":{"topic":"public","private":"hidden"},
@@ -463,7 +463,7 @@ async fn forged_hit_metadata_and_nested_private_values_are_removed_from_response
     assert_eq!(
         response["hits"][0],
         json!({
-            "_id":"actual", "0":"zero", "title":"Title", "sections-list":[{"topic":"public"}],
+            "_id":"actual", "1":"kept","2":"also","0":"zero", "title":"Title", "sections-list":[{"topic":"public"}],
             "_matches":{"sections-list":{"total":1,"items":[{"_offset":0,"topic":"public"}]}}
         })
     );
@@ -473,6 +473,26 @@ async fn forged_hit_metadata_and_nested_private_values_are_removed_from_response
         body["_source"]["excludes"],
         json!(["_embeddings", "sections-list.private"])
     );
+}
+
+#[tokio::test]
+async fn schema_describes_the_nested_filter_group_for_flattened_children() {
+    let index = offline(
+        "orders",
+        Properties::from_raw(&json!({
+            "orders":{"type":"nested","properties":{
+                "id":{"type":"keyword"},
+                "customer":{"type":"object","properties":{"city":{"type":"keyword"}}}
+            }}
+        })),
+    );
+    let schema = index.tools().result(IndexTool::Describe, &json!({})).await.unwrap();
+    let orders = &schema["fields"][0];
+    assert_eq!(orders["name"], "orders");
+    assert_eq!(orders["filterable"], true);
+    assert_eq!(orders["sortable"], false);
+    assert_eq!(orders["facetable"], false);
+    assert_eq!(orders["filter"], "orders:{id:'value' AND customer.city:'value'}");
 }
 
 #[tokio::test]
@@ -582,6 +602,109 @@ async fn match_requests_accept_unicode_space_between_nested_paths() {
     let query = requests[0]["query"].to_string();
     assert!(query.contains(r#""name":"sections#1""#), "{query}");
     assert!(query.contains(r#""name":"comments#2""#), "{query}");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Elasticsearch and OpenSearch endpoints"]
+async fn live_tool_suite_scopes_every_query_and_withholds_embeddings() -> Result<(), Error> {
+    for (engine, endpoint) in [
+        (Engine::Elasticsearch, "SIGMIE_TEST_ELASTICSEARCH"),
+        (Engine::OpenSearch, "SIGMIE_TEST_OPENSEARCH"),
+    ] {
+        let client = Client::new(&std::env::var(endpoint).unwrap(), engine)?;
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let name = format!("sigmie-scoped-tools-{nonce}");
+        let props = Properties::from_raw(&json!({
+            "title":{"type":"text"}, "tenant":{"type":"keyword"}, "brand":{"type":"keyword"}, "created":{"type":"date"},
+            "sections":{"type":"nested","properties":{"text":{"type":"text"},"kind":{"type":"keyword"}}}
+        }));
+        client
+            .create_index(
+                &name,
+                &json!({"number_of_shards":1,"number_of_replicas":0}),
+                &json!({"properties":props.to_raw()}),
+            )
+            .await?;
+        let result = async {
+            let documents = [
+                ("a", "north", "Visible", "Solar plans", "Solar installation"),
+                ("b", "north", "Visible", "Other plans", "Wind installation"),
+                ("c", "south", "Outside", "Excluded solar plans", "Solar installation"),
+            ]
+            .map(|(id, tenant, brand, title, text)| BulkOperation::Index {
+                id: Some(id.into()),
+                source: json!({
+                    "tenant":tenant, "brand":brand, "title":title, "created":"2024-01-02",
+                    "sections":[{"text":"Introduction","kind":"intro"},{"text":text,"kind":"detail"}],
+                    "_embeddings":{"title":{"embedding":[123.25,124.25]}}
+                }),
+            });
+            client.bulk(&name, &documents, Refresh::WaitFor, false).await?;
+            let index = SigmieIndex::new(client.clone(), &name, props)?;
+            let tools = index
+                .tools()
+                .with_base_filters("tenant:'north'")?
+                .with_private_fields(["tenant"]);
+            let mut replies = Vec::new();
+            for (tool, args) in [
+                (IndexTool::Search, json!({"query":"solar","fields":"title,_embeddings"})),
+                (IndexTool::Search, json!({"query":"solar","fields":"title,_embeddings","matches":"sections.text"})),
+                (IndexTool::FilterValues, json!({"field":"brand"})),
+                (IndexTool::SampleDocuments, json!({"limit":20,"fields":"title,_embeddings"})),
+                (IndexTool::GetDocuments, json!({"ids":["a","c","b"],"fields":"title,_embeddings"})),
+                (IndexTool::Describe, json!({})),
+                (IndexTool::Analytics, json!({
+                    "widget":"table","date_field":"created","from":"2024-01-01","to":"2024-01-04","fields":"title,_embeddings"
+                })),
+                (IndexTool::Analytics, json!({
+                    "widget":"kpi","metric":"count","include_hits":1,"date_field":"created",
+                    "from":"2024-01-01","to":"2024-01-04","hit_fields":"title,_embeddings"
+                })),
+            ] {
+                replies.push(tools.result(tool, &args).await?);
+            }
+            Ok::<_, Error>(replies)
+        }
+        .await;
+        client.delete_index(&name).await?;
+        let [plain, matched, values, sample, get, describe, table, kpi]: [Value; 8] = result?.try_into().unwrap();
+
+        assert_eq!(plain["hits"], json!([{"_id":"a","title":"Solar plans"}]));
+        assert_eq!(
+            matched["hits"],
+            json!([{
+                "_id":"a","title":"Solar plans",
+                "_matches":{"sections":{"total":1,"items":[{"_offset":1,"text":"Solar installation"}]}}
+            }])
+        );
+        assert_eq!(values["values"], json!({"Visible":2}));
+        assert_eq!(
+            get,
+            json!([
+                {"_id":"a","_source":{"title":"Solar plans"}},
+                {"_id":"b","_source":{"title":"Other plans"}}
+            ])
+        );
+        let mut sample = sample.as_array().unwrap().clone();
+        sample.sort_by_key(|row| row["_id"].as_str().unwrap().to_owned());
+        assert_eq!(json!(sample), get);
+        assert_eq!(describe["index"], name);
+        let rows = table["rows"].as_array().unwrap();
+        let hits = kpi["hits"]["hits"].as_array().unwrap();
+        for (rows, key) in [(rows, "document"), (hits, "_source")] {
+            let mut titles = rows
+                .iter()
+                .map(|row| {
+                    let source = &row[key];
+                    assert_eq!(source.as_object().unwrap().len(), 1);
+                    source["title"].as_str().unwrap()
+                })
+                .collect::<Vec<_>>();
+            titles.sort_unstable();
+            assert_eq!(titles, ["Other plans", "Solar plans"]);
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]

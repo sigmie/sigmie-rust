@@ -6,6 +6,9 @@ rust-version = "1.88"
 license = "MIT"
 description = "Typed search for Elasticsearch and OpenSearch"
 
+[features]
+php-gd = ["dep:cc", "dep:pkg-config"]
+
 [dependencies]
 tokio = { version = "1", features = ["rt"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
@@ -16,9 +19,14 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # Combo fields read JSON object members in document order.
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 ring = "0.17"
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 icu_casemap = "2.2"
 icu_properties = "2.2"
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+pkg-config = { version = "0.3", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

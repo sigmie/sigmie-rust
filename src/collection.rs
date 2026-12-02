@@ -446,7 +446,7 @@ impl Collection<Value> {
             .collect()
     }
 
-    /// Keep the first occurrence of each scalar's string representation.
+    /// Keep the first occurrence of each scalar using PHP's default string representation.
     pub fn unique(&self) -> Self {
         let mut seen = std::collections::HashSet::new();
         self.filter(|value, _| {
@@ -454,10 +454,10 @@ impl Collection<Value> {
                 Value::Null | Value::Bool(false) => String::new(),
                 Value::Bool(true) => String::from("1"),
                 Value::String(value) => value.clone(),
-                Value::Number(number) => {
-                    let text = number.to_string();
-                    text.strip_suffix(".0").unwrap_or(&text).to_owned()
-                }
+                Value::Number(number) => number
+                    .as_f64()
+                    .filter(|_| number.is_f64())
+                    .map_or_else(|| number.to_string(), php_float_string),
                 Value::Array(_) | Value::Object(_) => return true,
             };
             seen.insert(text)
@@ -493,6 +493,25 @@ impl Collection<Value> {
         }
         Ok(groups)
     }
+}
+
+fn php_float_string(value: f64) -> String {
+    // PHP's default precision is 14 significant digits with scientific notation below 1e-4 or at 1e14.
+    let scientific = format!("{value:.13e}");
+    let (mantissa, exponent) = scientific.split_once('e').expect("f64 scientific notation");
+    let exponent: i32 = exponent.parse().expect("f64 scientific exponent");
+    if (-4..14).contains(&exponent) {
+        let precision = (13 - exponent) as usize;
+        let fixed = format!("{value:.precision$}");
+        return match fixed.split_once('.') {
+            Some(_) => fixed.trim_end_matches('0').trim_end_matches('.').to_owned(),
+            None => fixed,
+        };
+    }
+
+    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+    let decimal = if mantissa.contains('.') { "" } else { ".0" };
+    format!("{mantissa}{decimal}E{exponent:+}")
 }
 
 fn row_field<'a>(value: &'a Value, field: &str) -> Option<&'a Value> {

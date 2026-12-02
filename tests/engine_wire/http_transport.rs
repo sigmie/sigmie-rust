@@ -9,6 +9,329 @@ use sigmie::engine::{Client, Engine, Error, MultiSearchRequest, Refresh};
 use crate::loopback::{Request, fixture, fixture_with_headers, read_request, serve, serve_requests};
 
 #[tokio::test]
+async fn request_customizer_receives_final_json_and_ndjson_before_dispatch() {
+    let responses = [
+        (200, r#"{"deleted":1,"failures":[]}"#),
+        (
+            200,
+            r#"{"items":[{"create":{"status":201,"_id":"1","_index":"movies"}}]}"#,
+        ),
+    ];
+    let (client, server) = fixture(Engine::Elasticsearch, &responses);
+    let client = client
+        .with_bearer_token("local-test-token")
+        .unwrap()
+        .with_request_customizer(|request| {
+            assert_eq!(request.method(), reqwest::Method::POST);
+            assert_eq!(request.headers()["authorization"], "Bearer local-test-token");
+            let body = request.body().and_then(reqwest::Body::as_bytes).unwrap();
+            match request.url().path() {
+                "/movies/_delete_by_query" => {
+                    assert_eq!(request.url().query(), Some("refresh=true"));
+                    assert_eq!(request.headers()["content-type"], "application/json");
+                    assert_eq!(body, br#"{"query":{"term":{"year":2000}}}"#);
+                }
+                "/movies/_bulk" => {
+                    assert_eq!(request.url().query(), Some("refresh=wait_for&require_alias=true"));
+                    assert_eq!(request.headers()["content-type"], "application/x-ndjson");
+                    assert_eq!(body, b"{\"create\":{\"_id\":\"1\"}}\n{\"title\":\"Alien\"}\n");
+                }
+                path => panic!("unexpected path {path}"),
+            }
+            request.url_mut().query_pairs_mut().append_pair("proof", "signed=+");
+            request
+                .headers_mut()
+                .insert("x-request-proof", "signed".parse().unwrap());
+            Ok(())
+        });
+    client
+        .clone()
+        .delete_by_query("movies", &json!({"term":{"year":2000}}), Refresh::Immediate)
+        .await
+        .unwrap();
+    let doc = sigmie::engine::Document::new(json!({"title":"Alien"})).with_id("1");
+    client
+        .collection("movies")
+        .with_refresh(Refresh::WaitFor)
+        .require_alias()
+        .add(doc)
+        .await
+        .unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(
+        requests[0].line,
+        "POST /movies/_delete_by_query?refresh=true&proof=signed%3D%2B HTTP/1.1"
+    );
+    assert_eq!(
+        requests[1].line,
+        "POST /movies/_bulk?refresh=wait_for&require_alias=true&proof=signed%3D%2B HTTP/1.1"
+    );
+    assert!(requests.iter().all(|request| {
+        request
+            .headers
+            .iter()
+            .any(|header| header == "x-request-proof: signed\r\n")
+    }));
+    assert_eq!(
+        requests[1].ndjson(),
+        [json!({"create":{"_id":"1"}}), json!({"title":"Alien"})]
+    );
+}
+
+#[tokio::test]
+async fn request_customizer_errors_prevent_dispatch_without_retiring_the_node() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200, r#"{"node":"online"}"#)]);
+    let first = AtomicBool::new(true);
+    let client = client.with_request_customizer(move |_| {
+        if first.swap(false, Ordering::Relaxed) {
+            return Err(Error::Validation("signing credentials unavailable".into()));
+        }
+        Ok(())
+    });
+    assert!(matches!(
+        client.info().await,
+        Err(Error::Validation(message)) if message == "signing credentials unavailable"
+    ));
+    assert_eq!(client.info().await.unwrap()["node"], "online");
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn signed_errors_redact_headers_query_parameters_and_reflected_credentials() {
+    const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 Credential=local-access-id/20261202/test/es/aws4_request, SignedHeaders=host, Signature=local-signature";
+    let error = json!({
+        "type":"security_exception",
+        "reason":"rejected local-access-id and local-signature",
+        "proof":["unsafe+token","unsafe%2Btoken","local-session-token"],
+    });
+    let rejected = json!({"error":error,"status":403}).to_string();
+    let bulk = json!({"items":[{"create":{"_id":"1","status":403,"error":error}}]}).to_string();
+    let (client, server) = fixture(Engine::OpenSearch, &[(403, &rejected), (200, &bulk)]);
+    let client = client.with_request_customizer(|request| {
+        request
+            .headers_mut()
+            .insert("authorization", AUTHORIZATION.parse().unwrap());
+        request
+            .headers_mut()
+            .insert("x-amz-security-token", "local-session-token".parse().unwrap());
+        request
+            .url_mut()
+            .query_pairs_mut()
+            .append_pair("custom-token", "unsafe+token");
+        Ok(())
+    });
+    let error = client.search("movies", &json!({"size":1})).await.unwrap_err();
+    let doc = sigmie::engine::Document::new(json!({"title":"Alien"})).with_id("1");
+    let bulk_error = client.collection("movies").add(doc).await.unwrap_err();
+    for error in [&error, &bulk_error] {
+        assert_eq!(error.status(), Some(403));
+        assert_eq!(error.kind(), Some("security_exception"));
+        assert_eq!(error.reason(), Some("rejected [redacted] and [redacted]"));
+        let diagnostics = format!("{error:?}");
+        for value in [
+            "local-access-id",
+            "local-signature",
+            "unsafe+token",
+            "unsafe%2Btoken",
+            "local-session-token",
+        ] {
+            assert!(!diagnostics.contains(value));
+        }
+    }
+    let Error::Engine(error) = error else {
+        panic!("expected an engine error");
+    };
+    assert!(error.response_body.is_none());
+    let request = error.request.unwrap();
+    assert!(request.uri.ends_with("/movies/_search"));
+    assert_eq!(request.body, Some(json!({"size":1})));
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn request_customizer_rejects_an_initialized_client_before_dispatch() {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let endpoint = socket.local_addr().unwrap().to_string();
+    let client = Client::with_http_client(&endpoint, Engine::Elasticsearch, reqwest::Client::new())
+        .unwrap()
+        .with_request_customizer(|_| panic!("an unverified client must not run the signing callback"));
+    assert!(matches!(
+        client.search("movies", &json!({})).await,
+        Err(Error::InvalidInput(_))
+    ));
+}
+
+#[tokio::test]
+async fn signed_builder_disables_redirects_even_when_the_builder_opts_in() {
+    let (endpoint, server) = serve_requests(1, |request| {
+        assert_eq!(request.line, "POST /movies/_search HTTP/1.1");
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|header| header == "x-amz-security-token: local-session-token\r\n")
+        );
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|header| header == "x-request-group: reports\r\n")
+        );
+        (307, "Location: /reports/_search\r\n", Vec::new())
+    });
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("X-Request-Group", "reports".parse().unwrap());
+    let builder = reqwest::Client::builder()
+        .default_headers(headers)
+        .redirect(reqwest::redirect::Policy::limited(10));
+    let client = Client::with_http_builder([endpoint.as_str()], Engine::Elasticsearch, builder)
+        .unwrap()
+        .with_request_customizer(|request| {
+            request
+                .headers_mut()
+                .insert("x-amz-security-token", "local-session-token".parse().unwrap());
+            Ok(())
+        });
+    let error = client.search("movies", &json!({})).await.unwrap_err();
+    assert_eq!(error.status(), Some(307));
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn signed_error_keeps_native_kind_with_an_ordinary_request_header() {
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[(
+            404,
+            r#"{"error":{"type":"index_not_found_exception","reason":"index is missing"}}"#,
+        )],
+    );
+    let client = client.with_request_customizer(|request| {
+        request
+            .headers_mut()
+            .insert("x-request-group", "index".parse().unwrap());
+        Ok(())
+    });
+    let error = client.search("movies", &json!({})).await.unwrap_err();
+    assert_eq!(error.status(), Some(404));
+    assert_eq!(error.kind(), Some("index_not_found_exception"));
+    assert_eq!(error.reason(), Some("index is missing"));
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn strict_http_errors_keep_redacted_request_and_response_details() {
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (
+                404,
+                r#"{"error":{"type":"index_not_found_exception","reason":"Missing movies"}}"#,
+            ),
+            (
+                403,
+                concat!(
+                    r#"{"error":{"reason":"Rejected local-session-token and local%2Bproof","detail":"opaque\u0022value"}"#,
+                    r#", "value":18446744073709551616}"#,
+                ),
+            ),
+        ],
+    );
+    let strict = client.with_http_errors(true);
+    let error = strict.search("movies", &json!({"size":1})).await.unwrap_err();
+    assert_eq!(error.status(), Some(404));
+    let Error::Transport(error) = error else {
+        panic!("expected an HTTP status error");
+    };
+    let request = error.request.unwrap();
+    assert!(request.uri.ends_with("/movies/_search"));
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.body, Some(json!({"size":1})));
+    assert_eq!(
+        error.response_body.as_deref(),
+        Some(r#"{"error":{"type":"index_not_found_exception","reason":"Missing movies"}}"#)
+    );
+
+    let signed = strict.with_request_customizer(|request| {
+        request
+            .headers_mut()
+            .insert("x-amz-security-token", "local-session-token".parse().unwrap());
+        let mut proof = reqwest::header::HeaderValue::from_static("opaque\"value");
+        proof.set_sensitive(true);
+        request.headers_mut().insert("x-private-proof", proof);
+        request
+            .url_mut()
+            .query_pairs_mut()
+            .append_pair("signature", "local+proof");
+        Ok(())
+    });
+    let error = signed.search("movies", &json!({"size":1})).await.unwrap_err();
+    assert_eq!(error.status(), Some(403));
+    let diagnostics = format!("{error:?}");
+    assert!(!diagnostics.contains("local-session-token"));
+    assert!(!diagnostics.contains("local%2Bproof"));
+    assert!(!diagnostics.contains("opaque"));
+    assert!(!diagnostics.contains("signature="));
+    let Error::Transport(error) = error else {
+        panic!("expected an HTTP status error");
+    };
+    assert!(error.request.unwrap().uri.ends_with("/movies/_search"));
+    assert_eq!(
+        error.response_body.as_deref(),
+        Some(concat!(
+            r#"{"error":{"reason":"Rejected [redacted] and [redacted]","detail":"[redacted]"}"#,
+            r#", "value":18446744073709551616}"#,
+        ))
+    );
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn patch_snapshot_errors_use_signed_request_diagnostics() {
+    use sigmie::{
+        engine::Document,
+        search::{Field, Properties},
+        semantic::{FieldKind, SemanticField},
+    };
+
+    let reply = json!({"docs":[{"_id":"1","status":403,"error":{
+        "type":"security_exception", "reason":"rejected local-patch-signature"
+    }}]})
+    .to_string();
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200, &reply)]);
+    let client = client.with_request_customizer(|request| {
+        request
+            .url_mut()
+            .query_pairs_mut()
+            .append_pair("signature", "local-patch-signature");
+        Ok(())
+    });
+    let mut field = SemanticField::new("label", []);
+    field.kind = FieldKind::Combo(vec!["title".into()]);
+    let error = client
+        .collection("movies")
+        .with_properties(Properties::new([Field::new("title", "keyword")]))
+        .with_semantic_fields([field])
+        .merge(&[Document::new(json!({"title":"Matrix"})).with_id("1")])
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(403));
+    assert_eq!(error.kind(), Some("security_exception"));
+    assert_eq!(error.reason(), Some("rejected [redacted]"));
+    assert!(!format!("{error:?}").contains("local-patch-signature"));
+    let Error::Engine(error) = error else {
+        panic!("expected an engine error");
+    };
+    let request = error.request.unwrap();
+    assert!(request.uri.ends_with("/movies/_mget"));
+    assert_eq!(request.body, Some(json!({"ids":["1"]})));
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn node_rotation_shares_health_across_clones_and_keeps_http_errors_live() {
     let (first, a) = serve(vec![(503, "", b"{}".to_vec()), (200, "", br#"{"node":"a"}"#.to_vec())]);
     let (second, b) = serve(vec![(200, "", br#"{"node":"b"}"#.to_vec())]);
@@ -356,7 +679,7 @@ async fn configured_async_client_keeps_headers_and_follows_redirects() {
     let replies = [
         (404, ""),
         (404, ""),
-        (503, r#"{"error":{"reason":"offline"}}"#),
+        (503, "upstream unavailable"),
         (200, r#"{"hits":{"total":3}}"#),
     ];
     let (client, server) = fixture(Engine::Elasticsearch, &replies);
@@ -367,7 +690,10 @@ async fn configured_async_client_keeps_headers_and_follows_redirects() {
     assert_eq!(missing.status(), Some(404));
     let unavailable = strict.search("movies", &json!({})).await.unwrap_err();
     assert_eq!(unavailable.status(), Some(503));
-    assert!(matches!(unavailable, Error::Transport(_)));
+    assert!(matches!(
+        unavailable,
+        Error::Transport(cause) if cause.response_body.as_deref() == Some("upstream unavailable")
+    ));
     assert_eq!(
         strict
             .search("movies", &json!({}))
@@ -379,4 +705,17 @@ async fn configured_async_client_keeps_headers_and_follows_redirects() {
         3
     );
     assert_eq!(server.join().unwrap().len(), 4);
+}
+
+#[test]
+fn registered_plugin_names_are_exact_and_accumulate() {
+    use sigmie::Sigmie;
+    Sigmie::register_plugins(["1", "analysis-icu"]);
+    Sigmie::register_plugins(["analysis-phonetic", "analysis-icu"]);
+    assert!(Sigmie::registered_plugins().ends_with(&["analysis-phonetic".into(), "analysis-icu".into()]));
+    assert!(Sigmie::is_plugin_registered("1"));
+    assert!(!Sigmie::is_plugin_registered("01"));
+    assert!(Sigmie::is_plugin_registered("analysis-icu"));
+    assert!(Sigmie::is_plugin_registered("analysis-phonetic"));
+    assert!(!Sigmie::is_plugin_registered("Analysis-ICU"));
 }

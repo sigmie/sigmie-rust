@@ -1,3 +1,4 @@
+use crate::analytics_client;
 use crate::json_fixture::{diff, diff_with, php_integral_float};
 use serde_json::{Value, json};
 use sigmie::{
@@ -41,8 +42,10 @@ fn php_analytics_number(path: &str, expected: &Value, actual: &Value) -> bool {
             | ["", "ok", "result", "series", _, "value"]
             | ["", "ok", "series", _, "label" | "value"]
             | ["", "ok", "groups", _, "series", _, "value"]
+            | ["", "ok", "buckets", _, "label"]
             | ["", "ok", "rows", _, "key" | "value"]
-            | ["", "ok", "rows", _, "metrics", "avg_amount"]
+            | ["", "ok", "rows", _, "metrics", "avg_amount" | "hours"]
+            | ["", "ok", "rows", _, "cells", _, "value"]
             | ["", "ok", "steps", _, "conversion" | "step_conversion"]
     );
     metric && php_integral_float(expected, actual)
@@ -102,16 +105,21 @@ async fn replay(client: &Client, index_name: &str, row: &Value) -> Result<Value,
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn php_tool_results() {
-    let endpoint = std::env::var("SIGMIE_TEST_URL").unwrap();
-    let client = Client::new(&endpoint, Engine::Elasticsearch).unwrap();
+    let client = analytics_client().unwrap();
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let mut failures = Vec::new();
-    for (i, line) in include_str!("../../parity/analytics/tool.jsonl").lines().enumerate() {
+    let captured = match std::env::var("SIGMIE_TEST_ANALYTICS_ORACLE") {
+        Ok(path) => std::fs::read_to_string(path).unwrap(),
+        Err(std::env::VarError::NotPresent) => include_str!("../../parity/analytics/tool.jsonl").to_owned(),
+        Err(error) => panic!("{error}"),
+    };
+    assert!(!captured.is_empty());
+    for (i, line) in captured.lines().enumerate() {
         let row: Value = serde_json::from_str(line).unwrap();
         let name = format!("sigmie-analytics-tool-{}-{nonce}-{i}", std::process::id());
         let res = replay(&client, &name, &row).await;
@@ -348,7 +356,7 @@ fn histogram_measurements_keep_occupied_bands() {
         from: "2024-01-01",
         to: "2024-01-02",
         field: "price",
-        interval: 1u32.try_into().unwrap(),
+        interval: 1u64.try_into().unwrap(),
         metric: Some(Metric::Avg("rating")),
     };
     assert_eq!(
@@ -356,7 +364,7 @@ fn histogram_measurements_keep_occupied_bands() {
         json!({"field":"price","interval":1,"min_doc_count":1})
     );
     let histogram = Histogram {
-        interval: 10u32.try_into().unwrap(),
+        interval: 10u64.try_into().unwrap(),
         ..histogram
     };
     let result=histogram.extract(&json!({"ratings":{"buckets":{"buckets":[{"key":0,"doc_count":2,"metric":{"value":null}},{"key":10,"doc_count":0,"metric":{"value":null}},{"key":20,"doc_count":3,"metric":{"value":4.5}}]}}})).unwrap();
@@ -369,11 +377,11 @@ fn histogram_measurements_keep_occupied_bands() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn analytics_windows_count_only_representable_instants() -> Result<(), Box<dyn std::error::Error>> {
     use chrono::TimeZone;
     use sigmie::analytics::{AnalyticsWindow, Interval, Kpi, Metric, Trend, Widget, WindowFormat};
-    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?, Engine::Elasticsearch)?;
+    let client = analytics_client()?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
@@ -468,11 +476,11 @@ async fn analytics_windows_count_only_representable_instants() -> Result<(), Box
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn dashboard_widgets_share_sales_but_apply_their_own_filters_and_windows()
 -> Result<(), Box<dyn std::error::Error>> {
     use sigmie::analytics::{GroupedTrend, Interval, Kpi, Metric, Trend, Widget};
-    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?, Engine::Elasticsearch)?;
+    let client = analytics_client()?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
@@ -613,9 +621,9 @@ async fn dashboard_widgets_share_sales_but_apply_their_own_filters_and_windows()
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn analytics_preserves_typed_group_keys_and_finite_extrema() -> Result<(), Box<dyn std::error::Error>> {
-    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?, Engine::Elasticsearch)?;
+    let client = analytics_client()?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
@@ -725,7 +733,7 @@ async fn widget_results(
     docs: Vec<Value>,
     widgets: Vec<Value>,
 ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
-    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?, Engine::Elasticsearch)?;
+    let client = analytics_client()?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
@@ -764,7 +772,7 @@ async fn widget_results(
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn structured_request_values_reach_widgets_with_php_normalization() -> Result<(), Box<dyn std::error::Error>> {
     let mapping = json!({
         "date": {"type": "date"},
@@ -813,7 +821,7 @@ async fn structured_request_values_reach_widgets_with_php_normalization() -> Res
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn calendar_windows_select_the_same_instants_in_each_widget() -> Result<(), Box<dyn std::error::Error>> {
     use chrono::{Datelike, Months};
     let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).date_naive();
@@ -877,7 +885,7 @@ async fn calendar_windows_select_the_same_instants_in_each_widget() -> Result<()
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn aliases_merge_before_ranking_and_preserve_counts() -> Result<(), Box<dyn std::error::Error>> {
     let mut docs = vec![];
     for (product, amount) in [
@@ -930,7 +938,7 @@ async fn aliases_merge_before_ranking_and_preserve_counts() -> Result<(), Box<dy
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn count_uses_documents_across_rankings_and_pipelines() -> Result<(), Box<dyn std::error::Error>> {
     let docs = vec![
         json!({"at":["2024-01-01T00:00:00Z","2024-01-01T01:00:00Z","2024-01-01T02:00:00Z"],"group":"a","other":"a"}),

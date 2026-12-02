@@ -2,7 +2,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 use super::collection::Refresh;
-use super::response::{Error, engine_error, failed_shards, object, response_value};
+use super::response::{Error, failed_shards, object, response_value};
 use super::transport::{Body, Client, push_line, require_target, segment, target};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -294,7 +294,16 @@ impl Client {
             };
             for (operation, item) in operations[batch].iter().zip(items) {
                 match BulkItem::decode(operation.action(), item) {
-                    Ok(item) => result.items.push(item),
+                    Ok(mut item) => {
+                        if let Some(redactions) = response.signing_redactions.as_ref().filter(|_| item.failed()) {
+                            redactions.apply(&mut item.raw);
+                            item.error = item.raw["error"].clone();
+                            for text in [&mut item.id, &mut item.index, &mut item.result].into_iter().flatten() {
+                                redactions.text(text);
+                            }
+                        }
+                        result.items.push(item);
+                    }
                     Err(error) => return Err(result.interrupted(error)),
                 }
             }
@@ -350,11 +359,7 @@ impl Client {
         let mut found = Vec::new();
         for doc in docs {
             if !doc["error"].is_null() {
-                let status = doc["status"]
-                    .as_u64()
-                    .and_then(|status| u16::try_from(status).ok())
-                    .unwrap_or(response.status);
-                return Err(response.diagnostics(engine_error(status, doc.clone())));
+                return Err(response.multi_get_item_error(doc));
             }
             if doc["found"]
                 .as_bool()

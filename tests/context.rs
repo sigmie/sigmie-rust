@@ -141,7 +141,42 @@ fn context_uses_a_field_object_for_selected_null_and_missing_values() {
     };
     assert_eq!(
         composer.compose(&[hit(json!({"title":"Guide","summary":null}))]),
-        r#"{"summary":null,"title":"Guide"}"#
+        r#"{"title":"Guide","summary":null}"#
     );
     assert_eq!(composer.compose(&[hit(json!({"film":"Up"}))]), "{}");
+}
+
+#[test]
+fn default_context_matches_php_prompt_json() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!("../parity/ai/context.json")).unwrap();
+    for case in cases {
+        let fields: Vec<_> = case["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field.as_str().unwrap())
+            .collect();
+        let composer = ContextComposer {
+            fields: &fields,
+            ..Default::default()
+        };
+        assert_eq!(
+            composer.compose(&[hit(case["source"].clone())]),
+            case["context"].as_str().unwrap()
+        );
+    }
+}
+
+#[test]
+fn context_preserves_unsigned_integers_in_caller_constructed_hits() {
+    let hits = [hit(json!({"sku":u64::MAX,"nested":[{"sku":9223372036854775808_u64}]}))];
+    assert_eq!(
+        ContextComposer::default().compose(&hits),
+        r#"{"sku":"18446744073709551615","nested":[{"sku":"9223372036854775808"}]}"#
+    );
+    let selected = ContextComposer {
+        fields: &["nested.sku"],
+        ..Default::default()
+    };
+    assert_eq!(selected.compose(&hits), r#"{"nested.sku":"9223372036854775808"}"#);
 }

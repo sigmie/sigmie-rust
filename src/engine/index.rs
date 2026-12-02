@@ -296,11 +296,17 @@ impl Client {
 
     pub async fn get_alias(&self, alias: &str) -> Result<Option<Value>, Error> {
         let path = format!("/_alias/{}", segment(alias, true)?);
-        let response = self.exchange(Method::GET, &path, &[], Body::Empty).await?;
+        let mut response = self.exchange(Method::GET, &path, &[], Body::Empty).await?;
         if response.status == 404 {
             return Ok(None);
         }
-        index_lookup(response.check().map(|()| response))
+        let checked = response.check();
+        // Alias filters are sent back to the engine during cutover. Retain native unsigned terms.
+        if checked.is_ok() && crate::php_json::has_special_integer(response.body_bytes()) {
+            response.json = crate::php_json::decode(response.body_bytes(), u64::MAX)
+                .map_err(|_| Error::InvalidResponse("invalid alias definition"))?;
+        }
+        index_lookup(checked.map(|()| response))
     }
 
     /// Apply multiple alias actions in one engine request.
@@ -332,7 +338,7 @@ impl Client {
                 .map(|item| item["error"].clone())
                 .filter(|error| !error.is_null())
                 .unwrap_or_else(|| json!({ "type": "alias_action_failed" }));
-            return Err(engine_error(status, payload));
+            return Err(response.diagnostics(engine_error(status, payload)));
         }
         acknowledged(response).map(drop)
     }
@@ -355,12 +361,7 @@ impl Client {
     }
 
     pub async fn count(&self, index: &str, query: Option<&Value>) -> Result<u64, Error> {
-        let body = query
-            .map(|query| {
-                object(query)?;
-                Ok(json!({ "query": query }))
-            })
-            .transpose()?;
+        let body = query.map(object).transpose()?.map(|query| json!({ "query": query }));
         let response = self
             .send(
                 Method::GET,
@@ -427,8 +428,27 @@ impl Client {
         self.send_reindex(body, wait_for_completion, false).await
     }
 
-    pub(super) async fn reindex_documents(&self, body: &Value, wait_for_completion: bool) -> Result<Value, Error> {
-        self.send_reindex(body, wait_for_completion, true).await
+    /// Copy documents with their external versions and refresh the destination.
+    /// Pass a pipeline ID to transform the copies or "_none" to bypass the default pipeline.
+    pub async fn copy_documents(
+        &self,
+        source: &str,
+        destination: &str,
+        wait_for_completion: bool,
+        pipeline: Option<&str>,
+        batch_size: u64,
+    ) -> Result<Value, Error> {
+        require_target(source)?;
+        require_target(destination)?;
+        if batch_size == 0 {
+            return Err(Error::InvalidInput("copy batch size must be positive"));
+        }
+        let mut destination = json!({"index": destination, "version_type": "external"});
+        if let Some(pipeline) = pipeline {
+            destination["pipeline"] = json!(pipeline);
+        }
+        let body = json!({"source": {"index": source, "size": batch_size}, "dest": destination});
+        self.send_reindex(&body, wait_for_completion, true).await
     }
 
     async fn send_reindex(&self, body: &Value, wait_for_completion: bool, refresh: bool) -> Result<Value, Error> {

@@ -633,11 +633,15 @@ async fn check_collection_access(
     assert_eq!(original.index.as_deref(), Some(first.as_str()));
     assert_eq!(copied.index.as_deref(), Some(other.as_str()));
     assert_eq!(original.source, copied.source);
-    let same = client
-        .collection(format!("{first},{other}"))
-        .all()
-        .await?
+    let combined = client.collection(format!("{first},{other}")).to_array().await?;
+    assert_eq!(combined.len(), 4);
+    assert_eq!(
+        combined.keys().map(|key| key.as_index()).collect::<Vec<_>>(),
+        [Some(0), Some(1), Some(2), Some(3)]
+    );
+    let same = combined
         .into_iter()
+        .map(|(_, doc)| doc)
         .filter(|doc| doc.id.as_deref() == Some("0"))
         .map(|doc| doc.index.unwrap())
         .collect::<std::collections::BTreeSet<_>>();

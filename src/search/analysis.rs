@@ -1,9 +1,13 @@
 //! Named analysis components and ordered analyzer pipelines.
+mod language;
+pub use language::{Language, LanguageFilter};
+
 use super::Properties;
 use serde_json::{Value, json};
 #[derive(Clone, Debug)]
 pub struct Analysis {
     raw: Value,
+    pub language: Option<Language>,
     search_synonyms: Option<Value>,
     index_settings: serde_json::Map<String, Value>,
 }
@@ -11,6 +15,7 @@ impl Default for Analysis {
     fn default() -> Self {
         Self {
             raw: json!({"analyzer":{"default":{"tokenizer":"standard","char_filter":[],"filter":[]}},"filter":[],"char_filter":[],"tokenizer":{"standard":{"type":"standard","max_token_length":255}},"normalizer":[]}),
+            language: None,
             search_synonyms: None,
             index_settings: serde_json::Map::new(),
         }
@@ -42,6 +47,7 @@ impl Analysis {
         }
         let mut out = Self {
             raw: json!({"analyzer":[],"normalizer":[],"tokenizer":[],"filter":[],"char_filter":[]}),
+            language: None,
             search_synonyms: None,
             index_settings: serde_json::Map::new(),
         };
@@ -88,11 +94,16 @@ impl Analysis {
                         if out.raw[key].get(name).is_some() {
                             continue;
                         }
+                        if let ("analyzer", "filter", Some(filter)) =
+                            (group, key, LanguageFilter::legacy_autocomplete(name))
+                        {
+                            out.register(section, name, filter.definition().1);
+                            continue;
+                        }
                         let ty = match (group, key, name) {
                             ("analyzer", "char_filter", "html_strip") => "html_strip",
                             (_, "filter", "ascii_folding" | "asciifolding") => "asciifolding",
                             (_, "filter", "lowercase" | "uppercase" | "decimal_digit") => name,
-                            ("analyzer", "filter", "autocomplete_german_normalization") => "german_normalization",
                             ("analyzer", "filter", "trim" | "unique") => name,
                             _ => continue,
                         };
@@ -141,7 +152,14 @@ impl Analysis {
                 set_path(&mut analysis, path, value.clone());
             }
         }
-        Self::from_raw(analysis)
+        let mut restored = Self::from_raw(analysis)?;
+        restored.language = match raw.pointer("/mappings/_meta/language").and_then(Value::as_str) {
+            Some("english") => Some(Language::English),
+            Some("german") => Some(Language::German),
+            Some("greek") => Some(Language::Greek),
+            _ => None,
+        };
+        Ok(restored)
     }
 
     /// Apply index settings, resolving named analysis groups before dotted overrides.
@@ -316,7 +334,7 @@ impl Analysis {
         settings["analysis"] = analysis.raw;
         settings["number_of_shards"] = json!(shards);
         settings["number_of_replicas"] = json!(replicas);
-        let mut meta = json!({"created_by":"sigmie","lib_version":env!("CARGO_PKG_VERSION"),"language":"no_lang"});
+        let mut meta = json!({"created_by":"sigmie","lib_version":env!("CARGO_PKG_VERSION"),"language":self.language.map_or("no_lang", Language::name)});
         if let Some(combos) = props.combo_metadata() {
             meta["_sigmie_fields"] = combos;
         }

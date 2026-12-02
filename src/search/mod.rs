@@ -28,5 +28,5 @@ pub use template::{SearchTemplate, StoredTemplate};
 mod multi;
 mod semantic;
 pub use multi::{MultiSearch, MultiSearchHits, MultiSearchResult, MultiSearchResults};
-pub use response::{SearchDiagnostic, SearchPagination, SearchResult};
+pub use response::{KeywordQuery, SearchContext, SearchDiagnostic, SearchPagination, SearchResult};
 pub use semantic::PreparedSemanticSearch;

@@ -1,0 +1,20 @@
+contract	rust_test	status	detail
+RecipeContract::generated_multifields_are_not_declared_arguments	analytics::recipe::php_query_recipe_contract	verified	Recipe validation accepts declared field names and rejects generated keyword paths.
+WidgetExecution::nested_or_mixed_branches	analytics::tool::php_tool_results	verified	Root predicates inside OR branches leave the matching documents' items intact.
+WidgetExecution::grouped_trend_ignores_trend_minimum	analytics::tool::php_tool_results	verified	The grouped trend fills all four days even when the request sets a trend minimum.
+NestedWidgetExecution::delta	analytics::tool::php_tool_results	verified	Nested item sums across current and previous windows.
+NestedWidgetExecution::descendant_filter	analytics::tool::php_tool_results	verified	A reply condition narrows the parent items that a KPI reads.
+NestedWidgetExecution::breakdown	analytics::tool::php_tool_results	verified	Ranked document counts and nested item populations.
+NestedWidgetExecution::multi_breakdown	analytics::tool::php_tool_results	verified	Composite term keys, labels and nested item sums.
+NestedWidgetExecution::union_breakdown	analytics::tool::php_tool_results	verified	Shared labels deduplicate multiple fields in each item.
+NestedWidgetExecution::grouped_metrics	analytics::tool::php_tool_results	verified	Ranked root document counts and item sums in the same row.
+NestedWidgetExecution::distribution	analytics::tool::php_tool_results	verified	Distribution of nested values.
+NestedWidgetExecution::percentiles	analytics::tool::php_tool_results	verified	Percentile endpoints and median of nested values.
+NestedWidgetExecution::heatmap_same_scope	analytics::tool::php_tool_results	verified	Row, column and metric share the item scope.
+NestedWidgetExecution::heatmap_parent_columns	analytics::tool::php_tool_results	verified	Each column reads root documents once per nested group.
+NestedWidgetExecution::retention	analytics::tool::php_tool_results	verified	Nested cohorts count distinct root entities across activity dates.
+NestedWidgetExecution::geo	analytics::tool::php_tool_results	verified	Geohashes group nested points and count root documents.
+NestedWidgetExecution::funnel	analytics::tool::php_tool_results	verified	A nested step filter selects root documents.
+WideBucketExecution::distribution	analytics::tool::php_tool_results	verified	Width 5,000,000,000 reaches Elasticsearch and the result.
+WideBucketExecution::histogram_metric	analytics::tool::php_tool_results	verified	Width 5,000,000,000 retains the populated band's average.
+WideBucketExecution::ignored_for_kpi	analytics::tool::php_tool_results	verified	A valid bucket width leaves an unrelated KPI unchanged.

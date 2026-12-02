@@ -1,7 +1,10 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
+use std::sync::LazyLock;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use regex::Regex;
+use serde_json::{Map, Number, Value, json};
 
 use super::{
     HttpTransport, JsonTransport, ProviderFuture, Result, SemanticError, flatten_scalars, is_blank, provider::batches,
@@ -166,23 +169,17 @@ impl RerankProvider for NoopReranker {
     }
 }
 
+#[derive(Default)]
 pub struct Rerank {
     pub query: Option<String>,
     pub fields: Vec<String>,
-    pub top_k: usize,
-}
-
-impl Default for Rerank {
-    fn default() -> Self {
-        Self {
-            query: None,
-            fields: Vec::new(),
-            top_k: 10,
-        }
-    }
+    /// Uses the formatted response's page size when omitted. Falls back to 10 for standalone hits or a zero page size.
+    pub top_k: Option<usize>,
 }
 
 impl Rerank {
+    const DEFAULT_TOP_K: usize = 10;
+
     /// Rerank a formatted search result, using its first nonblank query by default.
     pub async fn run_formatted(&self, response: &Value, provider: &dyn RerankProvider) -> Result<Vec<Value>> {
         crate::search::check_response(response).map_err(SemanticError::InvalidResponse)?;
@@ -194,13 +191,14 @@ impl Rerank {
                 .filter_map(Value::as_str)
                 .find(|query| !is_blank(query))
         });
-        Self {
-            query: query.map(str::to_owned),
-            fields: self.fields.clone(),
-            top_k: self.top_k,
-        }
-        .run(hits, provider)
-        .await
+        let page_size = response["per_page"]
+            .as_u64()
+            .and_then(|size| usize::try_from(size).ok());
+        let limit = self
+            .top_k
+            .or(page_size.filter(|size| *size > 0))
+            .unwrap_or(Self::DEFAULT_TOP_K);
+        self.run_hits(hits, query, limit, provider).await
     }
 
     pub fn payload(&self, hits: &[Value]) -> Vec<String> {
@@ -208,33 +206,41 @@ impl Rerank {
             .map(|hit| {
                 let source = &hit["_source"];
                 if self.fields.is_empty() {
-                    let Some(values) = source.as_object() else {
-                        return "[]\n".into();
-                    };
-                    return yaml_document(values.iter());
+                    return yaml_document(source.as_object().unwrap_or(&Map::new()));
                 }
-                let selected: BTreeMap<_, _> = self
+                let selected = self
                     .fields
                     .iter()
                     .filter_map(|field| {
                         let values = source_values(source, field);
                         match values.as_slice() {
                             [] => None,
-                            [value] => Some((field, (*value).clone())),
-                            _ => Some((field, json!(values))),
+                            [value] => Some((field.clone(), (*value).clone())),
+                            _ => Some((field.clone(), json!(values))),
                         }
                     })
                     .collect();
-                yaml_document(selected.into_iter())
+                yaml_document(&selected)
             })
             .collect()
     }
 
     pub async fn run(&self, hits: &[Value], provider: &dyn RerankProvider) -> Result<Vec<Value>> {
-        let Some(query) = self.query.as_deref().filter(|query| !is_blank(query)) else {
+        let limit = self.top_k.unwrap_or(Self::DEFAULT_TOP_K);
+        self.run_hits(hits, self.query.as_deref(), limit, provider).await
+    }
+
+    async fn run_hits(
+        &self,
+        hits: &[Value],
+        query: Option<&str>,
+        limit: usize,
+        provider: &dyn RerankProvider,
+    ) -> Result<Vec<Value>> {
+        let Some(query) = query.filter(|query| !is_blank(query)) else {
             return Ok(hits.to_vec());
         };
-        let limit = self.top_k.min(hits.len());
+        let limit = limit.min(hits.len());
         if limit == 0 {
             return Ok(vec![]);
         }
@@ -300,22 +306,176 @@ fn apply(hits: &[Value], rankings: impl IntoIterator<Item = Ranking>) -> Vec<Val
         .collect()
 }
 
-fn yaml_document<'a>(fields: impl IntoIterator<Item = (&'a String, impl std::borrow::Borrow<Value>)>) -> String {
-    let mut result = String::new();
-    for (field, value) in fields {
-        let field = if field.bytes().all(|c| c.is_ascii_alphabetic() || b"_.-".contains(&c))
-            && !field.is_empty()
-            && !matches!(
-                field.to_ascii_lowercase().as_str(),
-                "null" | "true" | "false" | "yes" | "no" | "on" | "off" | "~" | "-" | "---" | "..."
-            ) {
-            field.clone()
-        } else {
-            Value::String(field.clone()).to_string()
-        };
-        result.push_str(&format!("{field}: {}\n", value.borrow()));
+// NewRerank uses Symfony YAML with inline depth 1. The provider receives the YAML text verbatim.
+fn yaml_document(fields: &Map<String, Value>) -> String {
+    if fields.is_empty() {
+        return "{  }".into();
     }
-    if result.is_empty() { "[]\n".into() } else { result }
+    let mut output = String::new();
+    let string_keys = yaml_string_keys(fields);
+    for (key, value) in fields {
+        write_yaml_entry(&mut output, key, value, string_keys);
+        output.push('\n');
+    }
+    output
+}
+
+fn yaml_string_keys(fields: &Map<String, Value>) -> bool {
+    // PHP preserves a JSON object with list-shaped keys as stdClass, whose keys stay strings.
+    fields.keys().enumerate().all(|(index, key)| *key == index.to_string())
+}
+
+fn write_yaml_entry(output: &mut String, key: &str, value: &Value, string_keys: bool) {
+    if !string_keys && key.parse::<i64>().is_ok_and(|number| number.to_string() == key) {
+        output.push_str(key);
+    } else {
+        write_yaml_string(output, key);
+    }
+    output.push_str(": ");
+    write_yaml_value(output, value);
+}
+
+fn write_yaml_value(output: &mut String, value: &Value) {
+    match value {
+        Value::Array(values) if values.is_empty() => output.push_str("{  }"),
+        Value::Array(values) => {
+            output.push('[');
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 {
+                    output.push_str(", ");
+                }
+                write_yaml_value(output, value);
+            }
+            output.push(']');
+        }
+        Value::Object(fields) => {
+            output.push_str("{ ");
+            let string_keys = yaml_string_keys(fields);
+            for (index, (key, value)) in fields.iter().enumerate() {
+                if index > 0 {
+                    output.push_str(", ");
+                }
+                write_yaml_entry(output, key, value, string_keys);
+            }
+            output.push_str(" }");
+        }
+        Value::String(value) => write_yaml_string(output, value),
+        Value::Number(value) => write_yaml_number(output, value),
+        Value::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
+        Value::Null => output.push_str("null"),
+    }
+}
+
+fn write_yaml_number(output: &mut String, number: &Number) {
+    // The PHP response decoder retains integers above PHP_INT_MAX as strings.
+    if number.is_u64() && !number.is_i64() {
+        output.push('\'');
+        output.push_str(&number.to_string());
+        output.push('\'');
+        return;
+    }
+
+    let text = crate::php_json::number(number, false);
+    output.push_str(&text);
+    if number.is_f64() && !text.contains(['.', 'E']) && number.as_f64().is_some_and(|value| value.fract() == 0.0) {
+        output.push_str(".0");
+    }
+}
+
+fn write_yaml_string(output: &mut String, value: &str) {
+    if value.bytes().any(|byte| matches!(byte, 1..=6 | 14..=26 | 28..=31)) {
+        output.push_str("!!binary ");
+        output.push_str(&STANDARD.encode(value));
+        return;
+    }
+    if value.chars().any(|ch| {
+        matches!(
+            ch,
+            '\0'..='\u{1f}' | '\u{7f}' | '\u{85}' | '\u{a0}' | '\u{2028}' | '\u{2029}'
+        )
+    }) {
+        write_yaml_double_quoted(output, value);
+        return;
+    }
+
+    let quote = value.is_empty()
+        || value.starts_with(['-', '?', '|', '<', '>', '=', '!', '%', '@', '`', '\u{feff}'])
+        || value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch == '\u{180e}' || "'\":{}[],&*#?".contains(ch))
+        || matches!(
+            value.to_ascii_lowercase().as_str(),
+            "null" | "~" | "true" | "false" | "y" | "n" | "yes" | "no" | "on" | "off" | ".inf" | ".nan" | "..."
+        )
+        || yaml_looks_typed(value);
+    if !quote {
+        output.push_str(value);
+        return;
+    }
+
+    // Symfony picks double quotes only when escaping the apostrophes would take more bytes.
+    let apostrophes = value.bytes().filter(|byte| *byte == b'\'').count();
+    let double_escapes = value.bytes().filter(|byte| matches!(byte, b'"' | b'\\')).count();
+    if apostrophes > double_escapes {
+        write_yaml_double_quoted(output, value);
+    } else {
+        output.push('\'');
+        output.push_str(&value.replace('\'', "''"));
+        output.push('\'');
+    }
+}
+
+fn yaml_looks_typed(value: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if value.bytes().any(|byte| byte.is_ascii_digit()) && value.parse::<f64>().is_ok() {
+        return true;
+    }
+    if let Some(hex) = value.strip_prefix("0x") {
+        return !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'_');
+    }
+    let unsigned = value.strip_prefix('+').unwrap_or(value);
+    if let Some(octal) = unsigned.strip_prefix("0o") {
+        return !octal.is_empty() && octal.bytes().all(|byte| matches!(byte, b'0'..=b'7' | b'_'));
+    }
+    if let Some((year, rest)) = value.split_once('-')
+        && let Some((month, day)) = rest.split_once('-')
+    {
+        return year.len() == 4 && month.len() <= 2 && day.len() <= 2 && [year, month, day].into_iter().all(digits);
+    }
+    let decimal_digits =
+        |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit() || byte == b'_');
+    let (whole, fraction) = unsigned.split_once('.').map_or((unsigned, None), |(a, b)| (a, Some(b)));
+    whole.starts_with(|ch: char| ch.is_ascii_digit()) && decimal_digits(whole) && fraction.is_none_or(decimal_digits)
+}
+
+fn write_yaml_double_quoted(output: &mut String, value: &str) {
+    output.push('"');
+    for ch in value.chars() {
+        let escaped = match ch {
+            '"' => r#"\""#,
+            '\\' => r"\\",
+            '\0' => r"\0",
+            '\u{7}' => r"\a",
+            '\u{8}' => r"\b",
+            '\t' => r"\t",
+            '\n' => r"\n",
+            '\u{b}' => r"\v",
+            '\u{c}' => r"\f",
+            '\r' => r"\r",
+            '\u{1b}' => r"\e",
+            '\u{7f}' => r"\x7f",
+            '\u{85}' => r"\N",
+            '\u{a0}' => r"\_",
+            '\u{2028}' => r"\L",
+            '\u{2029}' => r"\P",
+            _ => {
+                output.push(ch);
+                continue;
+            }
+        };
+        output.push_str(escaped);
+    }
+    output.push('"');
 }
 
 fn legacy_document(source: &Value, fields: &[String]) -> String {
@@ -343,14 +503,11 @@ fn legacy_document(source: &Value, fields: &[String]) -> String {
 }
 
 fn omit_branches(text: &str) -> String {
-    if let Some((heading, description)) = text.split_once(": ") {
-        if let Some((work, years)) = heading.rsplit_once(" from ") {
-            if work.contains(" at ") && years.contains(" to ") {
-                if let Some((without_branches, _)) = heading.rsplit_once(" in ") {
-                    return format!("{without_branches}: {description}");
-                }
-            }
-        }
-    }
-    text.to_owned()
+    // PHP's $ accepts a final LF, which the rebuilt text omits.
+    static EXPERIENCE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A(.+) at (.+) from (.+) to (.+?)(?: in (.+))?: (.+)\n?\z")
+            .expect("valid legacy experience pattern")
+    });
+
+    EXPERIENCE.replace(text, "$1 at $2 from $3 to $4: $6").into_owned()
 }

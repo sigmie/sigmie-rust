@@ -4,6 +4,16 @@ mod json_fixture;
 use serde_json::{Value, json};
 use sigmie::analytics::{Histogram, Interval, Kpi, Metric, NumericSummary, SummaryKind, Trend};
 
+fn analytics_client() -> Result<sigmie::engine::Client, Box<dyn std::error::Error>> {
+    use sigmie::engine::{Client, Engine};
+    let engine = match std::env::var("SIGMIE_TEST_ENGINE").as_deref() {
+        Ok("opensearch") => Engine::OpenSearch,
+        Ok("elasticsearch") | Err(std::env::VarError::NotPresent) => Engine::Elasticsearch,
+        _ => return Err("SIGMIE_TEST_ENGINE must be elasticsearch or opensearch".into()),
+    };
+    Ok(Client::new(&std::env::var("SIGMIE_TEST_URL")?, engine)?)
+}
+
 #[test]
 fn kpi_matches_php_widget_for_each_metric() {
     let gold: Value = serde_json::from_str(include_str!("../parity/analytics/kpi.json")).unwrap();
@@ -54,7 +64,7 @@ fn kpi_extracts_typed_values_and_preserves_integer_precision() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn php_sales_kpi_and_delta() -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = std::env::var("SIGMIE_TEST_URL")?;
     let nonce = std::time::SystemTime::now()
@@ -136,7 +146,7 @@ async fn php_sales_kpi_and_delta() -> Result<(), Box<dyn std::error::Error>> {
             date_field: sum.date_field,
             from: sum.from,
             to: sum.to,
-            interval: 100u32.try_into()?,
+            interval: 100u64.try_into()?,
             metric: None,
         };
         let averages = Histogram {
@@ -273,7 +283,7 @@ fn fills_sparse_distribution_and_rejects_excessive_span() {
         field: "amount",
         from: "2024-01-01",
         to: "2024-01-02",
-        interval: 10u32.try_into().unwrap(),
+        interval: 10u64.try_into().unwrap(),
         metric: None,
     };
     let buckets =
@@ -511,14 +521,14 @@ fn named_periods_follow_local_calendar_transitions() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn event_funnel_and_geo_cells() -> Result<(), Box<dyn std::error::Error>> {
     use sigmie::{
         analytics::{Funnel, Geo, Heatmap, Scopes},
-        engine::{Client, Document, Engine, Refresh},
+        engine::{Document, Refresh},
         search::{Field, Properties, parse_filter},
     };
-    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?, Engine::Elasticsearch)?;
+    let client = analytics_client()?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
@@ -742,13 +752,13 @@ fn retention_counts_distinct_users_and_shares_scope_wrappers() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn php_cohort_retention() -> Result<(), Box<dyn std::error::Error>> {
     use sigmie::{
         analytics::Scopes,
-        engine::{Client, Document, Engine, Refresh},
+        engine::{Document, Refresh},
     };
-    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?, Engine::Elasticsearch)?;
+    let client = analytics_client()?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
@@ -872,12 +882,12 @@ fn table_resolves_sort_and_preserves_source_objects() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn dashboard_and_rows_share_a_multi_search() -> Result<(), Box<dyn std::error::Error>> {
     use sigmie::analytics::{Breakdown, Dashboard, Direction, Widget};
-    use sigmie::engine::{Client, Document, Engine, Refresh};
+    use sigmie::engine::{Document, Refresh};
     use sigmie::search::MultiSearch;
-    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?, Engine::Elasticsearch)?;
+    let client = analytics_client()?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
@@ -1041,11 +1051,11 @@ fn composite_breakdown_keys_and_labels_match_php() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn union_breakdown_combines_fields_once_per_document() -> Result<(), Box<dyn std::error::Error>> {
     use sigmie::analytics::{Dashboard, Direction, MultiBreakdown, Widget};
-    use sigmie::engine::{Client, Document, Engine, Refresh};
-    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?, Engine::Elasticsearch)?;
+    use sigmie::engine::{Document, Refresh};
+    let client = analytics_client()?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
@@ -1158,8 +1168,7 @@ async fn grouped_metrics_index(
     label: &str,
     mappings: &Value,
 ) -> Result<(sigmie::engine::Client, String), Box<dyn std::error::Error>> {
-    use sigmie::engine::{Client, Engine};
-    let client = Client::new(&std::env::var("SIGMIE_TEST_URL")?, Engine::Elasticsearch)?;
+    let client = analytics_client()?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
@@ -1167,7 +1176,7 @@ async fn grouped_metrics_index(
     client
         .create_index(
             &index,
-            &json!({"number_of_replicas":0}),
+            &json!({"number_of_shards":3,"number_of_replicas":0}),
             &json!({"properties":mappings}),
         )
         .await?;
@@ -1175,7 +1184,7 @@ async fn grouped_metrics_index(
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn grouped_metrics_ranks_sales_and_merges_alias_populations() -> Result<(), Box<dyn std::error::Error>> {
     use sigmie::analytics::{Dashboard, Direction, GroupedMetric, GroupedMetrics, Widget};
     use sigmie::engine::{Document, Refresh};
@@ -1186,11 +1195,19 @@ async fn grouped_metrics_ranks_sales_and_merges_alias_populations() -> Result<()
     let (client, index) = grouped_metrics_index("sales", &mappings).await?;
     let result = async {
         let collection = client.collection(&index).with_refresh(Refresh::Immediate);
-        let docs =
-            [(1, 100, "A"), (1, 50, "B"), (2, 200, "A"), (3, 30, "B"), (3, 70, "A")].map(|(day, amount, product)| {
+        let docs: Vec<_> = [(1, 100, "A"), (1, 50, "B"), (2, 200, "A"), (3, 30, "B"), (3, 70, "A")]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (day, amount, product))| {
                 Document::new(json!({"created_at":format!("2024-01-{day:02}"),"amount":amount,"product":product}))
-            });
+                    .with_id(format!("sale-{i}"))
+            })
+            .collect();
         collection.merge(&docs).await?;
+        assert_eq!(
+            client.search(&index, &json!({"size":0})).await?.raw()["_shards"]["successful"],
+            3
+        );
 
         let avg = GroupedMetric {
             key: "avg_amount",
@@ -1270,9 +1287,10 @@ async fn grouped_metrics_ranks_sales_and_merges_alias_populations() -> Result<()
 
         collection
             .merge(&[
-                Document::new(json!({"created_at":"2024-01-02","product":"Cancelled by Driver"})),
-                Document::new(json!({"created_at":"2024-01-02","product":"Cancelled by Driver"})),
-                Document::new(json!({"created_at":"2024-01-02","product":"Incomplete","amount":10})),
+                Document::new(json!({"created_at":"2024-01-02","product":"Cancelled by Driver"})).with_id("cancel-0"),
+                Document::new(json!({"created_at":"2024-01-02","product":"Cancelled by Driver"})).with_id("cancel-1"),
+                Document::new(json!({"created_at":"2024-01-02","product":"Incomplete","amount":10}))
+                    .with_id("incomplete"),
                 Document::new(json!({"created_at":"2024-01-02","product":"missing"})),
             ])
             .await?;
@@ -1316,6 +1334,7 @@ async fn grouped_metrics_ranks_sales_and_merges_alias_populations() -> Result<()
                 Document::new(json!({
                     "created_at":"2024-01-02","product":format!("singleton-{id}"),"amount":1000
                 }))
+                .with_id(format!("singleton-{id}"))
             })
             .collect();
         collection.merge(&singletons).await?;
@@ -1406,15 +1425,15 @@ async fn grouped_metrics_ranks_sales_and_merges_alias_populations() -> Result<()
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn grouped_metrics_counts_documents_and_values_in_their_scopes() -> Result<(), Box<dyn std::error::Error>> {
-    use sigmie::analytics::{Dashboard, Direction, GroupedMetric, GroupedMetrics, Widget};
+    use sigmie::analytics::{Dashboard, Direction, Geo, GroupedMetric, GroupedMetrics, Widget};
     use sigmie::engine::{Document, Refresh};
     use sigmie::search::{Properties, query};
 
     let mappings = json!({
         "plan":{"type":"keyword"},"created_at":{"type":"date"},"mrr":{"type":"integer"},
-        "tickets":{"type":"nested","properties":{"category":{"type":"keyword"},"status":{"type":"keyword"},"hours":{"type":"integer"}}},
+        "tickets":{"type":"nested","properties":{"category":{"type":"keyword"},"status":{"type":"keyword"},"hours":{"type":"integer"},"point":{"type":"geo_point"}}},
         "subscriptions":{"type":"nested","properties":{"product":{"type":"keyword"},"amount":{"type":"integer"}}}
     });
     let (client, index) = grouped_metrics_index("nested", &mappings).await?;
@@ -1422,10 +1441,13 @@ async fn grouped_metrics_counts_documents_and_values_in_their_scopes() -> Result
         let collection = client.collection(&index).with_refresh(Refresh::Immediate);
         collection.merge(&[
             Document::new(json!({"created_at":"2024-01-01","plan":"enterprise","mrr":100,"tickets":[
-                {"category":"billing","status":"open","hours":2},{"category":"billing","status":"closed","hours":3},
-                {"category":"bug","status":"open","hours":1}],"subscriptions":[{"product":"crm","amount":30}]})),
+                {"category":"billing","status":"open","hours":2,"point":{"lat":52.52,"lon":13.4}},
+                {"category":"billing","status":"closed","hours":3,"point":{"lat":52.52,"lon":13.4}},
+                {"category":"bug","status":"open","hours":1,"point":{"lat":48.86,"lon":2.35}}],
+                "subscriptions":[{"product":"crm","amount":30}]})),
             Document::new(json!({"created_at":"2024-01-02","plan":"starter","mrr":20,"tickets":[
-                {"category":"billing","status":"closed","hours":5}],"subscriptions":[{"product":"crm","amount":10},{"product":"bi","amount":5}]})),
+                {"category":"billing","status":"closed","hours":5,"point":{"lat":52.52,"lon":13.4}}],
+                "subscriptions":[{"product":"crm","amount":10},{"product":"bi","amount":5}]})),
             Document::new(json!({"created_at":"2024-01-03","plan":"enterprise","mrr":50,"tickets":[],"subscriptions":[{"product":"bi","amount":7}]})),
         ]).await?;
         let configured=sigmie::SigmieIndex::new(client.clone(),&index,Properties::from_raw(&mappings))?;
@@ -1433,7 +1455,13 @@ async fn grouped_metrics_counts_documents_and_values_in_their_scopes() -> Result
         let kpi=|name,metric|Widget::Kpi(Kpi{name,date_field:"created_at",from:"2024-01-01",to:"2024-01-04",metric});
         let breakdown=|name,group_by,metric,direction|Widget::Breakdown(sigmie::analytics::Breakdown{name,date_field:"created_at",from:"2024-01-01",to:"2024-01-04",bucket_aliases:&[],group_type:None,group_by,metric,limit:10u32.try_into().unwrap(),direction});
         report.add(kpi("hours",Metric::Sum("tickets.hours"))).add(kpi("customers",Metric::CountDocumentsWith("created_at"))).add(kpi("tickets",Metric::CountValues("tickets.category")));
-        for (name,expr) in [("open_hours","tickets.status:'open'"),("closed_customers","NOT tickets.status:'open'"),("mixed","tickets.status:'open' OR plan:'starter'")] {
+        for (name,expr) in [
+            ("open_hours","tickets.status:'open'"),
+            ("closed_customers","NOT tickets.status:'open'"),
+            ("mixed","tickets.status:'open' OR plan:'starter'"),
+            ("mixed_branches","(tickets.status:'open' AND plan:'enterprise') OR (tickets.hours:5 AND plan:'starter')"),
+            ("item_alternatives","tickets.status:'open' OR tickets.category:'bug'"),
+        ] {
             report.add_filtered_string(kpi(name,Metric::Sum("tickets.hours")),expr)?;
         }
         let count=Metric::CountDocumentsWith("created_at");
@@ -1443,6 +1471,10 @@ async fn grouped_metrics_counts_documents_and_values_in_their_scopes() -> Result
             ("by_hours","tickets.category",sum,Direction::Descending),("subscriptions","tickets.category",Metric::Sum("subscriptions.amount"),Direction::Descending),
             ("ascending","tickets.category",Metric::Sum("mrr"),Direction::Ascending),("avg","tickets.category",Metric::Avg("tickets.hours"),Direction::Descending),("plans","plan",sum,Direction::Ascending),
         ] {report.add(breakdown(name,field,metric,direction));}
+        report.add(Widget::Geo(Geo {
+            name: "geo_hours", date_field: "created_at", from: "2024-01-01", to: "2024-01-04",
+            field: "tickets.point", precision: 3, size: Some(1.try_into()?), metric: sum,
+        }));
         let all_widgets=report.execute(&client,&index).await?;
         report.filter_string("tickets.status:'open'")?;
         let open_widgets=report.execute(&client,&index).await?;
@@ -1482,12 +1514,18 @@ async fn grouped_metrics_counts_documents_and_values_in_their_scopes() -> Result
         ("open_hours", 3.),
         ("closed_customers", 5.),
         ("mixed", 11.),
+        ("mixed_branches", 11.),
+        ("item_alternatives", 3.),
     ] {
         assert_eq!(all[name]["value"].as_f64(), Some(expected), "{name}");
     }
     assert_eq!(open["hours"]["value"].as_f64(), Some(3.));
     assert_eq!(open["hours"]["count"], 1);
     assert_eq!(raw["hours"]["value"].as_f64(), Some(6.));
+    assert_eq!(
+        all["geo_hours"]["buckets"],
+        json!([{"geohash":"u33","value":10.0,"count":3}])
+    );
     let pairs = |widget: &Value, key: &str| {
         widget["rows"]
             .as_array()
@@ -1748,9 +1786,9 @@ fn grouped_metrics_keeps_metric_aggregations_and_trimmed_alias_values() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable SIGMIE_TEST_URL Elasticsearch endpoint"]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
 async fn grouped_metrics_supports_mapped_terms_and_explicit_field_counts() -> Result<(), Box<dyn std::error::Error>> {
-    use sigmie::analytics::{Dashboard, Direction, GroupedMetric, GroupedMetrics, Widget};
+    use sigmie::analytics::{Breakdown, Dashboard, Direction, GroupedMetric, GroupedMetrics, Widget};
     use sigmie::engine::{Document, Refresh};
     use sigmie::search::Properties;
 
@@ -1806,6 +1844,12 @@ async fn grouped_metrics_supports_mapped_terms_and_explicit_field_counts() -> Re
         for field in ["active","tied_text","tied_number"] {
             dashboard.add(Widget::GroupedMetrics(grouped_metrics_fixture(field,field,&[])));
         }
+        let category_aliases: &[(&str, &[Value])] = &[("Combined", &[json!("A")])];
+        dashboard.add(Widget::Breakdown(Breakdown {
+            name: "category_breakdown", date_field: "created_at", from: "2024-01-01", to: "2024-01-02",
+            group_by: "category", metric: Metric::CountDocumentsWith("created_at"), limit: 10.try_into()?,
+            direction: Direction::Descending, bucket_aliases: category_aliases, group_type: None,
+        }));
         let counts = [
             [GroupedMetric {key:"codes",label:None,metric:Some(Metric::CountValues("code"))}],
             [GroupedMetric {key:"message",label:None,metric:Some(Metric::CountValues("message"))}],
@@ -1830,6 +1874,8 @@ async fn grouped_metrics_supports_mapped_terms_and_explicit_field_counts() -> Re
     assert_eq!(output["normalized"]["rows"][0]["count"], 2);
     assert_eq!(grouped_row_keys(&output["category"]), ["b", "Combined"]);
     assert_eq!(output["category"]["group_by"], "category.keyword");
+    assert_eq!(grouped_row_keys(&output["category_breakdown"]), ["b", "Combined"]);
+    assert_eq!(output["category_breakdown"]["group_by"], "category.keyword");
     assert_eq!(grouped_row_keys(&output["padded"]), ["Padded", "a"]);
     assert_eq!(output["padded"]["rows"][0]["count"], 2);
     assert_eq!(grouped_row_keys(&output["status"]), ["Success", "404"]);
@@ -1889,7 +1935,7 @@ fn analytics_request_matches_php_contract() {
         }
 
         let input: Vec<(String, Value)> = serde_json::from_value(fixture["input"].clone()).unwrap();
-        match fixture.get("error") {
+        match fixture.get("portable_error").or_else(|| fixture.get("error")) {
             Some(expected) => {
                 let error: AnalyticsRequestError = AnalyticsRequest::from_array(input).expect_err(name);
                 assert_eq!(error.to_string(), expected.as_str().unwrap(), "{name}");
@@ -2278,6 +2324,41 @@ fn shared_analytics_windows_recompile_hits_widgets_and_comparisons() {
 }
 
 #[test]
+fn dashboard_delta_uses_elapsed_time_for_a_widget_period_override() {
+    use chrono::TimeZone;
+    use sigmie::analytics::{AnalyticsWindow, Dashboard, Period, Widget};
+
+    let mut month = AnalyticsWindow::default();
+    month
+        .range_at(
+            Period::ThisMonth,
+            chrono_tz::UTC.with_ymd_and_hms(2024, 2, 15, 12, 0, 0).unwrap(),
+        )
+        .unwrap();
+    let delta = |name| {
+        Widget::Delta(
+            Kpi {
+                name,
+                date_field: "date",
+                from: "2024-02-01",
+                to: "2024-03-01",
+                metric: Metric::CountDocumentsWith("date"),
+            },
+            "2024-01-01",
+            "2024-02-01",
+        )
+    };
+    let mut dashboard = Dashboard::default();
+    dashboard.window = Some(("date", month.clone()));
+    dashboard.add(delta("dashboard_period")).add(delta("widget_period"));
+    dashboard.window_for("widget_period", month);
+    let aggs = &dashboard.request().unwrap()["aggs"];
+    let previous_start = |name: &str| &aggs[name]["aggs"]["previous"]["filter"]["range"]["date"]["gte"];
+    assert_eq!(previous_start("dashboard_period"), "2024-01-01T00:00:00+00:00");
+    assert_eq!(previous_start("widget_period"), "2024-01-03T00:00:00+00:00");
+}
+
+#[test]
 fn fractional_analytics_windows_preserve_precision_and_offset() {
     use chrono::{DateTime, TimeZone};
     use sigmie::analytics::{AnalyticsWindow, Dashboard, Widget, WindowFormat};
@@ -2413,6 +2494,11 @@ fn percentile_json_preserves_requested_order_and_close_decimal_keys() {
             json!({"50.0":3,"50.00000000000001":4}),
             r#""percentiles":{"50.00000000000001":4,"50":3}"#,
         ),
+        (
+            vec![0.00001, 50.],
+            json!({"1.0E-5":1,"50.0":3}),
+            r#""percentiles":{"1.0e-5":1,"50":3}"#,
+        ),
     ] {
         let mut report = Dashboard::default();
         report.add(Widget::Summary(NumericSummary {
@@ -2431,4 +2517,410 @@ fn percentile_json_preserves_requested_order_and_close_decimal_keys() {
             report.format_response(&raw).unwrap()
         );
     }
+}
+
+#[test]
+fn dashboard_returns_hit_metadata_and_preserves_widget_order() {
+    use sigmie::analytics::{Dashboard, Widget};
+
+    let kpi = |name| {
+        Widget::Kpi(Kpi {
+            name,
+            date_field: "date",
+            from: "2024-01-01",
+            to: "2024-01-02",
+            metric: Metric::Sum("amount"),
+        })
+    };
+    let mut report = Dashboard::default();
+    report.add(kpi("z")).add(kpi("a")).add(kpi("z"));
+    let hit = json!({"_id":"1","_source":{"0":"paid"}});
+    let raw = json!({"took":5,"timed_out":false,"hits":{"total":{"value":1,"relation":"eq"},"hits":[hit]}});
+    let result = report.format_response_with_hits(&raw).unwrap();
+    assert_eq!(result["took"], 5);
+    assert_eq!(result["timed_out"], false);
+    assert_eq!(result["hits"], raw["hits"]);
+    assert_eq!(
+        result["widgets"].as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["z", "a"]
+    );
+    let encoded = report.format_response_json(&raw).unwrap();
+    assert!(encoded.starts_with(r#"{"z":"#), "{encoded}");
+}
+
+#[test]
+fn dashboard_formats_incomplete_supplied_responses_like_php() {
+    use sigmie::analytics::{Dashboard, Widget};
+
+    let oracle: Value = serde_json::from_str(include_str!("../parity/analytics/windows.json")).unwrap();
+    let mut report = Dashboard::default();
+    report.add(Widget::Kpi(Kpi {
+        name: "value",
+        date_field: "date",
+        from: "2024-01-01",
+        to: "2024-01-02",
+        metric: Metric::Sum("amount"),
+    }));
+
+    for (name, case) in oracle["status"].as_object().unwrap() {
+        let response = &case["payload"];
+        assert_eq!(
+            report.format_response_with_hits(response).unwrap(),
+            case["offline"],
+            "{name}"
+        );
+        assert_eq!(
+            report.format_response(response).unwrap(),
+            case["offline"]["widgets"],
+            "{name}"
+        );
+        let json = report.format_response_json(response).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&json).unwrap(),
+            case["offline"]["widgets"],
+            "{name}"
+        );
+    }
+
+    let result = report
+        .format_response_with_hits(&json!({"hits":null,"took":null,"timed_out":null}))
+        .unwrap();
+    assert_eq!(result["hits"], json!([]));
+    assert_eq!(result["took"], Value::Null);
+    assert_eq!(result["timed_out"], false);
+}
+
+#[test]
+fn dashboard_rejects_unreadable_nested_fields_from_its_mapping() {
+    use sigmie::{
+        analytics::{Dashboard, Widget},
+        search::Properties,
+    };
+
+    let mut report = Dashboard::default();
+    report.properties = Properties::from_raw(&json!({
+        "date":{"type":"date"},
+        "tickets":{"type":"nested","properties":{
+            "replies":{"type":"nested","properties":{"minutes":{"type":"integer"}}}
+        }}
+    }));
+    let kpi = |date_field, field| {
+        Widget::Kpi(Kpi {
+            name: "total",
+            date_field,
+            from: "2024-01-01",
+            to: "2024-01-02",
+            metric: Metric::Sum(field),
+        })
+    };
+    report.add(kpi("tickets.unmapped_date", "amount"));
+    assert_eq!(
+        report.request().unwrap_err(),
+        "Analytics timeline [tickets.unmapped_date] is inside nested documents. The timeline must be a date field of the document."
+    );
+    report.add(kpi("date", "tickets.replies.minutes"));
+    assert_eq!(
+        report.request().unwrap_err(),
+        "Analytics field [tickets.replies.minutes] is in nested documents inside other nested documents. Widgets read one nested level."
+    );
+}
+
+#[test]
+fn dashboard_maps_text_dimensions_and_distinct_metrics() {
+    use sigmie::{
+        analytics::{Dashboard, GroupedTrend, Heatmap, Retention, Widget},
+        search::Properties,
+    };
+
+    let mut report = Dashboard::default();
+    report.properties = Properties::from_raw(&json!({
+        "date":{"type":"date"},
+        "label":{"type":"text","fields":{"keyword":{"type":"keyword"}}}
+    }));
+    let trend = Trend {
+        name: "grouped",
+        date_field: "date",
+        from: "2024-01-01T00:00:00Z".parse().unwrap(),
+        to: "2024-01-02T00:00:00Z".parse().unwrap(),
+        metric: Metric::Unique("label"),
+        interval: Interval::Day,
+        time_zone: None,
+        min_doc_count: 0,
+    };
+    let (from, to) = ("2024-01-01", "2024-01-02");
+    report.add(Widget::Kpi(Kpi {
+        name: "unique",
+        date_field: "date",
+        from,
+        to,
+        metric: Metric::Unique("label"),
+    }));
+    report.add(Widget::Heatmap(Heatmap {
+        name: "heatmap",
+        date_field: "date",
+        from,
+        to,
+        row_field: "label",
+        col_field: "label",
+        metric: Metric::CountDocumentsWith("date"),
+        row_limit: 1.try_into().unwrap(),
+        col_limit: 1.try_into().unwrap(),
+    }));
+    report.add(Widget::Retention(Retention {
+        name: "retention",
+        date_field: "date",
+        from: trend.from,
+        to: trend.to,
+        cohort_field: "date",
+        id_field: "label",
+        interval: Interval::Day,
+        cohort_time_zone: None,
+        time_zone: None,
+    }));
+    report.add(Widget::GroupedTrend(GroupedTrend {
+        trend,
+        group_by: "label",
+        limit: 1.try_into().unwrap(),
+    }));
+    let body = report.request().unwrap();
+    for (name, path) in [
+        ("unique", "/aggs/metric/cardinality/field"),
+        ("grouped", "/aggs/groups/terms/field"),
+        ("grouped", "/aggs/groups/aggs/series/aggs/metric/cardinality/field"),
+        ("heatmap", "/aggs/rows/terms/field"),
+        ("heatmap", "/aggs/rows/aggs/cols/terms/field"),
+        ("retention", "/aggs/cohorts/aggs/size/cardinality/field"),
+    ] {
+        assert_eq!(
+            body["aggs"][name].pointer(path),
+            Some(&json!("label.keyword")),
+            "{name}{path}"
+        );
+    }
+    let results = report.format_response(&json!({})).unwrap();
+    assert_eq!(results["unique"]["field"], "label.keyword");
+    assert_eq!(results["grouped"]["group_by"], "label.keyword");
+    assert_eq!(results["heatmap"]["row_field"], "label.keyword");
+}
+
+fn php_custom_windows() -> serde_json::Map<String, Value> {
+    let oracle: Value = serde_json::from_str(include_str!("../parity/analytics/windows.json")).unwrap();
+    oracle["windows"].as_object().unwrap().clone()
+}
+
+fn dashboard_with_custom_format(case: &Value) -> sigmie::analytics::Dashboard<'static> {
+    use sigmie::analytics::{AnalyticsWindow, Dashboard, Widget, WindowFormat};
+    use sigmie::search::Properties;
+
+    let from = case["from"].as_str().unwrap().parse().unwrap();
+    let to = case["to"].as_str().unwrap().parse().unwrap();
+    let mut window = AnalyticsWindow::new(from, to).unwrap();
+    if let Some(zone) = case["zone"].as_str() {
+        window.timezone(zone.parse().unwrap()).unwrap();
+    }
+    window.format = WindowFormat::custom(case["format"].as_str().unwrap()).unwrap();
+    let mut dashboard = Dashboard::default();
+    dashboard.properties = Properties::from_raw(&case["mapping"]);
+    dashboard.window = Some(("date", window.clone()));
+    dashboard.window_for("delta", window);
+    dashboard.search(|options| {
+        options.insert("size".into(), json!(20));
+    });
+    dashboard.add(Widget::Delta(
+        Kpi {
+            name: "delta",
+            metric: Metric::Sum("amount"),
+            date_field: "date",
+            from: "",
+            to: "",
+        },
+        "",
+        "",
+    ));
+    dashboard.add(Widget::Trend(Trend {
+        name: "trend",
+        metric: Metric::CountDocumentsWith("date"),
+        date_field: "date",
+        from,
+        to,
+        interval: match case["interval"].as_str().unwrap() {
+            "Day" => Interval::Day,
+            "Hour" => Interval::Hour,
+            "Month" => Interval::Month,
+            interval => panic!("unexpected fixture interval {interval}"),
+        },
+        time_zone: None,
+        min_doc_count: 0,
+    }));
+    dashboard
+}
+
+#[test]
+fn custom_window_requests_match_php_ranges_and_histogram_clipping() {
+    use sigmie::analytics::WindowFormat;
+
+    for (name, case) in php_custom_windows() {
+        let request = dashboard_with_custom_format(&case).request().unwrap();
+        let current = &request["post_filter"]["range"]["date"];
+        let previous = &request["aggs"]["delta"]["aggs"]["previous"]["filter"]["range"]["date"];
+        for (range, expected) in [(current, &case["post_filter"]), (previous, &case["previous"])] {
+            assert_eq!(range, &json!({"gte":expected["gte"],"lt":expected["lt"]}), "{name}");
+        }
+        let histogram = &request["aggs"]["trend"]["aggs"]["series"]["date_histogram"];
+        assert_eq!(histogram["script"]["params"], case["trend"], "{name}");
+        assert_eq!(histogram["extended_bounds"], case["extended_bounds"], "{name}");
+        assert_eq!(histogram["time_zone"], case["histogram_time_zone"], "{name}");
+    }
+    assert!(WindowFormat::custom("Y-m-d\\").is_err());
+    assert!(WindowFormat::custom("Y\0m").is_err());
+}
+
+#[test]
+fn custom_window_patterns_match_php_render_and_parse() {
+    use chrono::{DateTime, Duration, FixedOffset};
+    use sigmie::analytics::{AnalyticsWindow, WindowFormat};
+
+    let oracle: Value = serde_json::from_str(include_str!("../parity/analytics/windows.json")).unwrap();
+    for case in oracle["patterns"].as_array().unwrap() {
+        let (seconds, micros) = (case["timestamp"].as_i64().unwrap(), case["micros"].as_u64().unwrap());
+        let from = DateTime::from_timestamp(seconds, micros as u32 * 1000)
+            .unwrap()
+            .fixed_offset();
+        let mut window = AnalyticsWindow::new(from, from + Duration::days(1)).unwrap();
+        let zone = case["zone"].as_str().unwrap();
+        if let Ok(named) = zone.parse() {
+            window.timezone(named).unwrap();
+        } else {
+            let offset = case["offset"].as_i64().unwrap() as i32;
+            window.timezone_offset(FixedOffset::east_opt(offset).unwrap()).unwrap();
+        }
+        let format = case["format"].as_str().unwrap();
+        window.format = WindowFormat::custom(format).unwrap_or_else(|error| panic!("{zone} {format}: {error}"));
+        assert_eq!(
+            window.range_query("date")["range"]["date"]["gte"],
+            case["text"],
+            "{zone} {format}"
+        );
+        let (bound, _) = window.bounds();
+        assert_eq!(
+            (json!(bound.timestamp()), json!(bound.timestamp_subsec_micros())),
+            (case["bound_timestamp"].clone(), case["bound_micros"].clone()),
+            "{zone} {format}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
+async fn custom_window_dashboard_hits_and_widgets_match_php() -> Result<(), Box<dyn std::error::Error>> {
+    use sigmie::engine::{Document, Refresh};
+
+    let client = analytics_client()?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    for (i, (name, case)) in php_custom_windows().into_iter().enumerate() {
+        let index = format!("sigmie-custom-windows-{}-{nonce}-{i}", std::process::id());
+        client
+            .create_index(
+                &index,
+                &json!({"number_of_shards":1,"number_of_replicas":0}),
+                &json!({"properties":case["mapping"]}),
+            )
+            .await?;
+        let result = async {
+            let docs: Vec<_> = case["docs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(i, doc)| Document::new(doc.clone()).with_id((i + 1).to_string()))
+                .collect();
+            client
+                .collection(&index)
+                .with_refresh(Refresh::Immediate)
+                .merge(&docs)
+                .await?;
+            dashboard_with_custom_format(&case)
+                .execute_with_hits(&client, &index)
+                .await
+        }
+        .await;
+        client.delete_index(&index).await?;
+        let result = result?;
+        let mut ids: Vec<_> = result["hits"]["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hit| hit["_id"].as_str().unwrap())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(json!(ids), case["ids"], "{name}");
+        let diff = json_fixture::diff_with(&case["widgets"], &result["widgets"], "", &|_, e, a| {
+            json_fixture::php_integral_float(e, a)
+        });
+        assert!(diff.is_none(), "{name}: {diff:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable SIGMIE_TEST_URL engine endpoint"]
+async fn dashboard_calendar_days_align_hits_and_time_buckets() -> Result<(), Box<dyn std::error::Error>> {
+    use chrono::TimeZone;
+    use sigmie::{
+        SigmieIndex,
+        analytics::{AnalyticsWindow, Period, Widget},
+        engine::{Document, Refresh},
+        search::Properties,
+    };
+
+    let mappings = json!({"date":{"type":"date","meta":{"type":"date"}},"amount":{"type":"integer"}});
+    let (client, name) = grouped_metrics_index("dashboard-days", &mappings).await?;
+    let result = async {
+        client
+            .collection(&name)
+            .with_refresh(Refresh::Immediate)
+            .merge(&[
+                Document::new(json!({"date":"2024-01-01","amount":7})),
+                Document::new(json!({"date":"2024-01-02","amount":12})),
+            ])
+            .await?;
+        let index = SigmieIndex::new(client.clone(), &name, Properties::from_raw(&mappings))?;
+        let from = "2024-01-01T00:00:00Z".parse()?;
+        let to = "2024-01-02T00:00:00Z".parse()?;
+        let mut window = AnalyticsWindow::new(from, to)?;
+        window.range_at(
+            Period::Today,
+            chrono_tz::America::New_York
+                .with_ymd_and_hms(2024, 1, 1, 12, 0, 0)
+                .unwrap(),
+        )?;
+        let mut dashboard = index.analytics();
+        dashboard.window = Some(("date", window));
+        dashboard.search(|request| {
+            request.insert("size".into(), json!(10));
+        });
+        dashboard.add(Widget::Trend(Trend {
+            name: "daily",
+            date_field: "date",
+            from,
+            to,
+            metric: Metric::Sum("amount"),
+            interval: Interval::Day,
+            time_zone: Some("America/New_York"),
+            min_doc_count: 0,
+        }));
+        Ok::<_, Box<dyn std::error::Error>>(dashboard.execute_with_hits(&client, &name).await?)
+    }
+    .await;
+    client.delete_index(&name).await?;
+    let result = result?;
+    assert_eq!(result["hits"]["total"]["value"], 1, "{result}");
+    assert_eq!(result["hits"]["hits"][0]["_source"]["date"], "2024-01-01");
+    let series = result["widgets"]["daily"]["series"].as_array().unwrap();
+    assert_eq!(series.len(), 1);
+    assert_eq!(series[0]["label"], "2024-01-01T00:00:00.000Z");
+    assert_eq!(series[0]["value"].as_f64(), Some(7.));
+    Ok(())
 }

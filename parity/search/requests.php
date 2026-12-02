@@ -5,6 +5,7 @@ require $argv[1].'/vendor/autoload.php';
 use Sigmie\Sigmie;
 use Sigmie\Mappings\NewProperties;
 use Sigmie\Parse\FacetParser;
+use Sigmie\Index\Analysis\TokenFilter\TokenFilter;
 $p = new NewProperties;
 $types = ['boost','id','path','tags','html','name','email','title','category','shortText','longText','searchableNumber','address','caseSensitiveKeyword','datetime','price','completion','searchAsYouType','range','geoPoint','bool','image'];
 foreach ($types as $kind) { $p->$kind($kind); }
@@ -37,5 +38,14 @@ foreach ([
     $parsed=$fp->parseFilterString($selection);
     $row=['facets'=>$facets,'selection'=>$selection,'parsed'=>$parsed,'errors'=>$fp->errors(),'aggs'=>$fp->parse($facets,$parsed)->toRaw()];
     $out['nested'][]=$row;
+}
+$out['language_filters'] = [];
+foreach (['English', 'German', 'Greek'] as $language) {
+    foreach (glob($argv[1]."/src/Languages/$language/Filter/*.php") as $file) {
+        $class = 'Sigmie\\Languages\\'.$language.'\\Filter\\'.basename($file, '.php');
+        if (is_subclass_of($class, TokenFilter::class)) {
+            $out['language_filters'] += (new $class)->toRaw();
+        }
+    }
 }
 echo json_encode($out, JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR), "\n";

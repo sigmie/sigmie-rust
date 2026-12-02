@@ -10,7 +10,7 @@ if (!in_array($mode, ['', '--open', '--check'], true)) {
 
 $inventory = file(__DIR__.'/phpunit-cases.txt', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
 $cases = array_fill_keys($inventory, 'no mapping');
-$rank = ['no mapping' => 0, 'language-specific' => 1, 'partial' => 2, 'mapped' => 3];
+$rank = ['no mapping' => 0, 'language-specific' => 1, 'adapter' => 2, 'partial' => 3, 'mapped' => 4];
 $references = [];
 
 foreach (glob(__DIR__.'/*/*.tsv') as $path) {
@@ -36,16 +36,19 @@ foreach (glob(__DIR__.'/*/*.tsv') as $path) {
         $state = match ($classification) {
             'verified', 'covered', 'mapped' => 'mapped',
             'partial', 'definition-replayed' => 'partial',
-            'adapter', 'php-only', 'php-specific' => 'language-specific',
+            'adapter' => 'adapter',
+            'php-only', 'php-specific' => 'language-specific',
             default => throw new UnexpectedValueException("$location has unknown status $classification."),
         };
         $previous = $cases[$id];
-        if ($previous !== 'no mapping' && ($previous === 'language-specific') !== ($state === 'language-specific')) {
+        if ($previous !== 'no mapping' && $previous !== $state
+            && (in_array($previous, ['adapter', 'language-specific'], true)
+                || in_array($state, ['adapter', 'language-specific'], true))) {
             throw new UnexpectedValueException("$location classifies $id as $state, conflicting with $previous.");
         }
         $checks = $entry['rust_test'] ?? $entry['rust_case'] ?? '';
         if (in_array($checks, ['', '-', 'none'], true)) {
-            if ($state !== 'language-specific') {
+            if (!in_array($state, ['adapter', 'language-specific'], true)) {
                 throw new UnexpectedValueException("$location requires a runnable Rust check for $id.");
             }
         } else {
@@ -131,8 +134,8 @@ foreach ($cases as $id => $state) {
     $groups[$class][$state] = ($groups[$class][$state] ?? 0) + 1;
 }
 $groups['TOTAL'] = array_count_values($cases);
-echo "PHPUnit suite\tmapped\tpartial\tlanguage-specific\tno mapping\tdistinct IDs\n";
+echo "PHPUnit suite\tmapped\tpartial\tadapter\tlanguage-specific\tno mapping\tdistinct IDs\n";
 foreach ($groups as $class => $counts) {
     echo implode("\t", [$class, $counts['mapped'] ?? 0, $counts['partial'] ?? 0,
-        $counts['language-specific'] ?? 0, $counts['no mapping'] ?? 0, array_sum($counts)])."\n";
+        $counts['adapter'] ?? 0, $counts['language-specific'] ?? 0, $counts['no mapping'] ?? 0, array_sum($counts)])."\n";
 }

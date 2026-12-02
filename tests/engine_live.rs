@@ -30,12 +30,38 @@ fn named_index_shares_the_mapping_with_reads_writes_and_analytics() {
 #[tokio::test]
 #[ignore = "requires a disposable Elasticsearch endpoint in SIGMIE_TEST_ELASTICSEARCH"]
 async fn named_index_uses_the_blueprint_through_its_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+
+    use sigmie::{
+        Sigmie,
+        engine::{CollectionHook, HookContext},
+    };
+
+    struct PackageMarker;
+    impl CollectionHook for PackageMarker {
+        fn should_run(&self, properties: &Properties) -> bool {
+            properties.resolve("package_marker").is_some()
+        }
+
+        fn process_batch(&self, documents: &mut Vec<Document>, _: &HookContext<'_>) -> Result<(), Error> {
+            for document in documents {
+                document.source["package_marker"] = json!("registered");
+            }
+            Ok(())
+        }
+    }
+
     let client = Client::new(&std::env::var("SIGMIE_TEST_ELASTICSEARCH")?, Engine::Elasticsearch)?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let mut index = SigmieIndex::new(
-        client.clone(),
+    let mut app = Sigmie::new(client.clone());
+    app.extend(|app| app.add_collection_hook(Arc::new(PackageMarker)));
+    let mut index = app.index(
         format!("sigmie-facade-{nonce}"),
-        Properties::new([Field::new("title", "text"), Field::new("category", "keyword")]),
+        Properties::new([
+            Field::new("title", "text"),
+            Field::new("category", "keyword"),
+            Field::new("package_marker", "keyword"),
+        ]),
     )?;
     index.replicas = 0;
     assert!(!index.exists().await?);
@@ -43,6 +69,7 @@ async fn named_index_uses_the_blueprint_through_its_lifecycle() -> Result<(), Bo
     let write_name = format!("{}-write", index.name());
     let work = async {
         let updated = index.update().await?;
+        assert_eq!(updated.analyze("Alpha GUIDE", "default").await?, ["alpha", "guide"]);
         index
             .merge(
                 &[
@@ -90,6 +117,7 @@ async fn named_index_uses_the_blueprint_through_its_lifecycle() -> Result<(), Bo
     let (category, hits, fruit, has, grouped) = work?;
     assert_eq!(category, "keyword");
     assert_eq!(hits.hits()[0].document.source["title"], "Alpha Guide");
+    assert_eq!(hits.hits()[0].document.source["package_marker"], "registered");
     assert_eq!(fruit.len(), 1);
     assert_eq!(fruit[0].document.id.as_deref(), Some("alpha"));
     assert_eq!(has, (true, false));
@@ -174,6 +202,10 @@ async fn check_index(client: &Client, index: &str, alias: &str) -> Result<(), si
     collection.refresh().await?;
     assert_eq!(collection.count().await?, 3);
     assert_eq!(client.collection(alias).count().await?, 2);
+    let by_id = collection.to_array().await?;
+    assert_eq!(by_id.get("star").unwrap().source["title"], "Star");
+    assert_eq!(by_id.get(".").unwrap().source["title"], "Alien");
+    assert_eq!(by_id.get(generated).unwrap().source["title"], "Moon");
 
     assert_eq!(
         collection.only(["title"]).get("star").await?.unwrap().source,
@@ -277,6 +309,7 @@ async fn live_lifecycle(variable: &str, engine: Engine) {
     let check_client = client.clone();
     let check_namespace = namespace.clone();
     let check = tokio::spawn(async move {
+        check_external_update(&check_client, &check_namespace).await?;
         check_lifecycle(&check_client, &check_namespace).await?;
         check_rebuild_retries(&check_client, &check_namespace).await?;
         check_copy_conflicts(&check_client, &endpoint, &check_namespace).await
@@ -390,6 +423,96 @@ async fn check_rebuild_retries(client: &Client, namespace: &str) -> Result<(), s
         client.delete_indices(&[pending.name(), &source]).await?;
         result?;
     }
+    Ok(())
+}
+
+async fn check_external_update(client: &Client, namespace: &str) -> Result<(), Error> {
+    use sigmie::engine::{IndexDefinition, IndexUpdateTask};
+
+    let alias = format!("{namespace}-external");
+    let initial = IndexDefinition::new(&json!({"number_of_replicas":0}), &json!({}))?;
+    let mut source = client.create_managed_index(&alias, &initial).await?;
+    let collection = source.collection();
+    collection
+        .add(Document::new(json!({"title":"Moon"})).with_id("moon"))
+        .await?;
+
+    let bad = format!("{namespace}-external-bad");
+    client
+        .create_index(&bad, &json!({"number_of_replicas":0}), &json!({"dynamic":"strict"}))
+        .await?;
+    let source_name = source.metadata().name.clone();
+    client.block_writes(&source_name).await?;
+    client.refresh(&source_name).await?;
+    let started = client
+        .copy_documents(&source_name, &bad, false, Some("_none"), 100)
+        .await?;
+    let failed = json!({
+        "source":source_name, "dest":bad, "old_alias":alias, "new_alias":alias,
+        "requested_replicas":0, "task":started["task"],
+    });
+    let task = IndexUpdateTask::unpack(client.clone(), &failed)?;
+    assert!(matches!(task.wait_and_finish(5).await, Err(Error::Engine(_))));
+    assert_eq!(
+        client.managed_index(&alias).await?.unwrap().metadata().name,
+        source_name
+    );
+    collection
+        .add(Document::new(json!({"title":"Sun"})).with_id("sun"))
+        .await?;
+
+    let owned = source.start_update(&initial).await?;
+    assert!(matches!(task.is_completed().await, Err(Error::Engine(_))));
+    let mut mistaken_owner = owned.pack();
+    mistaken_owner["task"] = failed["task"].clone();
+    let mistaken_owner = IndexUpdateTask::unpack(client.clone(), &mistaken_owner)?;
+    assert!(matches!(mistaken_owner.is_completed().await, Err(Error::Engine(_))));
+    let write = collection.add(Document::new(json!({"title":"blocked"}))).await;
+    assert_eq!(write.unwrap_err().kind(), Some("cluster_block_exception"));
+    source = owned.wait_and_finish(5).await?;
+
+    let source_name = &source.metadata().name;
+    client.block_writes(source_name).await?;
+    client.refresh(source_name).await?;
+    let partial = format!("{namespace}-external-partial");
+    client
+        .create_index(&partial, &json!({"number_of_replicas":0}), &json!({}))
+        .await?;
+    let started = client
+        .reindex(
+            &json!({"source":{"index":source_name},"dest":{"index":partial},"max_docs":1}),
+            false,
+        )
+        .await?;
+    let packed = json!({
+        "source":source_name, "dest":partial, "old_alias":alias, "new_alias":alias,
+        "requested_replicas":0, "task":started["task"],
+    });
+    let partial = IndexUpdateTask::unpack(client.clone(), &packed)?;
+    assert!(matches!(partial.wait_and_finish(5).await, Err(Error::Lifecycle(_))));
+    assert_eq!(
+        client.managed_index(&alias).await?.unwrap().metadata().name,
+        *source_name
+    );
+
+    let dest = format!("{namespace}-external-completed");
+    client
+        .create_index(&dest, &json!({"number_of_replicas":0}), &json!({}))
+        .await?;
+    let started = client
+        .copy_documents(source_name, &dest, false, Some("_none"), 100)
+        .await?;
+    let packed = json!({
+        "source":source_name, "dest":dest, "old_alias":alias, "new_alias":alias,
+        "requested_replicas":0, "task":started["task"], "owns_update_lock":false,
+    });
+    let resumed = IndexUpdateTask::unpack(client.clone(), &packed)?;
+    assert!(resumed.pack().get("owns_update_lock").is_none());
+    assert_eq!(resumed.wait_and_finish(5).await?.metadata().name, dest);
+    assert_eq!(resumed.finish().await?.metadata().name, dest);
+    assert!(!client.index_exists(source_name).await?);
+    assert_eq!(collection.get("moon").await?.unwrap().source["title"], "Moon");
+    assert_eq!(collection.get("sun").await?.unwrap().source["title"], "Sun");
     Ok(())
 }
 
@@ -1086,7 +1209,15 @@ async fn check_administration(
     assert!(collection.has("1").await?);
 
     // IndexActionsTest::list_indices
+    collection
+        .replace(Document::new(json!({"title":"Metropolis restored"})).with_id("1"))
+        .await?;
     client.refresh(index).await?;
+    let copy = client.copy_documents(index, other, true, None, 1).await?;
+    assert_eq!(copy["created"], 1);
+    let copied = client.search(other, &json!({"version":true})).await?.hits()?;
+    assert_eq!(copied[0].document.source["title"], "Metropolis restored");
+    assert_eq!(copied[0].raw["_version"], 2);
     let rows = client.listed_indices(&pattern).await?;
     assert_eq!(rows.len(), 2);
     let listed = rows.iter().find(|row| row.name == index).unwrap();

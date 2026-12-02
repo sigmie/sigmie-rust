@@ -162,11 +162,31 @@ return values;"#;
         Self::field("range", field).option("ranges", Value::Array(ranges))
     }
     pub fn date_histogram(field: &str, interval: Interval<'_>) -> Self {
+        Self::date_histogram_interval(interval).option("field", json!(field))
+    }
+
+    /// Bucket documents by timestamps returned by a script.
+    pub fn scripted_date_histogram(mut script: Value, interval: Interval<'_>) -> Self {
+        for key in ["params", "options"] {
+            if let Some(entries) = script.get_mut(key).and_then(Value::as_array_mut) {
+                script[key] = Value::Object(
+                    std::mem::take(entries)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, value)| (index.to_string(), value))
+                        .collect(),
+                );
+            }
+        }
+        Self::date_histogram_interval(interval).option("script", script)
+    }
+
+    fn date_histogram_interval(interval: Interval<'_>) -> Self {
         let (key, value) = match interval {
             Interval::Calendar(s) => ("calendar_interval", s),
             Interval::Fixed(s) => ("fixed_interval", s),
         };
-        Self::field("date_histogram", field)
+        Self::new("date_histogram")
             .option(key, json!(value))
             .option("min_doc_count", json!(0))
     }

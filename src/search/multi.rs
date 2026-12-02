@@ -1,5 +1,5 @@
 //! Batch keyword searches and raw engine queries in a single NDJSON request.
-use super::{PreparedSemanticSearch, Search, SearchHits, builder::Compiled};
+use super::{PreparedSemanticSearch, Search, SearchContext, SearchHits, builder::Compiled};
 use crate::analytics::Dashboard;
 use crate::engine::{Client, Engine, Error, Hit, MultiSearchRequest, SearchResponse};
 use serde_json::{Map, Value};
@@ -51,7 +51,8 @@ pub struct MultiSearchResult {
 #[derive(Debug, PartialEq)]
 enum ResultValue {
     Raw(Value),
-    Formatted(Value),
+    PhpSummary(Value),
+    Search { value: Value, context: Box<SearchContext> },
     WithHits { value: Value, hits: Vec<Value> },
 }
 
@@ -62,15 +63,27 @@ impl MultiSearchResult {
 
     pub fn value(&self) -> &Value {
         match &self.result {
-            ResultValue::Raw(value) | ResultValue::Formatted(value) | ResultValue::WithHits { value, .. } => value,
+            ResultValue::Raw(value)
+            | ResultValue::PhpSummary(value)
+            | ResultValue::Search { value, .. }
+            | ResultValue::WithHits { value, .. } => value,
         }
     }
 
     pub fn hits(&self) -> &[Value] {
         match &self.result {
             ResultValue::Raw(value) => hit_list(&value["hits"]["hits"]),
-            ResultValue::Formatted(value) => hit_list(&value["hits"]),
+            ResultValue::PhpSummary(value) | ResultValue::Search { value, .. } => hit_list(&value["hits"]),
             ResultValue::WithHits { hits, .. } => hits,
+        }
+    }
+
+    /// The settings used to produce this keyword or semantic response.
+    /// Raw, analytics, and custom entries return `None`.
+    pub fn context(&self) -> Option<&SearchContext> {
+        match &self.result {
+            ResultValue::Search { context, .. } => Some(context),
+            _ => None,
         }
     }
 }
@@ -348,7 +361,10 @@ impl Format<'_, '_> {
                 let value = search
                     .format_compiled_response(raw, None, status, &compiled)
                     .map_err(Error::Validation)?;
-                ResultValue::Formatted(value.php)
+                ResultValue::Search {
+                    value: value.php,
+                    context: Box::new(search.context(&compiled)),
+                }
             }
             Self::Semantic(search) => {
                 let facets = if search.facets.is_some() {
@@ -359,11 +375,14 @@ impl Format<'_, '_> {
                 let value = search
                     .format(raw, facets.as_ref().map(SearchResponse::raw), status)
                     .map_err(Error::Validation)?;
-                ResultValue::Formatted(value.php)
+                ResultValue::Search {
+                    value: value.php,
+                    context: Box::new(search.context()),
+                }
             }
             Self::Raw => match raw_format {
                 RawFormat::Engine => ResultValue::Raw(response.into_raw()),
-                RawFormat::PhpSummary => ResultValue::Formatted(super::response::summary(raw)),
+                RawFormat::PhpSummary => ResultValue::PhpSummary(super::response::summary(raw)),
             },
             Self::Analytics(dashboard) => {
                 let value = dashboard.format_response(raw).map_err(Error::Validation)?;

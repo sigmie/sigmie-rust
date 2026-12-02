@@ -1,12 +1,33 @@
 use std::collections::HashMap;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sigmie::{
     engine::Engine,
     semantic::{NoopReranker, Rerank, RerankProvider},
 };
 
 use super::fakes::{FakeEmbeddings, FakeReranker};
+
+#[tokio::test]
+async fn formatted_reranking_defaults_to_the_search_page_size() {
+    let hits: Vec<_> = (0..12)
+        .map(|id| json!({"_id":id,"_source":{"title":"Guide"}}))
+        .collect();
+    let mut response = json!({"query_strings":[" ","guide"],"per_page":12,"hits":hits});
+    let rerank = Rerank::default();
+    let ranked = rerank.run_formatted(&response, &NoopReranker).await.unwrap();
+    assert_eq!(ranked.len(), 12);
+
+    let capped = Rerank {
+        top_k: Some(3),
+        ..Default::default()
+    };
+    assert_eq!(capped.run_formatted(&response, &NoopReranker).await.unwrap().len(), 3);
+
+    response["per_page"] = json!(0);
+    let ranked = rerank.run_formatted(&response, &NoopReranker).await.unwrap();
+    assert_eq!(ranked.len(), 10);
+}
 
 #[tokio::test]
 // PHP RerankerTest::noop_honors_the_requested_result_limit
@@ -21,7 +42,7 @@ async fn reranker_keeps_existing_order_for_noop_and_formats_nested_inputs() {
     let plan = Rerank {
         query: Some("drawing".into()),
         fields: vec!["experience".into()],
-        top_k: 1,
+        top_k: Some(1),
     };
     let ranked = plan.run(&hits, &NoopReranker).await.unwrap();
     assert_eq!(ranked.len(), 1);
@@ -34,6 +55,85 @@ async fn reranker_keeps_existing_order_for_noop_and_formats_nested_inputs() {
         fake.0.lock().unwrap()[0].0[0],
         "experience: Artist | Graphic Design | Creative Director | "
     );
+}
+
+#[tokio::test]
+async fn legacy_reranker_sends_php_experience_text() {
+    let cases = [
+        (
+            "Engineer in R&D at Acme from 2020 to 2022: works",
+            "Engineer in R&D at Acme from 2020 to 2022: works",
+        ),
+        (
+            "Engineering: Lead at Acme from 2020 to 2022 in Search: works",
+            "Engineering: Lead at Acme from 2020 to 2022: works",
+        ),
+        (
+            "Engineer at Acme from 2020 to 2022 in North America: works",
+            "Engineer at Acme from 2020 to 2022: works",
+        ),
+        (
+            "Engineer at Acme from 2020 to 2022: works",
+            "Engineer at Acme from 2020 to 2022: works",
+        ),
+        (
+            "Engineer in R&D at Acme from 2020 to 2022 in Search in Europe: works",
+            "Engineer in R&D at Acme from 2020 to 2022: works",
+        ),
+        (
+            "Engineer at Acme from 2020 to 2022 in Search: built tools: shipped",
+            "Engineer at Acme from 2020 to 2022: shipped",
+        ),
+        (
+            "Engineer at Acme from 2020 to 2022 in Search: ",
+            "Engineer at Acme from 2020 to 2022 in Search: ",
+        ),
+        (
+            " at Acme from 2020 to 2022 in Search: works",
+            " at Acme from 2020 to 2022 in Search: works",
+        ),
+        (
+            "Engineer at Acme from 2020 to 2022 in : works",
+            "Engineer at Acme from 2020 to 2022 in : works",
+        ),
+        (
+            "Engineer at Acme from 2020 to 2022 in Search: works\n",
+            "Engineer at Acme from 2020 to 2022: works",
+        ),
+        (
+            "Engineer at Acme from 2020 to 2022 in Search: works\r\n",
+            "Engineer at Acme from 2020 to 2022: works\r",
+        ),
+        (
+            "Engineer at Acme from 2020 to 2022 in Search: works\nagain",
+            "Engineer at Acme from 2020 to 2022 in Search: works\nagain",
+        ),
+        (
+            "Engineer at Acme from 2020 to 2022 in Search: works\n\n",
+            "Engineer at Acme from 2020 to 2022 in Search: works\n\n",
+        ),
+        (
+            "Ingénieure at München from 2020 to 2022 in Québec: écrit",
+            "Ingénieure at München from 2020 to 2022: écrit",
+        ),
+    ];
+    let hits = cases.map(|(entry, _)| json!({"_source": {"experience": [entry]}}));
+    let mut response = json!({"hits": {"hits": hits}});
+    let rerank = Rerank {
+        query: Some("engineering".into()),
+        fields: vec!["experience".into()],
+        ..Default::default()
+    };
+    let provider = FakeReranker::default();
+    rerank.rerank_response(&mut response, &provider, 0.0).await.unwrap();
+
+    let calls = provider.0.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let documents = &calls[0].0;
+    assert_eq!(documents.len(), cases.len());
+    for (document, (entry, expected)) in documents.iter().zip(cases) {
+        assert_eq!(document, &format!("experience: {expected} | "), "{entry:?}");
+    }
 }
 
 #[tokio::test]
@@ -59,7 +159,7 @@ async fn deterministic_rerank_handles_structured_and_long_unrelated_documents() 
     ];
     let rank = Rerank {
         query: Some("running".into()),
-        top_k: 1,
+        top_k: Some(1),
         ..Default::default()
     };
     assert_eq!(rank.run(&hits, &fake).await.unwrap()[0]["_id"], "b");
@@ -205,7 +305,7 @@ async fn rerank_zero_query_payloads_keep_nulls_literal_keys_and_nested_objects()
     let provider = FakeReranker::default();
     let policy = Rerank {
         query: Some("0".into()),
-        top_k: 1,
+        top_k: Some(1),
         fields: [
             "title",
             "0",
@@ -221,22 +321,41 @@ async fn rerank_zero_query_payloads_keep_nulls_literal_keys_and_nested_objects()
     let ranked = policy.run(&raw, &provider).await.unwrap();
     let calls = provider.0.lock().unwrap();
     assert_eq!((calls[0].1.as_str(), calls[0].2), ("0", Some(1)));
-    assert_eq!(calls[0].0, policy.payload(&raw));
-    let payload = &calls[0].0[0];
-    for expected in [
-        r#""0": "zero""#,
-        "known: null",
-        r#"items.part.name: ["Ada","Grace"]"#,
-        r#"items.part.author.name: ["Ada","Grace"]"#,
-        r#"items.part.author: [{"name":"Ada"},{"name":"Grace"}]"#,
-    ] {
-        assert!(payload.contains(expected), "{payload}");
-    }
-    assert!(!payload.contains("missing"));
+    assert_eq!(
+        calls[0].0,
+        [
+            concat!(
+                "title: 'Aurora Phone'\n",
+                "0: zero\n",
+                "known: null\n",
+                "items.part.name: [Ada, Grace]\n",
+                "items.part.author.name: [Ada, Grace]\n",
+                "items.part.author: [{ name: Ada }, { name: Grace }]\n",
+            ),
+            "title: Second\n",
+        ]
+    );
     assert_eq!(ranked[0]["_id"], "aurora");
     assert_eq!(ranked[0]["_source"]["title"], "Aurora Phone");
     assert!(ranked[0].get("_index").is_none());
     assert!(ranked[0]["_rerank_score"].is_number());
+}
+
+#[tokio::test]
+async fn reranker_sends_php_yaml_documents() {
+    let fixture: Value = serde_json::from_str(include_str!("../../parity/semantic/rerank.json")).unwrap();
+    let hits = fixture["hits"].as_array().unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let provider = FakeReranker::default();
+        let rerank = Rerank {
+            query: Some("phone".into()),
+            fields: serde_json::from_value(case["fields"].clone()).unwrap(),
+            ..Default::default()
+        };
+        rerank.run(hits, &provider).await.unwrap();
+        let calls = provider.0.lock().unwrap();
+        assert_eq!(json!(calls[0].0), case["documents"], "fields: {:?}", rerank.fields);
+    }
 }
 
 #[tokio::test]
@@ -321,7 +440,7 @@ async fn live_formatted_response_helpers_resolve_registered_rerankers_and_guard_
         assert_eq!(raw["_source"]["title"], "Alpha Search Manual");
         let rerank = Rerank {
             fields: vec!["title".into()],
-            top_k: 1,
+            top_k: Some(1),
             ..Default::default()
         };
         let ranked = rerank

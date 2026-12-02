@@ -1,6 +1,10 @@
 //! Stored keyword and hybrid search templates and their runtime parameters.
-use super::{Search, query};
-use crate::engine::{Client, Error, SearchResponse};
+use super::{
+    Search,
+    input::{fold_text, lowercase_term, trim_text},
+    query,
+};
+use crate::engine::{Client, Engine, Error, SearchResponse};
 use crate::semantic::{SemanticField, SemanticSearch};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -77,10 +81,10 @@ impl<'a> SearchTemplate<'a> {
                 continue;
             }
             if let Value::String(text) = value {
-                if text.chars().all(|c| c == '\0' || c.is_whitespace()) {
+                if trim_text(text).is_empty() {
                     text.clear();
                 }
-                lowercase[name] = json!(text.to_lowercase());
+                lowercase[name] = json!(lowercase_term(text));
             } else if name.starts_with("_embeddings_")
                 && let Some(values) = value.as_array()
             {
@@ -90,8 +94,8 @@ impl<'a> SearchTemplate<'a> {
         if !params.get("query_string").is_some_and(Value::is_string) {
             params.insert("query_string".into(), json!(""));
         }
-        let boolean = lowercase["query_string"].as_str().unwrap_or("").trim();
-        params.insert("_sigmie_boolean_field".into(), json!({hex(boolean):true}));
+        let boolean = fold_text(params["query_string"].as_str().unwrap_or_default());
+        params.insert("_sigmie_boolean_field".into(), json!({hex(&boolean):true}));
         params.insert("_sigmie_embedding_dimensions".into(), dimensions);
         params.insert("_sigmie_lowercase".into(), lowercase);
         if let Some(sort) = params.get("sort").and_then(Value::as_str).map(str::to_owned) {
@@ -137,7 +141,7 @@ impl<'a> SearchTemplate<'a> {
                     .resolve(name)
                     .ok_or_else(|| format!("Field {name} does not exist."))?;
                 if field.ty() == "boolean" && !field.has_custom_queries() {
-                    let flag = format!("_sigmie_boolean_field.{}", hex(&field.name.to_lowercase()));
+                    let flag = format!("_sigmie_boolean_field.{}", hex(&fold_text(&field.name)));
                     for q in self.search.field_queries(name, &field.name, 1.0)? {
                         keyword.push(conditional(&flag, &literal(&q), &literal(&query::match_none())));
                     }
@@ -207,6 +211,15 @@ impl<'a> SearchTemplate<'a> {
             format!("[{semantic},{tail}]")
         };
         paths.insert(format!("{must_path}/1/bool/should"), should);
+        if !semantic_fields.is_empty()
+            && self.search.engine == Engine::Elasticsearch
+            && let Some(fields) = body.pointer_mut("/highlight/fields").and_then(Value::as_object_mut)
+        {
+            // Elasticsearch's plain highlighter cannot always rewrite a kNN query.
+            for options in fields.values_mut().filter(|options| options["type"] == "plain") {
+                options["type"] = json!("unified");
+            }
+        }
         // A template with no facet configuration renders an empty aggregation object.
         if self.search.facets.is_empty() && self.search.aggregations.is_empty() {
             body["aggs"] = json!({});

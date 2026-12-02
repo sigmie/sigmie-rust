@@ -147,11 +147,7 @@ impl Collection {
                 if !self.require_alias && item["error"]["type"] == "index_not_found_exception" {
                     continue;
                 }
-                let status = item["status"]
-                    .as_u64()
-                    .and_then(|n| u16::try_from(n).ok())
-                    .unwrap_or(response.status);
-                return Err(engine_error(status, item.clone()));
+                return Err(response.multi_get_item_error(item));
             }
             if item["_id"] != id {
                 return Err(Error::InvalidResponse(

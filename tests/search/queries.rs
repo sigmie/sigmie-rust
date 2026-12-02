@@ -59,6 +59,11 @@ fn query_weights_filters_and_numeric_field_names_preserve_the_dsl() {
     for (clause, weight, ptr) in [
         (range("price", [(">=", json!(30))]), 2.5, "/range/price/boost"),
         (fuzzy("title", "abc"), 3.5, "/fuzzy/title/boost"),
+        (
+            text("match_bool_prefix", "title", "blue w", Some("standard")),
+            1.5,
+            "/match_bool_prefix/title/boost",
+        ),
         (pin, 4.0, "/geo_distance/boost"),
         (
             function_score(match_all(), "params.weight", json!({"weight":1.5}), "multiply"),

@@ -1046,6 +1046,33 @@ fn facet_output_preserves_diagnostics_and_field_order() {
     assert_eq!(messages(&search)[0], "Field nonexistent does not exist.");
 }
 
+#[tokio::test]
+async fn search_can_reject_parser_diagnostics_before_execution() {
+    use sigmie::engine::Error;
+    let properties = Properties::new([Field::new("brand", "keyword")]);
+    let client = Client::new("http://127.0.0.1:1", Engine::Elasticsearch).unwrap();
+    let mut search = Search::new(&properties);
+    search.filters = "unknown_filter:desk".into();
+    search.sort = "unknown_sort:asc".into();
+    search.facets = "unknown_facet".into();
+    assert!(search.build(false).unwrap().errors.len() >= 3);
+
+    for (filter, sort, facets, field) in [
+        (true, false, false, "unknown_filter"),
+        (false, true, false, "unknown_sort"),
+        (false, false, true, "unknown_facet"),
+    ] {
+        search.strict_filters = filter;
+        search.strict_sort = sort;
+        search.strict_facets = facets;
+        let error = search.execute(&client, "catalog").await.unwrap_err();
+        assert!(
+            matches!(error, Error::Validation(ref message) if message.contains(field)),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn raw_template_markers_preserve_unicode_per_occurrence_defaults_and_literals() {
     use sigmie::search::SearchTemplate;

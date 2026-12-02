@@ -1,10 +1,11 @@
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate, TimeZone, Utc};
 use serde_json::{Value, json};
 
 use super::request::{MetricKind, csv_values};
+use super::window::holds_calendar_days;
 use super::*;
 use crate::{
     SigmieIndex,
@@ -17,11 +18,6 @@ fn invalid(s: impl Into<String>) -> Error {
 }
 fn parse(props: &Properties, input: &str) -> Result<Value, Error> {
     parse_filter(props, input).and_then(|p| p.strict()).map_err(invalid)
-}
-fn calendar_day(props: &Properties, field: &str) -> bool {
-    props
-        .resolve(field)
-        .is_some_and(|(f, _)| f.mapping_options()["meta"]["type"] == "date")
 }
 fn term_field(props: &Properties, name: &str) -> String {
     props
@@ -102,7 +98,11 @@ fn bounds(args: &serde_json::Map<String, Value>, offset: FixedOffset) -> Result<
         .map(|s| parse_date(s, offset))
         .transpose()?
         .unwrap_or(to - Duration::days(30));
-    AnalyticsWindow::new(from, to).map_err(invalid)
+    let mut window = AnalyticsWindow::new(from, to).map_err(invalid)?;
+    if args.contains_key("timezone_offset") {
+        window.timezone_offset(offset).map_err(invalid)?;
+    }
+    Ok(window)
 }
 fn percentile_cuts(input: &str) -> Vec<f64> {
     if input.is_empty() {
@@ -206,29 +206,17 @@ impl AnalyticsRequest {
         let offset = FixedOffset::east_opt((number("timezone_offset", 0) * 60) as i32).unwrap();
         let zone = offset.to_string();
         let bucket_zone =
-            |f: &str| (args.contains_key("timezone_offset") && !calendar_day(props, f)).then_some(zone.as_str());
-        let window = bounds(args, offset)?;
-        let (mut from, mut to) = window.bounds();
-        let mut previous = window.previous_start();
-        if calendar_day(props, date) {
-            let shift = |d: DateTime<FixedOffset>| {
-                (d.to_utc() + Duration::seconds(i64::from(offset.local_minus_utc()))).fixed_offset()
-            };
-            previous = shift(previous);
-            from = shift(from);
-            to = shift(to);
-        }
+            |f: &str| (args.contains_key("timezone_offset") && !holds_calendar_days(props, f)).then_some(zone.as_str());
+        let source_window = bounds(args, offset)?;
+        let window = source_window.on_timeline(holds_calendar_days(props, date));
+        let (from, to) = window.bounds();
         let from_iso = date_string(from);
         let to_iso = date_string(to);
-        let previous = date_string(previous);
+        let previous = date_string(window.previous_start());
         let field = text("field");
         let resolved = term_field(props, field);
         let m = measure(self.metric, field, &resolved, date, props);
         let limit = NonZeroU32::new(number("limit", 10) as u32).unwrap();
-        let width = u32::try_from(number("bucket_size", 1))
-            .ok()
-            .and_then(NonZeroU32::new)
-            .ok_or_else(|| invalid("Bucket size exceeds u32."))?;
         let widget = text("widget");
         let direction = if matches!(
             widget,
@@ -295,7 +283,11 @@ impl AnalyticsRequest {
             metric: m,
             interval: i,
             time_zone: bucket_zone(date),
-            min_doc_count: number("min_doc_count", 0) as u64,
+            min_doc_count: if widget == "trend" {
+                number("min_doc_count", 0) as u64
+            } else {
+                0
+            },
         };
         let multi = || MultiBreakdown {
             name,
@@ -355,7 +347,7 @@ impl AnalyticsRequest {
                 } else {
                     text("bucket_field")
                 },
-                interval: width,
+                interval: NonZeroU64::new(number("bucket_size", 1) as u64).expect("validated bucket size"),
                 metric: (widget == "histogram_metric").then_some(m),
             }),
             "percentiles" | "stats" => Widget::Summary(NumericSummary {

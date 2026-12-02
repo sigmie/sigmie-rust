@@ -15,7 +15,10 @@ async fn named_index_validates_every_alias_target_before_deletion() {
                 200,
                 r#"{"a":{"aliases":{"catalog":{}}},"b":{"aliases":{"catalog":{}}}}"#,
             ),
-            (200, r#"{"acknowledged":true}"#),
+            (
+                404,
+                r#"{"error":{"type":"index_not_found_exception","reason":"a was deleted"}}"#,
+            ),
             (200, r#"{"acknowledged":true}"#),
             (
                 200,
@@ -94,6 +97,23 @@ async fn test_bulk_alias_action_exposes_the_action_error() {
         .unwrap_err();
     assert_eq!(error.status(), Some(404));
     assert_eq!(error.kind(), Some("aliases_not_found_exception"));
+    let Error::Engine(error) = error else {
+        panic!("expected an engine error");
+    };
+    assert_eq!(error.reason.as_deref(), Some("missing"));
+    assert_eq!(
+        error
+            .request
+            .as_ref()
+            .and_then(|request| request.get("actions.0.remove.alias")),
+        Some(&json!("missing"))
+    );
+    assert!(
+        error
+            .response_body
+            .as_deref()
+            .is_some_and(|body| body.contains("action_results"))
+    );
     assert_eq!(
         server.join().unwrap()[0].json(),
         json!({
@@ -109,19 +129,28 @@ async fn test_sync_reindex_reports_a_timed_out_copy() {
         Engine::Elasticsearch,
         &[(200, r#"{"timed_out":true,"created":10,"failures":[]}"#)],
     );
+    assert!(matches!(
+        client.copy_documents("source", "destination", true, None, 0).await,
+        Err(Error::InvalidInput(_))
+    ));
     let result = client
-        .reindex(
-            &json!({ "source": { "index": "source" }, "dest": { "index": "destination" } }),
-            true,
-        )
+        .copy_documents("source", "destination", true, Some("normalize"), 20)
         .await;
     let Err(Error::Engine(error)) = result else {
         panic!("expected a timed-out reindex");
     };
     assert_eq!(error.payload["timed_out"], true);
+    let requests = server.join().unwrap();
     assert_eq!(
-        server.join().unwrap()[0].line,
-        "POST /_reindex?wait_for_completion=true HTTP/1.1"
+        requests[0].line,
+        "POST /_reindex?wait_for_completion=true&refresh=true HTTP/1.1"
+    );
+    assert_eq!(
+        requests[0].json(),
+        json!({
+            "source": {"index": "source", "size": 20},
+            "dest": {"index": "destination", "version_type": "external", "pipeline": "normalize"},
+        })
     );
 }
 
@@ -154,6 +183,15 @@ fn packed_update() -> Value {
         "task": "node:1",
         "owns_update_lock": true
     })
+}
+
+fn completed_update(response: Value) -> String {
+    json!({
+        "completed":true,
+        "task":{"action":"indices:data/write/reindex","description":"reindex from [source] to [dest]"},
+        "response":response,
+    })
+    .to_string()
 }
 
 #[tokio::test]
@@ -198,13 +236,13 @@ async fn lifecycle_terminal_task_failure_reports_unblock_failure() {
     // IndexUpdateTest::test_lifecycle_update_preserves_the_reindex_error_when_unblocking_also_fails
     let owner = ".sigmie-update-source-1d5e6a1edddf2cb59b7bbc0218e03c305de6c11485a2aa0d3bafc7466b4b8e3c";
     let source = json!({"source":{"aliases":{owner:{"is_hidden":true}}}}).to_string();
+    let failed = completed_update(
+        json!({"failures":[{"status":400,"cause":{"type":"mapper_parsing_exception"}}],"timed_out":false}),
+    );
     let (client, server) = fixture(
         Engine::Elasticsearch,
         &[
-            (
-                200,
-                r#"{"completed":true,"response":{"failures":[{"status":400,"cause":{"type":"mapper_parsing_exception"}}],"timed_out":false}}"#,
-            ),
+            (200, &failed),
             (200, &source),
             (403, r#"{"error":{"type":"security_exception"}}"#),
         ],
@@ -250,6 +288,50 @@ async fn lifecycle_missing_or_malformed_task_leaves_source_blocked() {
     assert_eq!(
         requests[3].line,
         "GET /_tasks/node%3A1?wait_for_completion=true&timeout=1s HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn external_update_failure_preserves_a_missing_or_preblocked_source() {
+    let failed = completed_update(json!({"failures":[],"timed_out":false,"updated":1}));
+    for preblocked in [false, true] {
+        let mut responses = vec![(200, failed.as_str())];
+        if !preblocked {
+            responses.push((404, r#"{"error":{"type":"index_not_found_exception"}}"#));
+        }
+        let (client, server) = fixture(Engine::Elasticsearch, &responses);
+        let mut packed = packed_update();
+        packed["owns_update_lock"] = json!(false);
+        packed["source_was_write_blocked"] = json!(preblocked);
+        let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed).unwrap();
+        assert!(matches!(task.is_completed().await, Err(Error::Lifecycle(_))));
+        assert!(
+            server
+                .join()
+                .unwrap()
+                .iter()
+                .all(|request| request.line.starts_with("GET "))
+        );
+    }
+}
+
+#[tokio::test]
+async fn foreign_or_unidentified_task_cannot_promote_or_release_an_owned_update() {
+    let unrelated = r#"{"completed":true,"task":{"action":"indices:data/write/reindex","description":"reindex from [source] to [other]"},"response":{"failures":[],"timed_out":false}}"#;
+    let anonymous = r#"{"completed":true,"response":{"failures":[{"cause":{"type":"mapper_parsing_exception"}}],"timed_out":false}}"#;
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200, unrelated), (200, anonymous)]);
+    let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed_update()).unwrap();
+    assert!(matches!(task.is_completed().await, Err(Error::Lifecycle(_))));
+    assert_eq!(
+        task.is_completed().await.unwrap_err().kind(),
+        Some("mapper_parsing_exception")
+    );
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .iter()
+            .all(|request| request.line.starts_with("GET /_tasks/"))
     );
 }
 
@@ -315,16 +397,18 @@ async fn lifecycle_wait_retries_real_engine_timeout_statuses_and_promotes_on_las
     let retired = json!({"source":{"aliases":{retired:{"is_hidden":true}}}}).to_string();
     let live = r#"{"dest":{"aliases":{"movies":{}},"mappings":{},"settings":{}}}"#;
     let ack = r#"{"acknowledged":true}"#;
-    for (engine, timeout) in [(Engine::Elasticsearch, 429), (Engine::OpenSearch, 500)] {
+    let completed = completed_update(json!({"failures":[],"timed_out":false,"updated":0}));
+    let elasticsearch_7 = completed.replace("to [dest]", "to [dest][_doc]");
+    for (engine, timeout, completed) in [
+        (Engine::Elasticsearch, 429, elasticsearch_7.as_str()),
+        (Engine::OpenSearch, 500, completed.as_str()),
+    ] {
         let (client, server) = fixture(
             engine,
             &[
                 (200, old),
                 (timeout, r#"{"error":{"type":"timeout_exception"}}"#),
-                (
-                    200,
-                    r#"{"completed":true,"response":{"failures":[],"timed_out":false,"updated":0}}"#,
-                ),
+                (200, completed),
                 (200, old),
                 (200, ack),
                 (200, old),
@@ -373,17 +457,10 @@ async fn lifecycle_wait_retries_real_engine_timeout_statuses_and_promotes_on_las
 async fn lifecycle_settings_must_be_acknowledged_before_cutover() {
     // IndexAddressedTest::test_update_does_not_promote_an_index_when_settings_are_unacknowledged
     let old = r#"{"source":{"aliases":{"movies":{}}}}"#;
+    let completed = completed_update(json!({"failures":[],"timed_out":false}));
     let (client, server) = fixture(
         Engine::Elasticsearch,
-        &[
-            (200, old),
-            (
-                200,
-                r#"{"completed":true,"response":{"failures":[],"timed_out":false}}"#,
-            ),
-            (200, old),
-            (200, "{}"),
-        ],
+        &[(200, old), (200, &completed), (200, old), (200, "{}")],
     );
     let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed_update()).unwrap();
     assert!(matches!(task.finish().await, Err(Error::Engine(_))));
@@ -672,7 +749,7 @@ async fn incomplete_or_failed_tasks_keep_the_source_alias_and_restore_writes_whe
         json!({"failures":[],"canceled":"by user request"}),
         json!({"failures":[],"updated":1}),
     ] {
-        let reply = json!({"completed":true,"response":result}).to_string();
+        let reply = completed_update(result);
         let (client, server) = fixture(
             Engine::Elasticsearch,
             &[
@@ -1027,12 +1104,10 @@ async fn serverless_update_long_polls_once_and_restores_no_replica_override() {
     let marked = json!({"source":{"aliases":{retired:{}}}}).to_string();
     let old = r#"{"source":{"aliases":{"movies":{}}}}"#;
     let live = r#"{"dest":{"aliases":{"movies":{}},"mappings":{},"settings":{"index":{"refresh_interval":"5s"}}}}"#;
+    let result = completed_update(json!({"failures":[],"timed_out":false,"created":1,"total":1}));
     let responses = [
         (200, old),
-        (
-            200,
-            r#"{"completed":true,"response":{"failures":[],"timed_out":false,"created":1,"total":1}}"#,
-        ),
+        (200, result.as_str()),
         (200, old),
         (200, r#"{"acknowledged":true}"#),
         (200, old),
@@ -1073,7 +1148,7 @@ async fn serverless_update_long_polls_once_and_restores_no_replica_override() {
 #[tokio::test]
 async fn completing_an_update_checks_alias_ownership_before_cutover() {
     // IndexAddressedTest::test_finishing_an_update_refuses_to_replace_an_occupied_new_alias
-    let task_success = r#"{"completed":true,"response":{"failures":[],"timed_out":false,"created":1,"total":1}}"#;
+    let task_success = completed_update(json!({"failures":[],"timed_out":false,"created":1,"total":1}));
     let reserved = r#"{"occupied":{"aliases":{"next":{}}}}"#;
     let old = r#"{"source":{"aliases":{"movies":{}}}}"#;
     let owner = marker("update-source", "dest");
@@ -1084,7 +1159,7 @@ async fn completing_an_update_checks_alias_ownership_before_cutover() {
         Engine::Elasticsearch,
         &[
             (200, reserved),
-            (200, task_success),
+            (200, &task_success),
             (200, reserved),
             (200, r#"{"acknowledged":true}"#),
             (200, old),
@@ -1113,7 +1188,7 @@ async fn completing_an_update_checks_alias_ownership_before_cutover() {
         Engine::Elasticsearch,
         &[
             (200, reassigned),
-            (200, task_success),
+            (200, &task_success),
             (200, reassigned),
             (200, r#"{"acknowledged":true}"#),
             (200, reassigned),
@@ -1366,9 +1441,27 @@ async fn packed_update_retains_task_identity_and_hits_poll_limit() {
         ],
     );
     let mut originally = packed_update();
+    originally.as_object_mut().unwrap().remove("owns_update_lock");
     originally["requested_replicas"] = json!(2);
+    for (field, invalid) in [
+        ("source", json!("source,*")),
+        ("dest", json!("source")),
+        ("dest", json!("DEST")),
+        ("dest", json!("<index-{now/d}>")),
+        ("old_alias", json!(marker("update-lock", "source"))),
+        ("new_alias", json!("some?alias")),
+        ("owns_update_lock", json!("true")),
+    ] {
+        let mut malformed = originally.clone();
+        malformed[field] = invalid;
+        assert!(matches!(
+            sigmie::engine::IndexUpdateTask::unpack(client.clone(), &malformed),
+            Err(Error::InvalidInput(_))
+        ));
+    }
     let original = sigmie::engine::IndexUpdateTask::unpack(client.clone(), &originally).unwrap();
     let packed = original.pack();
+    assert!(packed.get("owns_update_lock").is_none());
     for field in ["source", "dest", "old_alias", "new_alias", "requested_replicas", "task"] {
         assert_eq!(packed[field], originally[field]);
     }

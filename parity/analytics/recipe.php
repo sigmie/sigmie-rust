@@ -104,3 +104,27 @@ foreach ((new ReflectionClass(QueryRecipeTest::class))->getMethods(ReflectionMet
         }
     }
 }
+
+$case = 'RecipeContract::generated_multifields_are_not_declared_arguments';
+$index = new class((new ReflectionClass(\Sigmie\Sigmie::class))->newInstanceWithoutConstructor()) extends \Sigmie\SigmieIndex {
+    public function name(): string { return 'orders'; }
+    public function properties(): \Sigmie\Mappings\NewProperties {
+        $properties = new \Sigmie\Mappings\NewProperties;
+        $properties->datetime('date');
+        $properties->text('label')->keyword();
+
+        return $properties;
+    }
+};
+$recipe = QueryRecipe::fromArray([
+    'dataset' => 'orders',
+    'template' => ['widget' => 'breakdown', 'metric' => 'count', 'date_field' => 'date', 'group_by' => 'label.keyword'],
+]);
+try {
+    recordValidate($recipe, $index);
+    throw new LogicException('Expected recipe validation to reject the generated multifield.');
+} catch (InvalidArgumentException $exception) {
+    if ($exception->getMessage() !== 'Query recipe group_by field [label.keyword] does not exist in the index.') {
+        throw $exception;
+    }
+}

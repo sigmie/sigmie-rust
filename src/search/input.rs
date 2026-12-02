@@ -4,6 +4,20 @@ use icu_properties::{
     props::{GeneralCategory, GeneralCategoryGroup},
 };
 
+pub(super) fn trim_text(input: &str) -> &str {
+    input.trim_matches(|c: char| c == '\0' || c.is_whitespace())
+}
+
+pub(super) fn fold_text(input: &str) -> std::borrow::Cow<'_, str> {
+    icu_casemap::CaseMapper::new().fold_string(trim_text(input))
+}
+
+pub(super) fn lowercase_term(input: &str) -> String {
+    // Lucene lowercases each character independently.
+    let mapper = icu_casemap::CaseMapper::new();
+    input.chars().map(|ch| mapper.simple_lowercase(ch)).collect()
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SearchInput<'a> {
     pub query: &'a str,

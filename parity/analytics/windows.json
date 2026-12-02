@@ -1,0 +1,1486 @@
+{
+    "status": {
+        "complete": {
+            "payload": {
+                "took": 3,
+                "hits": {
+                    "total": {
+                        "value": 1,
+                        "relation": "eq"
+                    },
+                    "hits": [
+                        {
+                            "_id": "1",
+                            "_source": {
+                                "name": "partial hit"
+                            }
+                        }
+                    ]
+                },
+                "aggregations": {
+                    "value": {
+                        "metric": {
+                            "value": 12
+                        }
+                    }
+                },
+                "timed_out": false,
+                "_shards": {
+                    "total": 2,
+                    "successful": 2,
+                    "failed": 0
+                }
+            },
+            "dashboard": null,
+            "search": null,
+            "batch": null,
+            "formatted": false,
+            "offline": {
+                "widgets": {
+                    "value": {
+                        "type": "kpi",
+                        "metric": "sum",
+                        "field": "amount",
+                        "value": 12,
+                        "count": 0
+                    }
+                },
+                "hits": {
+                    "total": {
+                        "value": 1,
+                        "relation": "eq"
+                    },
+                    "hits": [
+                        {
+                            "_id": "1",
+                            "_source": {
+                                "name": "partial hit"
+                            }
+                        }
+                    ]
+                },
+                "took": 3,
+                "timed_out": false
+            }
+        },
+        "timeout": {
+            "payload": {
+                "took": 3,
+                "hits": {
+                    "total": {
+                        "value": 1,
+                        "relation": "eq"
+                    },
+                    "hits": [
+                        {
+                            "_id": "1",
+                            "_source": {
+                                "name": "partial hit"
+                            }
+                        }
+                    ]
+                },
+                "aggregations": {
+                    "value": {
+                        "metric": {
+                            "value": 12
+                        }
+                    }
+                },
+                "timed_out": true
+            },
+            "dashboard": 200,
+            "search": 200,
+            "batch": 200,
+            "formatted": true,
+            "offline": {
+                "widgets": {
+                    "value": {
+                        "type": "kpi",
+                        "metric": "sum",
+                        "field": "amount",
+                        "value": 12,
+                        "count": 0
+                    }
+                },
+                "hits": {
+                    "total": {
+                        "value": 1,
+                        "relation": "eq"
+                    },
+                    "hits": [
+                        {
+                            "_id": "1",
+                            "_source": {
+                                "name": "partial hit"
+                            }
+                        }
+                    ]
+                },
+                "took": 3,
+                "timed_out": true
+            }
+        },
+        "failed_shard": {
+            "payload": {
+                "took": 3,
+                "hits": {
+                    "total": {
+                        "value": 1,
+                        "relation": "eq"
+                    },
+                    "hits": [
+                        {
+                            "_id": "1",
+                            "_source": {
+                                "name": "partial hit"
+                            }
+                        }
+                    ]
+                },
+                "aggregations": {
+                    "value": {
+                        "metric": {
+                            "value": 12
+                        }
+                    }
+                },
+                "timed_out": false,
+                "_shards": {
+                    "total": 2,
+                    "successful": 1,
+                    "failed": 1,
+                    "failures": [
+                        {
+                            "reason": {
+                                "type": "query_shard_exception"
+                            }
+                        }
+                    ]
+                }
+            },
+            "dashboard": 200,
+            "search": 200,
+            "batch": 200,
+            "formatted": false,
+            "offline": {
+                "widgets": {
+                    "value": {
+                        "type": "kpi",
+                        "metric": "sum",
+                        "field": "amount",
+                        "value": 12,
+                        "count": 0
+                    }
+                },
+                "hits": {
+                    "total": {
+                        "value": 1,
+                        "relation": "eq"
+                    },
+                    "hits": [
+                        {
+                            "_id": "1",
+                            "_source": {
+                                "name": "partial hit"
+                            }
+                        }
+                    ]
+                },
+                "took": 3,
+                "timed_out": false
+            }
+        }
+    },
+    "windows": {
+        "dst_and_milliseconds": {
+            "format": "d/m/Y \\a\\t H:i:s.v O",
+            "mapping": {
+                "date": {
+                    "type": "date",
+                    "format": "dd/MM/uuuu 'at' HH:mm:ss.SSS xx||strict_date_optional_time_nanos"
+                },
+                "amount": {
+                    "type": "integer"
+                }
+            },
+            "docs": [
+                {
+                    "date": "2024-03-10T05:59:59.789Z",
+                    "amount": 1
+                },
+                {
+                    "date": "2024-03-10T05:59:59.790Z",
+                    "amount": 2
+                },
+                {
+                    "date": "2024-03-10T07:00:00.122Z",
+                    "amount": 3
+                },
+                {
+                    "date": [
+                        "2024-03-10T07:00:00.123Z",
+                        "2024-03-10T08:00:00.456Z"
+                    ],
+                    "amount": 4
+                },
+                {
+                    "date": "2024-03-10T08:00:00.455Z",
+                    "amount": 5
+                },
+                {
+                    "date": "2024-03-10T08:00:00.456Z",
+                    "amount": 6
+                }
+            ],
+            "from": "2024-03-10T03:00:00.123456-04:00",
+            "to": "2024-03-10T04:00:00.456789-04:00",
+            "zone": "America/New_York",
+            "interval": "Hour",
+            "post_filter": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "10/03/2024 at 03:00:00.123 -0400",
+                "lt": "10/03/2024 at 04:00:00.456 -0400"
+            },
+            "previous": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "10/03/2024 at 00:59:59.790 -0500",
+                "lt": "10/03/2024 at 03:00:00.123 -0400"
+            },
+            "trend": {
+                "field": "date",
+                "from": "2024-03-10T03:00:00.123000-04:00",
+                "to": "2024-03-10T04:00:00.456000-04:00"
+            },
+            "extended_bounds": {
+                "min": 1710054000123,
+                "max": 1710057600455
+            },
+            "histogram_time_zone": "America/New_York",
+            "ids": [
+                "4",
+                "5"
+            ],
+            "widgets": {
+                "delta": {
+                    "type": "kpi_delta",
+                    "metric": "sum",
+                    "field": "amount",
+                    "value": 9,
+                    "previous": 5,
+                    "change_pct": 80
+                },
+                "trend": {
+                    "type": "trend",
+                    "metric": "count",
+                    "field": "date",
+                    "interval": "Hour",
+                    "series": [
+                        {
+                            "label": "2024-03-10T03:00:00.000-04:00",
+                            "value": 1
+                        },
+                        {
+                            "label": "2024-03-10T04:00:00.000-04:00",
+                            "value": 1
+                        }
+                    ]
+                }
+            }
+        },
+        "quoted_literal_without_offset": {
+            "format": "d.m.Y \\o'\\c\\l\\o\\c\\k",
+            "mapping": {
+                "date": {
+                    "type": "date",
+                    "format": "dd.MM.uuuu 'o''clock'||strict_date_optional_time_nanos"
+                },
+                "amount": {
+                    "type": "integer"
+                }
+            },
+            "docs": [
+                {
+                    "date": "2024-01-01T00:00:00Z",
+                    "amount": 1
+                },
+                {
+                    "date": "2024-01-01T23:59:59.999Z",
+                    "amount": 2
+                },
+                {
+                    "date": [
+                        "2024-01-02T00:00:00Z",
+                        "2024-01-03T00:00:00Z"
+                    ],
+                    "amount": 3
+                },
+                {
+                    "date": "2024-01-02T23:59:59.999Z",
+                    "amount": 4
+                },
+                {
+                    "date": "2024-01-03T00:00:00Z",
+                    "amount": 5
+                }
+            ],
+            "from": "2024-01-02T12:00:00.000000-05:00",
+            "to": "2024-01-03T12:00:00.000000-05:00",
+            "zone": "America/New_York",
+            "interval": "Day",
+            "post_filter": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "02.01.2024 o'clock",
+                "lt": "03.01.2024 o'clock"
+            },
+            "previous": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "01.01.2024 o'clock",
+                "lt": "02.01.2024 o'clock"
+            },
+            "trend": {
+                "field": "date",
+                "from": "2024-01-02T00:00:00.000000+00:00",
+                "to": "2024-01-03T00:00:00.000000+00:00"
+            },
+            "extended_bounds": {
+                "min": 1704153600000,
+                "max": 1704239999999
+            },
+            "histogram_time_zone": "America/New_York",
+            "ids": [
+                "3",
+                "4"
+            ],
+            "widgets": {
+                "delta": {
+                    "type": "kpi_delta",
+                    "metric": "sum",
+                    "field": "amount",
+                    "value": 7,
+                    "previous": 3,
+                    "change_pct": 133.33
+                },
+                "trend": {
+                    "type": "trend",
+                    "metric": "count",
+                    "field": "date",
+                    "interval": "Day",
+                    "series": [
+                        {
+                            "label": "2024-01-01T00:00:00.000-05:00",
+                            "value": 1
+                        },
+                        {
+                            "label": "2024-01-02T00:00:00.000-05:00",
+                            "value": 1
+                        }
+                    ]
+                }
+            }
+        },
+        "microseconds_with_colon_offset": {
+            "format": "Y-m-d\\TH:i:s.uP",
+            "mapping": {
+                "date": {
+                    "type": "date_nanos",
+                    "format": "strict_date_optional_time_nanos"
+                },
+                "amount": {
+                    "type": "integer"
+                }
+            },
+            "docs": [
+                {
+                    "date": "2024-01-02T05:00:00.123455999Z",
+                    "amount": 1
+                },
+                {
+                    "date": [
+                        "2024-01-02T05:00:00.123456000Z",
+                        "2024-01-02T06:00:00.123456000Z"
+                    ],
+                    "amount": 2
+                },
+                {
+                    "date": "2024-01-02T06:00:00.123455999Z",
+                    "amount": 3
+                },
+                {
+                    "date": "2024-01-02T06:00:00.123456000Z",
+                    "amount": 4
+                }
+            ],
+            "from": "2024-01-02T00:00:00.123456-05:00",
+            "to": "2024-01-02T01:00:00.123456-05:00",
+            "zone": "America/New_York",
+            "interval": "Hour",
+            "post_filter": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "2024-01-02T00:00:00.123456-05:00",
+                "lt": "2024-01-02T01:00:00.123456-05:00"
+            },
+            "previous": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "2024-01-01T23:00:00.123456-05:00",
+                "lt": "2024-01-02T00:00:00.123456-05:00"
+            },
+            "trend": {
+                "field": "date",
+                "from": "2024-01-02T00:00:00.123456-05:00",
+                "to": "2024-01-02T01:00:00.123456-05:00"
+            },
+            "extended_bounds": {
+                "min": 1704171600123,
+                "max": 1704175200123
+            },
+            "histogram_time_zone": "America/New_York",
+            "ids": [
+                "2",
+                "3"
+            ],
+            "widgets": {
+                "delta": {
+                    "type": "kpi_delta",
+                    "metric": "sum",
+                    "field": "amount",
+                    "value": 5,
+                    "previous": 1,
+                    "change_pct": 400
+                },
+                "trend": {
+                    "type": "trend",
+                    "metric": "count",
+                    "field": "date",
+                    "interval": "Hour",
+                    "series": [
+                        {
+                            "label": "2024-01-02T00:00:00.000-05:00",
+                            "value": 1
+                        },
+                        {
+                            "label": "2024-01-02T01:00:00.000-05:00",
+                            "value": 1
+                        }
+                    ]
+                }
+            }
+        },
+        "meridian_and_named_zone": {
+            "format": "Y-m-d h:i:s A e",
+            "mapping": {
+                "date": {
+                    "type": "date",
+                    "format": "uuuu-MM-dd hh:mm:ss a VV||strict_date_optional_time_nanos"
+                },
+                "amount": {
+                    "type": "integer"
+                }
+            },
+            "docs": [
+                {
+                    "date": "2024-03-10T14:59:59.999Z",
+                    "amount": 1
+                },
+                {
+                    "date": [
+                        "2024-03-10T15:00:00Z",
+                        "2024-03-10T17:00:00Z"
+                    ],
+                    "amount": 2
+                },
+                {
+                    "date": "2024-03-10T16:59:59.999Z",
+                    "amount": 3
+                },
+                {
+                    "date": "2024-03-10T17:00:00Z",
+                    "amount": 4
+                }
+            ],
+            "from": "2024-03-10T11:00:00.123456-04:00",
+            "to": "2024-03-10T13:00:00.654321-04:00",
+            "zone": "America/New_York",
+            "interval": "Hour",
+            "post_filter": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "2024-03-10 11:00:00 AM America/New_York",
+                "lt": "2024-03-10 01:00:00 PM America/New_York"
+            },
+            "previous": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "2024-03-10 08:59:59 AM America/New_York",
+                "lt": "2024-03-10 11:00:00 AM America/New_York"
+            },
+            "trend": {
+                "field": "date",
+                "from": "2024-03-10T11:00:00.000000-04:00",
+                "to": "2024-03-10T13:00:00.000000-04:00"
+            },
+            "extended_bounds": {
+                "min": 1710082800000,
+                "max": 1710089999999
+            },
+            "histogram_time_zone": "America/New_York",
+            "ids": [
+                "2",
+                "3"
+            ],
+            "widgets": {
+                "delta": {
+                    "type": "kpi_delta",
+                    "metric": "sum",
+                    "field": "amount",
+                    "value": 5,
+                    "previous": 1,
+                    "change_pct": 400
+                },
+                "trend": {
+                    "type": "trend",
+                    "metric": "count",
+                    "field": "date",
+                    "interval": "Hour",
+                    "series": [
+                        {
+                            "label": "2024-03-10T11:00:00.000-04:00",
+                            "value": 1
+                        },
+                        {
+                            "label": "2024-03-10T12:00:00.000-04:00",
+                            "value": 1
+                        }
+                    ]
+                }
+            }
+        },
+        "year_and_month_defaults": {
+            "format": "Y-m",
+            "mapping": {
+                "date": {
+                    "type": "date",
+                    "format": "uuuu-MM||strict_date_optional_time_nanos"
+                },
+                "amount": {
+                    "type": "integer"
+                }
+            },
+            "docs": [
+                {
+                    "date": "2024-01-31T23:59:59.999Z",
+                    "amount": 1
+                },
+                {
+                    "date": "2024-02-01T00:00:00Z",
+                    "amount": 2
+                },
+                {
+                    "date": [
+                        "2024-02-29T23:59:59.999Z",
+                        "2024-03-01T00:00:00Z"
+                    ],
+                    "amount": 3
+                },
+                {
+                    "date": "2024-03-01T00:00:00Z",
+                    "amount": 4
+                }
+            ],
+            "from": "2024-02-20T04:15:00.000000-05:00",
+            "to": "2024-03-20T04:15:00.000000-04:00",
+            "zone": "America/New_York",
+            "interval": "Month",
+            "post_filter": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "2024-02",
+                "lt": "2024-03"
+            },
+            "previous": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "2024-01",
+                "lt": "2024-02"
+            },
+            "trend": {
+                "field": "date",
+                "from": "2024-02-01T00:00:00.000000+00:00",
+                "to": "2024-03-01T00:00:00.000000+00:00"
+            },
+            "extended_bounds": {
+                "min": 1706745600000,
+                "max": 1709251199999
+            },
+            "histogram_time_zone": "America/New_York",
+            "ids": [
+                "2",
+                "3"
+            ],
+            "widgets": {
+                "delta": {
+                    "type": "kpi_delta",
+                    "metric": "sum",
+                    "field": "amount",
+                    "value": 5,
+                    "previous": 1,
+                    "change_pct": 400
+                },
+                "trend": {
+                    "type": "trend",
+                    "metric": "count",
+                    "field": "date",
+                    "interval": "Month",
+                    "series": [
+                        {
+                            "label": "2024-01-01T00:00:00.000-05:00",
+                            "value": 1
+                        },
+                        {
+                            "label": "2024-02-01T00:00:00.000-05:00",
+                            "value": 1
+                        }
+                    ]
+                }
+            }
+        },
+        "render_only_dst_flag_falls_back_to_input": {
+            "format": "Y-m-d I",
+            "mapping": {
+                "date": {
+                    "type": "date",
+                    "format": "uuuu-MM-dd '0'||strict_date_optional_time_nanos"
+                },
+                "amount": {
+                    "type": "integer"
+                }
+            },
+            "docs": [
+                {
+                    "date": "2024-01-02T00:00:00Z",
+                    "amount": 1
+                },
+                {
+                    "date": "2024-01-02T16:59:59.999Z",
+                    "amount": 2
+                },
+                {
+                    "date": [
+                        "2024-01-02T17:00:00.124Z",
+                        "2024-01-03T00:00:00Z"
+                    ],
+                    "amount": 3
+                },
+                {
+                    "date": "2024-01-03T00:00:00Z",
+                    "amount": 4
+                }
+            ],
+            "from": "2024-01-02T12:00:00.123456-05:00",
+            "to": "2024-01-03T12:00:00.654321-05:00",
+            "zone": "America/New_York",
+            "interval": "Day",
+            "post_filter": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "2024-01-02 0",
+                "lt": "2024-01-03 0"
+            },
+            "previous": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "2024-01-01 0",
+                "lt": "2024-01-02 0"
+            },
+            "trend": {
+                "field": "date",
+                "from": "2024-01-02T12:00:00.123456-05:00",
+                "to": "2024-01-03T12:00:00.654321-05:00"
+            },
+            "extended_bounds": {
+                "min": 1704214800123,
+                "max": 1704301200654
+            },
+            "histogram_time_zone": "America/New_York",
+            "ids": [
+                "1",
+                "2",
+                "3"
+            ],
+            "widgets": {
+                "delta": {
+                    "type": "kpi_delta",
+                    "metric": "sum",
+                    "field": "amount",
+                    "value": 6,
+                    "previous": 0,
+                    "change_pct": null
+                },
+                "trend": {
+                    "type": "trend",
+                    "metric": "count",
+                    "field": "date",
+                    "interval": "Day",
+                    "series": [
+                        {
+                            "label": "2024-01-02T00:00:00.000-05:00",
+                            "value": 1
+                        },
+                        {
+                            "label": "2024-01-03T00:00:00.000-05:00",
+                            "value": 0
+                        }
+                    ]
+                }
+            }
+        },
+        "calendar_dates_use_named_utc": {
+            "format": "Y-m-d e",
+            "mapping": {
+                "date": {
+                    "type": "date",
+                    "format": "uuuu-MM-dd VV||strict_date_optional_time_nanos",
+                    "meta": {
+                        "type": "date"
+                    }
+                },
+                "amount": {
+                    "type": "integer"
+                }
+            },
+            "docs": [
+                {
+                    "date": "2024-01-01",
+                    "amount": 1
+                },
+                {
+                    "date": "2024-01-02",
+                    "amount": 2
+                },
+                {
+                    "date": "2024-01-03",
+                    "amount": 3
+                }
+            ],
+            "from": "2024-01-01T20:00:00.000000-05:00",
+            "to": "2024-01-02T20:00:00.000000-05:00",
+            "zone": null,
+            "interval": "Day",
+            "post_filter": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "2024-01-02 UTC",
+                "lt": "2024-01-03 UTC"
+            },
+            "previous": {
+                "relation": "intersects",
+                "boost": 1,
+                "gte": "2024-01-01 UTC",
+                "lt": "2024-01-02 UTC"
+            },
+            "trend": {
+                "field": "date",
+                "from": "2024-01-02T00:00:00.000000+00:00",
+                "to": "2024-01-03T00:00:00.000000+00:00"
+            },
+            "extended_bounds": {
+                "min": 1704153600000,
+                "max": 1704239999999
+            },
+            "histogram_time_zone": null,
+            "ids": [
+                "2"
+            ],
+            "widgets": {
+                "delta": {
+                    "type": "kpi_delta",
+                    "metric": "sum",
+                    "field": "amount",
+                    "value": 2,
+                    "previous": 1,
+                    "change_pct": 100
+                },
+                "trend": {
+                    "type": "trend",
+                    "metric": "count",
+                    "field": "date",
+                    "interval": "Day",
+                    "series": [
+                        {
+                            "label": "2024-01-02T00:00:00.000Z",
+                            "value": 1
+                        }
+                    ]
+                }
+            }
+        }
+    },
+    "patterns": [
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y-m-d h:i A T",
+            "text": "2024-03-10 03:00 AM EDT",
+            "bound_timestamp": 1710054000,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y-m-d g:i a",
+            "text": "2024-03-10 3:00 am",
+            "bound_timestamp": 1710039600,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y-m-d e",
+            "text": "2024-03-10 America/New_York",
+            "bound_timestamp": 1710046800,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y-m-d T",
+            "text": "2024-03-10 EDT",
+            "bound_timestamp": 1710043200,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "e",
+            "text": "America/New_York",
+            "bound_timestamp": 18000,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "T",
+            "text": "EDT",
+            "bound_timestamp": 14400,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y-z",
+            "text": "2024-69",
+            "bound_timestamp": 1710028800,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "z",
+            "text": "69",
+            "bound_timestamp": 5961600,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "z-Y",
+            "text": "69-2024",
+            "bound_timestamp": 1710115200,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "D",
+            "text": "Sun",
+            "bound_timestamp": 259200,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "l",
+            "text": "Sunday",
+            "bound_timestamp": 259200,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "D Y-m",
+            "text": "Sun 2024-03",
+            "bound_timestamp": 1709424000,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y-m-d H A",
+            "text": "2024-03-10 03 AM",
+            "bound_timestamp": 1710039600,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "a g",
+            "text": "am 3",
+            "bound_timestamp": 10800,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "g",
+            "text": "3",
+            "bound_timestamp": 10800,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "A",
+            "text": "AM",
+            "bound_timestamp": 0,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "v",
+            "text": "123",
+            "bound_timestamp": 0,
+            "bound_micros": 123000
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "m-d",
+            "text": "03-10",
+            "bound_timestamp": 5875200,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "jY",
+            "text": "102024",
+            "bound_timestamp": 1704844800,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "jny",
+            "text": "10324",
+            "bound_timestamp": 1155168000,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "lF",
+            "text": "SundayMarch",
+            "bound_timestamp": 1710054000,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y?m",
+            "text": "2024?03",
+            "bound_timestamp": 1709251200,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y!m",
+            "text": "2024!03",
+            "bound_timestamp": 1710054000,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y|",
+            "text": "2024|",
+            "bound_timestamp": 1710054000,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y+",
+            "text": "2024+",
+            "bound_timestamp": 1704067200,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y#",
+            "text": "2024#",
+            "bound_timestamp": 1710054000,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y*m",
+            "text": "2024*03",
+            "bound_timestamp": 1709251200,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y.m+d",
+            "text": "2024.03+10",
+            "bound_timestamp": 1710054000,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y-m-d U.u",
+            "text": "2024-03-10 1710054000.123456",
+            "bound_timestamp": 1710054000,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y+X",
+            "text": "2024++2024",
+            "bound_timestamp": 1704067200,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "S",
+            "text": "th",
+            "bound_timestamp": 0,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "U",
+            "text": "1710054000",
+            "bound_timestamp": 1710054000,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "c",
+            "text": "2024-03-10T03:00:00-04:00",
+            "bound_timestamp": 1710054000,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "r",
+            "text": "Sun, 10 Mar 2024 03:00:00 -0400",
+            "bound_timestamp": 1710054000,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "",
+            "text": "",
+            "bound_timestamp": 0,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "Y N S w W t L o X x y B g h G H a A e I O P p T Z c r U",
+            "text": "2024 7 th 0 10 31 1 2024 +2024 2024 24 333 3 03 3 03 am AM America/New_York 1 -0400 -04:00 -04:00 EDT -14400 2024-03-10T03:00:00-04:00 Sun, 10 Mar 2024 03:00:00 -0400 1710054000",
+            "bound_timestamp": 1710054000,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": 1710054000,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -14400,
+            "format": "\u2600 \\Y \\a \\\\ Q",
+            "text": "\u2600 Y a \\ Q",
+            "bound_timestamp": 0,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1730616300,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -18000,
+            "format": "Y-m-d H:i:s e",
+            "text": "2024-11-03 01:45:00 America/New_York",
+            "bound_timestamp": 1730612700,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1730616300,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -18000,
+            "format": "Y-m-d H:i:s T",
+            "text": "2024-11-03 01:45:00 EST",
+            "bound_timestamp": 1730616300,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1730616300,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -18000,
+            "format": "Y-m-d H:i:s P",
+            "text": "2024-11-03 01:45:00 -05:00",
+            "bound_timestamp": 1730616300,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1730616300,
+            "micros": 123456,
+            "zone": "America/New_York",
+            "offset": -18000,
+            "format": "Y-m-d H:i:s P e",
+            "text": "2024-11-03 01:45:00 -05:00 America/New_York",
+            "bound_timestamp": 1730616300,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1729989900,
+            "micros": 123456,
+            "zone": "Europe/Berlin",
+            "offset": 7200,
+            "format": "Y-m-d H:i:s e",
+            "text": "2024-10-27 02:45:00 Europe/Berlin",
+            "bound_timestamp": 1729989900,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1729989900,
+            "micros": 123456,
+            "zone": "Europe/Berlin",
+            "offset": 7200,
+            "format": "Y-m-d H:i:s P e",
+            "text": "2024-10-27 02:45:00 +02:00 Europe/Berlin",
+            "bound_timestamp": 1729993500,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1729989900,
+            "micros": 123456,
+            "zone": "Europe/Berlin",
+            "offset": 7200,
+            "format": "Y-m-d H:i:s T e",
+            "text": "2024-10-27 02:45:00 CEST Europe/Berlin",
+            "bound_timestamp": 1729989900,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": -2208851645,
+            "micros": 123456,
+            "zone": "Europe/Paris",
+            "offset": 561,
+            "format": "Y-m-d H:i:s e",
+            "text": "1900-01-02 14:15:16 Europe/Paris",
+            "bound_timestamp": -2208851645,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": -2208851645,
+            "micros": 123456,
+            "zone": "Europe/Paris",
+            "offset": 561,
+            "format": "Y-m-d H:i:s T",
+            "text": "1900-01-02 14:15:16 PMT",
+            "bound_timestamp": -2208837848,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": -2208851645,
+            "micros": 123456,
+            "zone": "Europe/Paris",
+            "offset": 561,
+            "format": "e T I O P p Z",
+            "text": "Europe/Paris PMT 0 +0009 +00:09 +00:09 561",
+            "bound_timestamp": -2208851645,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": -2208851645,
+            "micros": 123456,
+            "zone": "Europe/Paris",
+            "offset": 561,
+            "format": "c",
+            "text": "1900-01-02T14:15:16+00:09",
+            "bound_timestamp": -2208851624,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1704078000,
+            "micros": 123456,
+            "zone": "Europe/London",
+            "offset": 0,
+            "format": "e T I O P p Z",
+            "text": "Europe/London GMT 0 +0000 +00:00 +00:00 0",
+            "bound_timestamp": 1704078000,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": 1704078000,
+            "micros": 123456,
+            "zone": "Europe/Dublin",
+            "offset": 0,
+            "format": "e T I O P p Z",
+            "text": "Europe/Dublin GMT 1 +0000 +00:00 +00:00 0",
+            "bound_timestamp": 1704078000,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": 1541307600,
+            "micros": 123456,
+            "zone": "America/Sao_Paulo",
+            "offset": -7200,
+            "format": "Y-m-d e",
+            "text": "2018-11-04 America/Sao_Paulo",
+            "bound_timestamp": 1541300400,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 1541307600,
+            "micros": 123456,
+            "zone": "America/Sao_Paulo",
+            "offset": -7200,
+            "format": "Y-m-d T",
+            "text": "2018-11-04 -02",
+            "bound_timestamp": 1541296800,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": -62198657755,
+            "micros": 123456,
+            "zone": "UTC",
+            "offset": 0,
+            "format": "Y X x y o W c r U",
+            "text": "-0001 -0001 -0001 -1 -2 53 -001-01-02T03:04:05+00:00 Sat, 02 Jan -001 03:04:05 +0000 -62198657755",
+            "bound_timestamp": -62198657755,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": -62198657755,
+            "micros": 123456,
+            "zone": "UTC",
+            "offset": 0,
+            "format": "Y-m-d",
+            "text": "-0001-01-02",
+            "bound_timestamp": -62198657755,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": -62198657755,
+            "micros": 123456,
+            "zone": "UTC",
+            "offset": 0,
+            "format": "X-m-d",
+            "text": "-0001-01-02",
+            "bound_timestamp": -62198668800,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": -62198657755,
+            "micros": 123456,
+            "zone": "UTC",
+            "offset": 0,
+            "format": "x-m-d",
+            "text": "-0001-01-02",
+            "bound_timestamp": -62198668800,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 253402398245,
+            "micros": 123456,
+            "zone": "UTC",
+            "offset": 0,
+            "format": "Y X x y o W c r U",
+            "text": "10000 +10000 +10000 00 9999 52 10000-01-02T03:04:05+00:00 Sun, 02 Jan 10000 03:04:05 +0000 253402398245",
+            "bound_timestamp": 253402398245,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": 253402398245,
+            "micros": 123456,
+            "zone": "UTC",
+            "offset": 0,
+            "format": "Y-m-d",
+            "text": "10000-01-02",
+            "bound_timestamp": 253402398245,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": 253402398245,
+            "micros": 123456,
+            "zone": "UTC",
+            "offset": 0,
+            "format": "X-m-d",
+            "text": "+10000-01-02",
+            "bound_timestamp": 253402387200,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": 253402398245,
+            "micros": 123456,
+            "zone": "UTC",
+            "offset": 0,
+            "format": "x-m-d",
+            "text": "+10000-01-02",
+            "bound_timestamp": 253402387200,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": -57585,
+            "micros": 123456,
+            "zone": "+05:30",
+            "offset": 19800,
+            "format": "Y-m-d H:i:s e",
+            "text": "1969-12-31 13:30:15 +05:30",
+            "bound_timestamp": -57585,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": -57585,
+            "micros": 123456,
+            "zone": "+05:30",
+            "offset": 19800,
+            "format": "Y-m-d H:i:s T",
+            "text": "1969-12-31 13:30:15 GMT+0530",
+            "bound_timestamp": -57585,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": -57585,
+            "micros": 123456,
+            "zone": "+05:30",
+            "offset": 19800,
+            "format": "T O P p I Z B U",
+            "text": "GMT+0530 +0530 +05:30 +05:30 0 19800 375 -57585",
+            "bound_timestamp": -57585,
+            "bound_micros": 123456
+        },
+        {
+            "timestamp": -57585,
+            "micros": 123456,
+            "zone": "+05:30",
+            "offset": 19800,
+            "format": "U.v",
+            "text": "-57585.123",
+            "bound_timestamp": -57585,
+            "bound_micros": 123000
+        },
+        {
+            "timestamp": -31337725,
+            "micros": 123456,
+            "zone": "-00:00:30",
+            "offset": -30,
+            "format": "Y-m-d H:i:s e",
+            "text": "1969-01-03 07:04:05 -00:00:30",
+            "bound_timestamp": -31337725,
+            "bound_micros": 0
+        },
+        {
+            "timestamp": -31337725,
+            "micros": 123456,
+            "zone": "-00:00:30",
+            "offset": -30,
+            "format": "e T I O P p Z",
+            "text": "-00:00:30 GMT-0000 0 -0000 -00:00 -00:00 -30",
+            "bound_timestamp": -31337725,
+            "bound_micros": 123456
+        }
+    ]
+}

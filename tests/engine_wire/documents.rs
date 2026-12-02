@@ -4,6 +4,31 @@ use sigmie::engine::{Document, Engine, Error, Refresh};
 use crate::loopback::fixture;
 
 #[tokio::test]
+async fn match_assertions_cap_total_hits_and_reject_missing_totals() {
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, r#"{"hits":{"total":{"value":1,"relation":"gte"},"hits":[]}}"#),
+            (200, r#"{"hits":{"hits":[]}}"#),
+        ],
+    );
+    let index = sigmie::testing::IndexAssertions::new(&client, "movies");
+    let clauses = [json!({"term":{"category":"classic"}})];
+    index.assert_match(&clauses, true).await.unwrap();
+    assert!(matches!(
+        index.assert_match(&clauses, false).await,
+        Err(Error::InvalidResponse(_))
+    ));
+    for request in server.join().unwrap() {
+        assert_eq!(request.line, "POST /movies/_search HTTP/1.1");
+        assert_eq!(
+            request.json(),
+            json!({"query":{"bool":{"filter":clauses}},"size":0,"track_total_hits":1})
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_source_paths_try_shorter_prefixes_when_the_leaf_is_absent() {
     // SearchCorrectnessTest::test_source_paths_try_shorter_prefixes_when_the_leaf_is_absent
     let doc = Document::new(json!({
@@ -363,6 +388,39 @@ fn dotted_document_projection_collects_values_across_lists_and_objects() {
     );
     assert_eq!(source.values_at("details"), [&json!({"0":"paid"})]);
     assert!(source.values_at("orders.product.missing").is_empty());
+}
+
+#[tokio::test]
+async fn multi_get_errors_report_the_item_status_for_reads_and_patches() {
+    use sigmie::search::{Field, Properties};
+    use sigmie::semantic::{FieldKind, SemanticField};
+
+    for (status, expected) in [(None, 0), (Some(403), 403)] {
+        let mut item = json!({"_id":"1","error":{"type":"security_exception","reason":"access denied"}});
+        if let Some(status) = status {
+            item["status"] = json!(status);
+        }
+        let body = json!({"docs":[item]}).to_string();
+        let (client, server) = fixture(Engine::Elasticsearch, &[(200, &body), (200, &body)]);
+        let read = client
+            .multi_get("movies", &json!({"ids":["1"]}), None)
+            .await
+            .unwrap_err();
+        let mut label = SemanticField::new("label", []);
+        label.kind = FieldKind::Combo(vec!["title".into()]);
+        let patch = client
+            .collection("movies")
+            .with_properties(Properties::new([Field::new("title", "keyword")]))
+            .with_semantic_fields([label])
+            .merge(&[Document::new(json!({"title":"Alien"})).with_id("1")])
+            .await
+            .unwrap_err();
+        for error in [read, patch] {
+            assert_eq!(error.status(), Some(expected));
+            assert_eq!(error.kind(), Some("security_exception"));
+        }
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
 }
 
 #[tokio::test]

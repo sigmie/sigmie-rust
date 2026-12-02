@@ -1,6 +1,36 @@
-use super::{Field, Properties};
+use super::{Field, InnerHits, Properties};
 use crate::engine::{Error, Hit, SearchResponse, SearchTotal};
+use crate::semantic::SemanticQuery;
 use serde_json::{Value, json};
+
+/// One keyword query and its optional field scope.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeywordQuery {
+    pub text: String,
+    pub weight: f64,
+    pub fields: Option<Vec<String>>,
+}
+
+/// The inputs and formatting settings used to produce one search response.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchContext {
+    pub queries: Vec<KeywordQuery>,
+    pub semantic_queries: Vec<SemanticQuery>,
+    pub fields: Option<Vec<String>>,
+    pub filters: String,
+    pub sort: String,
+    pub facets: String,
+    pub facet_filter: String,
+    pub facet_fields: Vec<String>,
+    pub size: usize,
+    pub from: usize,
+    pub search_after: Option<Vec<Value>>,
+    pub autocomplete_prefix: Option<String>,
+    pub inner_hits: InnerHits,
+    pub except: Vec<String>,
+    pub collapse: Option<Value>,
+    pub highlight: Option<Value>,
+}
 
 /// Results of a keyword or semantic search, with the original engine response available.
 #[derive(Debug)]
@@ -32,6 +62,7 @@ pub(crate) struct SearchOutput {
     pub(super) raw: SearchResponse,
     pub(super) raw_facets: Option<SearchResponse>,
     pub(super) formatted: FormattedSearch,
+    pub(super) context: SearchContext,
 }
 
 #[derive(Debug)]
@@ -82,6 +113,10 @@ impl SearchResult {
 
     pub fn diagnostics(&self) -> &[SearchDiagnostic] {
         &self.diagnostics
+    }
+
+    pub fn context(&self) -> &SearchContext {
+        &self.output.context
     }
 
     pub fn raw(&self) -> &SearchResponse {

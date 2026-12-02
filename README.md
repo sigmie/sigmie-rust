@@ -43,6 +43,24 @@ A recoverable parser error, such as a filter on an unknown field, accompanies th
 
 The crate includes image codecs because the embedding adapters accept text, image files and encoded images through the same provider interface.
 
+Enable the `php-gd` Cargo feature to resize AVIF and use PHP-compatible JPEG preprocessing with system libgd. The default build uses Rust image codecs. See the [native prerequisites and parity checks](parity/semantic/README.md#image-preprocessing).
+
+## Analyze text in another language
+
+Use a language preset on the index’s default analyzer or on a named field analyzer. The pipeline applies filters in declaration order. This Greek analyzer removes accents and normalizes final sigma before stemming:
+
+```rust
+use sigmie::search::analysis::{Language, LanguageFilter};
+
+catalog.analysis.language = Some(Language::Greek);
+catalog.analysis.pipeline("default")
+    .language_filter(LanguageFilter::GreekLowercase, None)?
+    .language_filter(LanguageFilter::GreekStopwords, None)?
+    .language_filter(LanguageFilter::GreekStemmer, None)?;
+```
+
+The same API includes the English stemmers and German normalization filters. Supply a name in the second argument to register a filter under a custom name.
+
 ## Verify the port
 
 Run `cargo test --locked --all-targets` for the offline suite and `cargo test --locked --doc` for the crate example.

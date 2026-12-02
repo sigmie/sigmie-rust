@@ -3,11 +3,11 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Value, json};
 
 use super::{
-    Result, SemanticEngine, SemanticField, SemanticInput, SemanticQuery, SemanticSearch, query::vector_groups,
-    source_values,
+    Result, SemanticEngine, SemanticError, SemanticField, SemanticInput, SemanticQuery, SemanticSearch,
+    query::vector_groups, source_values,
 };
 use crate::engine::{Client, MultiSearchRequest, SourceFilter};
-use crate::search::query as dsl;
+use crate::search::{Properties, parse_filter, query as dsl};
 use crate::vector::{centroid, cosine_similarity};
 
 type VectorSpaces = BTreeMap<String, Vec<Vec<f64>>>;
@@ -184,6 +184,14 @@ impl Default for Recommendation {
 }
 
 impl Recommendation {
+    /// Limit candidates with the index's search filter syntax. Invalid filters return an error.
+    pub fn with_filter(mut self, properties: &Properties, expression: &str) -> Result<Self> {
+        self.filter = parse_filter(properties, expression)
+            .and_then(|parsed| parsed.strict())
+            .map_err(SemanticError::Configuration)?;
+        Ok(self)
+    }
+
     pub fn make(&self, engine: SemanticEngine, fields: &[SemanticField], seeds: &[Value]) -> Result<Value> {
         Ok(self
             .search(engine, fields, seeds, self.top_k)?

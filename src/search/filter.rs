@@ -9,10 +9,15 @@ pub struct Parsed {
 }
 impl Parsed {
     pub fn strict(self) -> Result<Value, String> {
-        match self.errors.first() {
-            Some(e) => Err(e["message"].as_str().unwrap_or("Invalid expression").into()),
-            None => Ok(self.value),
-        }
+        reject_errors(&self.errors)?;
+        Ok(self.value)
+    }
+}
+
+pub(super) fn reject_errors(errors: &[Value]) -> Result<(), String> {
+    match errors.first() {
+        Some(error) => Err(error["message"].as_str().unwrap_or("Invalid expression").into()),
+        None => Ok(()),
     }
 }
 
@@ -20,7 +25,6 @@ pub fn parse_filter(props: &Properties, input: &str) -> Result<Parsed, String> {
     parse(props, input, None)
 }
 
-/// Parse a filter used to count a facet's buckets, omitting selections on that facet.
 /// Parse one field condition and return its engine clause, or null when the field is unknown.
 pub fn parse_filter_clause(props: &Properties, input: &str) -> Result<Parsed, String> {
     let mut clause = parse_filter(props, input)?;
@@ -56,6 +60,7 @@ pub fn parse_inclusive_range(props: &Properties, input: &str) -> Result<Parsed, 
     Ok(clause)
 }
 
+/// Parse a filter used to count a facet's buckets, omitting selections on that facet.
 pub fn parse_filter_for_facet(props: &Properties, input: &str, facet: &str) -> Result<Parsed, String> {
     if props.resolve(facet).is_none() {
         return Err(format!("Field {facet} does not exist."));
@@ -284,6 +289,8 @@ impl<'a> Parser<'a> {
             return Ok(nested(&path, inner));
         }
         let operands_start = self.pos;
+        let builtin = key == "_id" && scope.is_empty() && op == ":";
+        let split_range = op == ":" && !builtin;
         let list = self.peek() == Some('[');
         let mut vals = vec![];
         let mut between = false;
@@ -304,7 +311,7 @@ impl<'a> Parser<'a> {
                     _ => (),
                 }
                 let value_start = self.pos;
-                vals.push(self.operand(true)?);
+                vals.push(self.operand(true, false)?);
                 self.space();
                 if !matches!(self.peek(), Some(']' | ',')) && self.peek().is_some() {
                     while self.peek().is_some_and(|c| !matches!(c, ',' | ']')) {
@@ -324,10 +331,10 @@ impl<'a> Parser<'a> {
                 }
             }
         } else {
-            vals.push(self.operand(false)?);
-            if self.rest().starts_with("..") {
+            vals.push(self.operand(false, split_range)?);
+            if split_range && self.rest().starts_with("..") {
                 self.pos += 2;
-                vals.push(self.operand(false)?);
+                vals.push(self.operand(false, false)?);
                 between = true;
             }
         }
@@ -356,11 +363,13 @@ impl<'a> Parser<'a> {
                 vals = vec![&self.input[operands_start..self.pos]];
             }
         }
-        if key.is_empty() || vals.iter().any(|v| v.is_empty()) {
+        if key.is_empty() || vals.iter().any(|v| v.is_empty()) || list && op != ":" {
             return Ok(self.bad(start, None));
         }
-        let builtin = key == "_id" && scope.is_empty() && op == ":";
         if builtin {
+            if geo_pair.is_some() {
+                return Ok(self.bad(start, None));
+            }
             self.constraints += 1;
             if !list && vals[0] == "*" {
                 return Ok(exists("_id"));
@@ -454,7 +463,15 @@ impl<'a> Parser<'a> {
         if glob
             && !matches!(
                 field.ty(),
-                "text" | "keyword" | "constant_keyword" | "wildcard" | "alias"
+                "text"
+                    | "match_only_text"
+                    | "keyword"
+                    | "constant_keyword"
+                    | "wildcard"
+                    | "flattened"
+                    | "flat_object"
+                    | "version"
+                    | "alias"
             )
         {
             self.errors
@@ -504,7 +521,7 @@ impl<'a> Parser<'a> {
         };
         Ok(self.retain(&path, wrap(clause)))
     }
-    fn operand(&mut self, list: bool) -> Result<&'a str, String> {
+    fn operand(&mut self, list: bool, split_range: bool) -> Result<&'a str, String> {
         let i = self.pos;
         if let Some(q @ ('\'' | '"')) = self.peek() {
             self.advance();
@@ -521,7 +538,7 @@ impl<'a> Parser<'a> {
             if c.is_whitespace()
                 || matches!(c, '[' | ']' | '}' | ')' | '(' | '{')
                 || list && c == ','
-                || !list && self.rest().starts_with("..")
+                || split_range && self.rest().starts_with("..")
             {
                 break;
             }

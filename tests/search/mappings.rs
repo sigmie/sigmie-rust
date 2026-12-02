@@ -2283,7 +2283,7 @@ fn boolean_queries_use_unicode_full_case_folding() {
         Field::new("ı", "boolean"),
     ]);
     let mut search = Search::new(&properties);
-    search.query("STRASSE").query("ΕΝΕΡΓΌ").query("I");
+    search.query("\0 STRASSE\u{2003}").query("ΕΝΕΡΓΌ").query("I");
     let request = search.make_search().unwrap();
     let inputs = request["query"]["bool"]["must"][1]["bool"]["should"]
         .as_array()
@@ -2296,6 +2296,14 @@ fn boolean_queries_use_unicode_full_case_folding() {
         );
     }
     assert!(!clauses().any(|clause| clause["term"].get("ı").is_some()), "{request}");
+
+    let mut blank = Search::new(&properties);
+    blank.query("\0\u{2003}");
+    let request = blank.make_search().unwrap();
+    assert_eq!(
+        request["query"]["bool"]["must"][1]["bool"]["should"],
+        json!([{"match_all":{"boost":1}}])
+    );
 }
 
 #[tokio::test]

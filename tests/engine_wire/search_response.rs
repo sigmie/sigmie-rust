@@ -16,7 +16,7 @@ async fn test_search_response_preserves_the_raw_numeric_keys_and_unsigned_long_d
             r#"{
         "hits":{"total":{"value":1,"relation":"eq"},"hits":[{
           "_id":"result","_score":"Infinity","sort":[18446744073709551615],
-          "_source":{"0":"zero","1":"one"},"fields":{"0":[10]},
+          "_source":{"0":"zero","1":"one","sku":18446744073709551615},"fields":{"0":[10]},
           "inner_hits":{"top":{"hits":{"hits":[{"_source":{"0":"zero","1":"one"}},{"_source":{}}]}}}
         }]},
         "aggregations":{"product.name":{"value":7}}
@@ -26,9 +26,12 @@ async fn test_search_response_preserves_the_raw_numeric_keys_and_unsigned_long_d
     let response = client.search("", &json!({})).await.unwrap();
     let hits = response.hits().unwrap();
     assert_eq!(hits[0].score, Some(f64::INFINITY));
-    assert_eq!(hits[0].sort[0].as_u64(), Some(u64::MAX));
+    assert_eq!(hits[0].sort[0], "18446744073709551615");
     assert_eq!(hits[0].fields["0"], json!([10]));
-    assert_eq!(hits[0].document.source, json!({ "0": "zero", "1": "one" }));
+    assert_eq!(
+        hits[0].document.source,
+        json!({ "0": "zero", "1": "one", "sku": "18446744073709551615" })
+    );
     assert_eq!(
         hits[0].inner_hits.pointer("/top/hits/hits/0/_source/1"),
         Some(&json!("one"))
@@ -37,6 +40,90 @@ async fn test_search_response_preserves_the_raw_numeric_keys_and_unsigned_long_d
     assert!(raw["inner_hits"]["top"]["hits"]["hits"][1]["_source"].is_object());
     assert_eq!(response.aggregation("product.name.value"), Some(&json!(7)));
     assert_eq!(server.join().unwrap()[0].line, "POST /_search HTTP/1.1");
+}
+
+#[tokio::test]
+async fn retrieval_prompt_keeps_engine_integer_literals_exact() {
+    use sigmie::context::ContextComposer;
+
+    let body = r#"{"hits":{"hits":[{"_id":"1","sort":[18446744073709551615],"_source":{
+        "sku":18446744073709551615,"nested":[{"large":18446744073709551616,"small":-9223372036854775809}],
+        "bounds":[-9223372036854775808,9223372036854775807,9223372036854775808],
+        "float":18446744073709551615.0,"exponent":18446744073709551615e-19,
+        "18446744073709551615":"escaped \"18446744073709551616\""
+    }}]}}"#;
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200, body)]);
+    let response = client
+        .search("products", &json!({"search_after":[u64::MAX]}))
+        .await
+        .unwrap();
+    let hits = response.hits().unwrap();
+    let selected = ContextComposer {
+        fields: &["sku", "nested.large", "nested.small"],
+        ..Default::default()
+    };
+    assert_eq!(
+        selected.compose(&hits),
+        r#"{"sku":"18446744073709551615","nested.large":"18446744073709551616","nested.small":"-9223372036854775809"}"#
+    );
+    // Full prompt from PHP Search::hits() and NewContextComposer::compose().
+    assert_eq!(
+        ContextComposer::default().compose(&hits),
+        concat!(
+            r#"{"sku":"18446744073709551615","nested":[{"large":"18446744073709551616","small":"-9223372036854775809"}],"#,
+            r#""bounds":[-9223372036854775808,9223372036854775807,"9223372036854775808"],"#,
+            r#""float":1.8446744073709552e+19,"exponent":1.8446744073709551,"18446744073709551615":"escaped \"18446744073709551616\""}"#,
+        )
+    );
+    let source = &hits[0].document.source;
+    assert_eq!(source["bounds"], json!([i64::MIN, i64::MAX, "9223372036854775808"]));
+    assert!(source["float"].is_f64());
+    assert!(source["exponent"].is_f64());
+    assert_eq!(source["18446744073709551615"], r#"escaped "18446744073709551616""#);
+    assert_eq!(
+        response.raw()["hits"]["hits"][0]["sort"],
+        json!(["18446744073709551615"])
+    );
+    assert_eq!(server.join().unwrap()[0].json()["search_after"], json!([u64::MAX]));
+}
+
+#[tokio::test]
+async fn context_distinguishes_integer_zero_from_negative_float_zero() {
+    let body = r#"{"hits":{"hits":[{"_source":{"int":-0,"float":-0.0,"exp":-0e0,"quoted":"-0"}}]}}"#;
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200, body)]);
+    let hits = client.search("", &json!({})).await.unwrap().hits().unwrap();
+    assert_eq!(
+        sigmie::context::ContextComposer::default().compose(&hits),
+        r#"{"int":0,"float":-0,"exp":-0,"quoted":"-0"}"#
+    );
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn integer_literals_larger_than_f64_range_keep_every_digit() {
+    let digits = "1234567890".repeat(40);
+    let body = format!(r#"{{"hits":{{"hits":[{{"_source":{{"values":[{digits},-{digits}]}}}}]}}}}"#);
+    let (client, server) = fixture(Engine::Elasticsearch, &[(200, &body)]);
+    let response = client.search("", &json!({})).await.unwrap();
+    let hits = response.hits().unwrap();
+    assert_eq!(hits[0].document.source["values"], json!([digits, format!("-{digits}")]));
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn oversized_integers_do_not_repair_malformed_engine_json() {
+    for body in [
+        r#"{18446744073709551615:"invalid key"}"#,
+        "[018446744073709551615]",
+        "[18446744073709551615e]",
+        r#"["\x",18446744073709551615]"#,
+        "[18446744073709551615] trailing",
+    ] {
+        let (client, server) = fixture(Engine::Elasticsearch, &[(200, body)]);
+        let error = client.search("", &json!({})).await.unwrap_err();
+        assert_eq!(error.kind(), Some("invalid_json_response"), "{body}");
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -164,6 +251,93 @@ async fn custom_formatters_receive_validated_search_responses() {
         Err(Error::Engine(_))
     ));
     assert_eq!(server.join().unwrap().len(), 3);
+}
+
+#[tokio::test]
+// PHP SearchCorrectnessTest::search_results_keep_their_own_formatter_and_context
+async fn search_results_retain_their_own_queries_and_inner_hits() {
+    use sigmie::search::{Field, KeywordQuery, Properties, Search};
+
+    for custom in [false, true] {
+        let (client, server) = fixture(
+            Engine::Elasticsearch,
+            &[
+                (200, r#"{"hits":{"hits":[{"_id":"first","_source":{}}]}}"#),
+                (200, r#"{"hits":{"hits":[{"_id":"second","_source":{}}]}}"#),
+            ],
+        );
+        let properties = Properties::new([
+            Field::new("title", "text"),
+            Field::container("reviews", "nested", Properties::new([Field::new("body", "text")])),
+        ]);
+        let mut search = Search::new(&properties);
+        let run = async |search: &Search<'_>| {
+            if custom {
+                search
+                    .execute_with_context(&client, "products", |result| {
+                        assert_eq!(result.raw().status(), 200);
+                        result
+                    })
+                    .await
+            } else {
+                search.execute_result(&client, "products").await
+            }
+            .unwrap()
+        };
+        search.page(2, 3).unwrap().query("first");
+        let first = run(&search).await;
+        search
+            .page(1, 5)
+            .unwrap()
+            .scoped_query("second", 2., Some(vec!["reviews.body".into()]));
+        search.inner_hits.request(&properties, &["reviews.body"], 7).unwrap();
+        search.except = vec!["reviews.private".into()];
+        let second = run(&search).await;
+        search.query("third");
+        search.inner_hits.request(&properties, &["reviews"], 11).unwrap();
+        search.except.clear();
+
+        assert_eq!(first.hits()[0].document.id.as_deref(), Some("first"));
+        assert_eq!(first.pagination().page, Some(2));
+        assert_eq!(first.context().size, 3);
+        assert_eq!(first.context().from, 3);
+        assert_eq!(
+            first.context().queries,
+            [KeywordQuery {
+                text: "first".into(),
+                weight: 1.,
+                fields: None,
+            }]
+        );
+        assert!(!first.context().inner_hits.requested());
+        assert!(first.context().except.is_empty());
+        assert!(first.context().semantic_queries.is_empty());
+        assert_eq!(second.hits()[0].document.id.as_deref(), Some("second"));
+        assert_eq!(second.pagination().page, Some(1));
+        assert_eq!(second.context().size, 5);
+        assert_eq!(second.context().from, 0);
+        assert_eq!(
+            second.context().queries,
+            [
+                first.context().queries[0].clone(),
+                KeywordQuery {
+                    text: "second".into(),
+                    weight: 2.,
+                    fields: Some(vec!["reviews.body".into()]),
+                },
+            ]
+        );
+        assert!(second.context().inner_hits.requested());
+        let (fields, size) = second.context().inner_hits.settings("reviews").unwrap();
+        assert_eq!(fields, ["reviews.body"]);
+        assert_eq!(size, 7);
+        assert_eq!(second.context().except, ["reviews.private"]);
+        let requests = server.join().unwrap();
+        assert!(!requests[0].body.contains(r#""inner_hits""#));
+        assert!(requests[1].body.contains(
+            r#""inner_hits":{"name":"reviews#1","size":7,"_source":{"includes":["reviews.body"],"excludes":["reviews.private"]}}"#,
+        ));
+    }
 }
 
 #[test]
@@ -415,8 +589,13 @@ async fn named_index_search_reports_typed_hits_diagnostics_and_pages_in_both_mod
     assert_eq!(keyword.diagnostics()[0].message, "Field missing does not exist.");
     assert_eq!(keyword.php()["errors"], json!(keyword_request.errors));
     assert_eq!(keyword.raw().raw(), &keyword_response);
+    assert_eq!(keyword.context().queries[0].text, "Trail");
+    assert_eq!(
+        keyword.context().search_after.as_deref(),
+        Some([json!("previous")].as_slice())
+    );
 
-    let inputs = [SemanticQuery::new(SemanticInput::Vector(vec![1., 0.]))];
+    let mut inputs = [SemanticQuery::new(SemanticInput::Vector(vec![1., 0.]))];
     let semantic = index
         .search("Trail")
         .semantic(&inputs)
@@ -432,6 +611,7 @@ async fn named_index_search_reports_typed_hits_diagnostics_and_pages_in_both_mod
     let semantic_request = semantic.request().await.unwrap();
     assert!(semantic_request.clone().strict().unwrap().get("search_after").is_none());
     let semantic = semantic.get().await.unwrap();
+    inputs[0].input = SemanticInput::Vector(vec![0., 1.]);
     assert_eq!(semantic.hits()[0].document.id.as_deref(), Some("boots"));
     assert_eq!(semantic.total().unwrap().value, 10);
     assert_eq!(
@@ -446,6 +626,11 @@ async fn named_index_search_reports_typed_hits_diagnostics_and_pages_in_both_mod
     assert_eq!(semantic.php()["semantic"], true);
     assert_eq!(semantic.php()["total_pages"], 5);
     assert_eq!(semantic.raw().raw(), &semantic_response);
+    assert_eq!(semantic.context().from, 5);
+    assert!(matches!(
+        &semantic.context().semantic_queries[0].input,
+        SemanticInput::Vector(vector) if vector == &[1., 0.]
+    ));
 
     let requests = server.join().unwrap();
     assert_eq!(requests[0].line, "POST /catalog/_search HTTP/1.1");

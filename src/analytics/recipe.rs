@@ -6,8 +6,9 @@ use serde_json::{Map, Value, json};
 
 use super::{
     AnalyticsRequest,
-    request::{csv_values, integer, iso_date, php_json, trim, valid_period},
+    request::{csv_values, integer, iso_date, trim, valid_period},
 };
+use crate::php_json;
 use crate::search::{Field, Properties, parse_filter, parse_sort};
 
 type Object = Map<String, Value>;
@@ -304,7 +305,7 @@ impl QueryRecipe {
                     let escaped = string.replace('\\', "\\\\").replace('\'', "\\'").replace('*', "\\*");
                     format!("'{escaped}'")
                 }
-                None => php_json(value),
+                None => php_json::encode(value),
             };
             let (prefix, comparison) = filter_operator(text(filter, "operator"))?;
             filters.push(format!("{prefix}{field}{comparison}{value}"));
@@ -440,6 +441,20 @@ fn field_type(f: &Field) -> &'static str {
         _ => "other",
     }
 }
+fn declared_field_types(properties: &Properties) -> BTreeMap<String, &'static str> {
+    fn collect(properties: &Properties, prefix: &str, fields: &mut BTreeMap<String, &'static str>) {
+        for field in &properties.0 {
+            let path = format!("{prefix}{}", field.name);
+            fields.insert(path.clone(), field_type(field));
+            collect(&field.children, &format!("{path}."), fields);
+        }
+    }
+
+    let mut fields = BTreeMap::new();
+    collect(properties, "", &mut fields);
+    fields
+}
+
 fn metric_types(metric: &str) -> &'static [&'static str] {
     match metric {
         "unique" => TERMS,
@@ -484,11 +499,12 @@ impl QueryRecipe {
     /// Check grouping, metrics, filters and sort expressions against the target index.
     pub fn validate_against(&self, props: &Properties) -> Result<&Self> {
         let t = &self.definition["template"];
+        let fields = declared_field_types(props);
         let require = |field: &str, key: &str, types: &[&str]| -> Result<&'static str> {
-            let (f, _) = props
-                .resolve(field)
+            let ty = fields
+                .get(field)
+                .copied()
                 .ok_or_else(|| format!("Query recipe {key} field [{field}] does not exist in the index."))?;
-            let ty = field_type(f);
             if !types.is_empty() && !types.contains(&ty) {
                 return Err(format!(
                     "Query recipe {key} field [{field}] has incompatible type [{ty}]."
@@ -643,7 +659,11 @@ impl QueryRecipe {
         fn members(value: &Value, keys: &[&str]) -> String {
             let pairs = keys
                 .iter()
-                .filter_map(|k| value.get(k).map(|v| format!("{}:{}", php_json(&json!(k)), php_json(v))))
+                .filter_map(|k| {
+                    value
+                        .get(k)
+                        .map(|v| format!("{}:{}", php_json::encode(&json!(k)), php_json::encode(v)))
+                })
                 .collect::<Vec<_>>();
             format!("{{{}}}", pairs.join(","))
         }
@@ -661,8 +681,8 @@ impl QueryRecipe {
         };
         let encoded = format!(
             "{{\"version\":1,\"dataset\":{},\"template\":{},\"slots\":[{}],\"filter_templates\":[{}]}}",
-            php_json(&d["dataset"]),
-            php_json(&template),
+            php_json::encode(&d["dataset"]),
+            php_json::encode(&template),
             list("slots", SLOT_KEYS),
             list("filter_templates", FILTER_KEYS)
         );
@@ -670,26 +690,18 @@ impl QueryRecipe {
     }
     /// Identify the supported analytics contract and mapped field types.
     pub fn contract_fingerprint(props: &Properties) -> String {
-        fn collect(props: &Properties, prefix: &str, fields: &mut BTreeMap<String, Value>) {
-            for f in &props.0 {
-                let key = format!("{prefix}{}", f.name);
-                fields.insert(key.clone(), json!(field_type(f)));
-                collect(&f.children, &format!("{key}."), fields);
-            }
-        }
-        let mut fields = BTreeMap::new();
-        collect(props, "", &mut fields);
+        let fields = declared_field_types(props);
         let list = fields.keys().enumerate().all(|(i, k)| k == &i.to_string());
         let fields = if list {
-            Value::Array(fields.into_values().collect())
+            json!(fields.into_values().collect::<Vec<_>>())
         } else {
-            Value::Object(fields.into_iter().collect())
+            json!(fields)
         };
         hash(&format!(
             "{{\"recipe_version\":1,\"analytics_widgets\":{},\"analytics_keys\":{},\"fields\":{}}}",
-            php_json(&json!(AnalyticsRequest::WIDGETS)),
-            php_json(&json!(AnalyticsRequest::KEYS)),
-            php_json(&fields)
+            php_json::encode(&json!(AnalyticsRequest::WIDGETS)),
+            php_json::encode(&json!(AnalyticsRequest::KEYS)),
+            php_json::encode(&fields)
         ))
     }
 }

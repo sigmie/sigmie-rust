@@ -4,6 +4,7 @@ declare(strict_types=1);
 use Sigmie\Analytics\AnalyticsRequest;
 use Sigmie\AI\SigmieAnalyticsTool;
 use Sigmie\Base\Drivers\Elasticsearch;
+use Sigmie\Base\Drivers\Opensearch;
 use Sigmie\Base\Http\ElasticsearchConnection;
 use Sigmie\Http\JSONClient;
 use Sigmie\Sigmie;
@@ -14,7 +15,8 @@ use Laravel\Ai\Tools\Request;
 require $argv[1].'/vendor/autoload.php';
 require $argv[1].'/tests/Stubs/LaravelAiStubs.php';
 $endpoint = $argv[2] ?? 'http://localhost:9277';
-$sigmie = new Sigmie(new ElasticsearchConnection(JSONClient::create([$endpoint]),new Elasticsearch));
+$driver = getenv('SIGMIE_TEST_ENGINE') === 'opensearch' ? new Opensearch : new Elasticsearch;
+$sigmie = new Sigmie(new ElasticsearchConnection(JSONClient::create([$endpoint]), $driver));
 $prefix = 'sigmie-tool-oracle-'.bin2hex(random_bytes(6)).'-';
 $owned = [];
 $docs = [];
@@ -108,7 +110,11 @@ $index = new class($sigmie) extends SigmieIndex {
         $p=new \Sigmie\Mappings\NewProperties;
         $p->datetime('date'); $p->keyword('city'); $p->number('amount'); $p->number('rating');
         $p->keyword('עיר'); $p->number('τιμή'); $p->geoPoint('point');
-        $p->nested('items',function($c){$c->number('hours');$c->keyword('status');});
+        $p->nested('items',function($c){
+            $c->number('hours'); $c->keyword('status'); $c->keyword('kind');
+            $c->date('opened_at'); $c->geoPoint('point');
+            $c->nested('replies', fn ($r) => $r->keyword('kind'));
+        });
         return $p;
     }
     public function exceptFromTools():array {return ['private_amount'];}
@@ -116,8 +122,11 @@ $index = new class($sigmie) extends SigmieIndex {
 makeFixture($index);
 try {
     $rows=[
-        ['date'=>'2024-01-01','city'=>'Paris','amount'=>5,'point'=>['lat'=>48.8,'lon'=>2.3],'items'=>[['hours'=>2,'status'=>'open'],['hours'=>3,'status'=>'closed']]],
-        ['date'=>'2024-01-01','city'=>'Berlin','amount'=>25,'rating'=>4,'items'=>[['hours'=>1,'status'=>'open']]],
+        ['date'=>'2024-01-01','city'=>'Paris','amount'=>5,'point'=>['lat'=>48.8,'lon'=>2.3],'items'=>[
+            ['hours'=>2,'status'=>'open','kind'=>'billing','opened_at'=>'2024-01-01','point'=>['lat'=>48.8,'lon'=>2.3],'replies'=>[['kind'=>'customer']]],
+            ['hours'=>3,'status'=>'closed','kind'=>'bug','opened_at'=>'2024-01-01','point'=>['lat'=>48.8,'lon'=>2.3],'replies'=>[['kind'=>'agent']]],
+        ]],
+        ['date'=>'2024-01-01','city'=>'Berlin','amount'=>25,'rating'=>4,'items'=>[['hours'=>1,'status'=>'open','kind'=>'open','opened_at'=>'2023-12-31','point'=>['lat'=>52.5,'lon'=>13.4]]]],
         ['date'=>'2024-01-03','city'=>'Paris','amount'=>40,'rating'=>3],
     ];
     seedFixture($index,array_map(fn($r)=>new \Sigmie\Document\Document($r),$rows),true);
@@ -143,10 +152,34 @@ try {
         'WidgetExecution::geohash_grid'=>['widget'=>'geo','field'=>'point','precision'=>3],
         'WidgetExecution::nested_hours'=>['widget'=>'kpi','metric'=>'sum','field'=>'items.hours','filters'=>"items.status:'open'"],
         'WidgetExecution::nested_or_parent'=>['widget'=>'kpi','metric'=>'sum','field'=>'items.hours','filters'=>"items.status:'open' OR city:'Berlin'"],
+        'WidgetExecution::nested_or_mixed_branches'=>['widget'=>'kpi','metric'=>'sum','field'=>'items.hours','filters'=>"(items.status:'open' AND city:'Paris') OR (items.status:'open' AND city:'Berlin')"],
+        'WidgetExecution::grouped_trend_ignores_trend_minimum'=>['widget'=>'grouped_trend','group_by'=>'city','metric'=>'sum','field'=>'amount','min_doc_count'=>2],
         'WidgetExecution::nested_trend'=>['widget'=>'trend','metric'=>'sum','field'=>'items.hours'],
         'WidgetExecution::nested_histogram'=>['widget'=>'histogram_metric','metric'=>'sum','field'=>'amount','bucket_field'=>'items.hours','bucket_size'=>2],
         'WidgetExecution::nested_cumulative'=>['widget'=>'cumulative','metric'=>'sum','field'=>'items.hours'],
         'WidgetExecution::nested_summary'=>['widget'=>'stats','field'=>'items.hours'],
         'WidgetExecution::nested_to_parent_trend'=>['widget'=>'grouped_trend','group_by'=>'items.status','metric'=>'sum','field'=>'amount'],
+        'NestedWidgetExecution::delta'=>['widget'=>'kpi_delta','metric'=>'sum','field'=>'items.hours','from'=>'2024-01-02','to'=>'2024-01-03'],
+        'NestedWidgetExecution::descendant_filter'=>['widget'=>'kpi','metric'=>'sum','field'=>'items.hours','filters'=>"items.replies.kind:'customer'"],
+        'NestedWidgetExecution::breakdown'=>['widget'=>'breakdown','group_by'=>'items.status','metric'=>'count'],
+        'NestedWidgetExecution::multi_breakdown'=>['widget'=>'multi_breakdown','group_by_fields'=>['items.status','items.kind'],'metric'=>'sum','field'=>'items.hours'],
+        'NestedWidgetExecution::union_breakdown'=>['widget'=>'union_breakdown','group_by_fields'=>['items.status','items.kind'],'metric'=>'sum','field'=>'items.hours'],
+        'NestedWidgetExecution::grouped_metrics'=>['widget'=>'grouped_metrics','group_by'=>'items.status','metrics'=>[
+            ['key'=>'customers','metric'=>'count'],
+            ['key'=>'hours','metric'=>'sum','field'=>'items.hours'],
+        ],'sort_metric'=>'hours'],
+        'NestedWidgetExecution::distribution'=>['widget'=>'distribution','field'=>'items.hours','bucket_size'=>1],
+        'NestedWidgetExecution::percentiles'=>['widget'=>'percentiles','field'=>'items.hours','percents'=>'0,50,100'],
+        'NestedWidgetExecution::heatmap_same_scope'=>['widget'=>'heatmap','row_field'=>'items.status','col_field'=>'items.kind','metric'=>'sum','field'=>'items.hours'],
+        'NestedWidgetExecution::heatmap_parent_columns'=>['widget'=>'heatmap','row_field'=>'items.status','col_field'=>'city'],
+        'NestedWidgetExecution::retention'=>['widget'=>'retention','cohort_field'=>'items.opened_at','id_field'=>'city'],
+        'NestedWidgetExecution::geo'=>['widget'=>'geo','field'=>'items.point','precision'=>3],
+        'NestedWidgetExecution::funnel'=>['widget'=>'funnel','steps'=>[
+            ['label'=>'all','filter'=>'amount>0'],
+            ['label'=>'open','filter'=>"items.status:'open'"],
+        ]],
+        'WideBucketExecution::distribution'=>['widget'=>'distribution','field'=>'amount','bucket_size'=>5000000000],
+        'WideBucketExecution::histogram_metric'=>['widget'=>'histogram_metric','metric'=>'avg','bucket_field'=>'amount','field'=>'rating','bucket_size'=>5000000000],
+        'WideBucketExecution::ignored_for_kpi'=>['widget'=>'kpi','metric'=>'count','bucket_size'=>5000000000],
     ] as $case=>$args) {$tool->result(new Request([...$base,...$args]));}
 } finally {destroyFixture($index->name());}

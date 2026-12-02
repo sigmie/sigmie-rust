@@ -11,6 +11,10 @@ use sigmie::{
     semantic::{FieldKind, SemanticField},
 };
 
+#[path = "support/loopback.rs"]
+#[allow(dead_code)]
+mod loopback;
+
 struct Request {
     line: String,
     body: String,
@@ -384,6 +388,42 @@ async fn numeric_nested_fields_searchable_numbers_and_price_boosts_preserve_sour
 }
 
 #[tokio::test]
+async fn inherited_reranker_keeps_a_same_named_write_collection_embedding_provider() {
+    use sigmie::{
+        Provider, Sigmie,
+        semantic::{NoopReranker, VectorField},
+    };
+    use std::sync::Arc;
+
+    let (endpoint, server) = loopback::serve(vec![(200, "", ok("create", "generated").to_string().into_bytes())]);
+    let client = Client::new(&endpoint, Engine::Elasticsearch).unwrap();
+    let embedding = Arc::new(FixedProvider(Default::default()));
+    let collection = client
+        .collection("movies")
+        .with_embedding_provider("default", embedding.clone());
+    let reranker = Arc::new(NoopReranker);
+    let mut sigmie = Sigmie::new(client);
+    sigmie.register_api("default", Provider::Rerank(reranker));
+    let field = SemanticField::new("title", [VectorField::accuracy(1, 2).unwrap()]);
+    let key = field.named_vectors().next().unwrap().1;
+    let index = sigmie
+        .index("movies", Properties::new([Field::new("title", "text")]))
+        .unwrap()
+        .with_write_collection(collection)
+        .with_semantic_fields([field]);
+
+    let document = index
+        .collect()
+        .add(Document::new(json!({"title":"Matrix"})))
+        .await
+        .unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].ndjson()[1]["_embeddings"]["title"][&key], json!([0.6, 0.8]));
+    assert_eq!(document.source["_embeddings"]["title"][&key], json!([0.6, 0.8]));
+    assert_eq!(*embedding.0.lock().unwrap(), ["Matrix"]);
+}
+
+#[tokio::test]
 async fn collection_hook_replacements_and_post_write_errors_keep_confirmed_ids() {
     use sigmie::engine::{CollectionHook, HookContext};
     use std::sync::Arc;
@@ -424,6 +464,181 @@ async fn collection_hook_replacements_and_post_write_errors_keep_confirmed_ids()
             assert_eq!(doc.id.as_deref(), Some("generated"));
             assert_eq!(doc.source, json!({"title":"Enriched"}));
         }
+    }
+}
+
+#[tokio::test]
+async fn rebuild_hooks_await_registered_providers_and_write_to_an_unhooked_sidecar() {
+    use sigmie::{
+        Provider, Sigmie,
+        engine::{CollectionHook, HookContext, HookFuture},
+        semantic::{EmbedInput, EmbeddingMode, EmbeddingProvider, NoopReranker, ProviderFuture},
+    };
+    use std::sync::Arc;
+
+    struct AsyncEmbeddings([f64; 2]);
+
+    impl EmbeddingProvider for AsyncEmbeddings {
+        fn max_batch_size(&self) -> usize {
+            1
+        }
+
+        fn embed_batch<'a>(
+            &'a self,
+            inputs: &'a [EmbedInput],
+            mode: EmbeddingMode,
+        ) -> ProviderFuture<'a, Vec<Vec<f64>>> {
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                assert_eq!(mode, EmbeddingMode::Document);
+                assert_eq!(inputs, [EmbedInput::new("Matrix", Some(2))]);
+                Ok(vec![self.0.to_vec()])
+            })
+        }
+    }
+
+    struct Tags;
+
+    impl CollectionHook for Tags {
+        fn before_batch_async<'a>(&'a self, context: &'a HookContext<'_>) -> HookFuture<'a> {
+            Box::pin(async move {
+                assert_eq!(context.index, "movies");
+                assert!(context.client.index_exists("movie-tags").await?);
+                Ok(())
+            })
+        }
+
+        fn process_batch_async<'a>(
+            &'a self,
+            documents: &'a mut Vec<Document>,
+            context: &'a HookContext<'_>,
+        ) -> HookFuture<'a> {
+            Box::pin(async move {
+                let provider = context
+                    .providers
+                    .embedding("tags")
+                    .expect("registered embedding provider");
+                assert!(context.providers.reranker("tags").is_some());
+                for doc in documents {
+                    let input = EmbedInput::new(doc.source["title"].as_str().unwrap(), Some(2));
+                    let tags = provider
+                        .embed(&input, EmbeddingMode::Document)
+                        .await
+                        .map_err(|error| Error::Embedding(Box::new(error)))?;
+                    doc.source["tags"] = json!(tags);
+                }
+                Ok(())
+            })
+        }
+
+        fn after_batch_async<'a>(&'a self, documents: &'a [Document], context: &'a HookContext<'_>) -> HookFuture<'a> {
+            Box::pin(async move {
+                for doc in documents {
+                    let id = doc.id.as_deref().expect("bulk assigned a document ID");
+                    let entry = Document::new(json!({"tags":doc.source["tags"]})).with_id(id);
+                    context.client.collection("movie-tags").replace(entry).await?;
+                }
+                Ok(())
+            })
+        }
+    }
+
+    let mut pending = json!({});
+    let mut document_id = 0;
+    let (endpoint, server) = loopback::serve_requests(14, move |request| {
+        let line = request.line.as_str();
+        let reply = if line == "GET /_alias/movies HTTP/1.1" {
+            json!({"movies_old":{"aliases":{"movies":{}}}})
+        } else if line.starts_with("GET /movies_*") {
+            pending.clone()
+        } else if let Some(name) = line
+            .strip_prefix("PUT /")
+            .and_then(|line| line.strip_suffix(" HTTP/1.1"))
+        {
+            pending = json!({name:request.json()});
+            json!({"acknowledged":true})
+        } else if line == "HEAD /movie-tags HTTP/1.1" {
+            return (200, "", Vec::new());
+        } else if line.starts_with("POST /.sigmie-rebuild-pending-") {
+            document_id += 1;
+            ok("create", &format!("generated-{document_id}"))
+        } else {
+            assert_eq!(line, "POST /movie-tags/_bulk?refresh=false HTTP/1.1");
+            let lines = request.ndjson();
+            ok("index", lines[0]["index"]["_id"].as_str().unwrap())
+        };
+        (200, "", reply.to_string().into_bytes())
+    });
+    let app = |vector| {
+        let client = Client::new(&endpoint, Engine::Elasticsearch).unwrap();
+        let mut sigmie = Sigmie::new(client);
+        sigmie.extend(|app| {
+            app.add_collection_hook(Arc::new(Tags));
+            app.register_api("tags", Provider::Embeddings(Arc::new(AsyncEmbeddings(vector))))
+                .register_api("tags", Provider::Rerank(Arc::new(NoopReranker)));
+        });
+        assert!(sigmie.has_api("tags"));
+        assert!(matches!(sigmie.api("tags").unwrap(), Provider::Rerank(_)));
+        sigmie
+    };
+    let fields = Properties::new([Field::new("title", "keyword")]);
+    let sigmie = app([1.0, 0.0]);
+    let collection = sigmie
+        .client()
+        .collection("movies")
+        .with_embedding_provider("tags", Arc::new(AsyncEmbeddings([0.0, -1.0])));
+    let index = sigmie
+        .index("movies", fields.clone())
+        .unwrap()
+        .with_write_collection(collection);
+    let started = index.start_rebuild().await.unwrap();
+    let doc = || Document::new(json!({"title":"Matrix"}));
+    started.collection().merge(&[doc()]).await.unwrap();
+
+    let mut sigmie = app([0.0, 1.0]);
+    let resumed = sigmie.rebuilding("movies").await.unwrap().unwrap();
+    assert_eq!(resumed.name(), started.name());
+    assert_eq!(
+        resumed.collection().add(doc()).await.unwrap().source["tags"],
+        json!([0.0, 1.0])
+    );
+
+    sigmie.register_api("tags", Provider::Embeddings(Arc::new(AsyncEmbeddings([0.0, -1.0]))));
+    assert!(matches!(sigmie.api("tags").unwrap(), Provider::Embeddings(_)));
+    assert!(sigmie.reranker("tags").is_ok());
+    let index = sigmie
+        .index("movies", fields)
+        .unwrap()
+        .with_embedding_provider("tags", Arc::new(AsyncEmbeddings([-1.0, 0.0])));
+    let resumed = index.rebuilding().await.unwrap().unwrap();
+    assert_eq!(
+        resumed.collection().replace(doc()).await.unwrap().source["tags"],
+        json!([-1.0, 0.0])
+    );
+
+    let requests = server.join().unwrap();
+    let created = requests[2].json();
+    let marker = created["aliases"].as_object().unwrap().keys().next().unwrap();
+    for (batch, (offset, vector)) in [(3, [1.0, 0.0]), (7, [0.0, 1.0]), (11, [-1.0, 0.0])]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(requests[offset].line, "HEAD /movie-tags HTTP/1.1");
+        assert_eq!(
+            requests[offset + 1].line,
+            format!("POST /{marker}/_bulk?refresh=false&require_alias=true HTTP/1.1")
+        );
+        assert_eq!(
+            requests[offset + 1].ndjson()[1],
+            json!({"title":"Matrix","tags":vector})
+        );
+        assert_eq!(
+            requests[offset + 2].ndjson(),
+            [
+                json!({"index":{"_id":format!("generated-{}", batch + 1)}}),
+                json!({"tags":vector})
+            ]
+        );
     }
 }
 

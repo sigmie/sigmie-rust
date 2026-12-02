@@ -1,17 +1,14 @@
 use super::{
-    Field, InnerHits, Parsed, Properties, parse_facets, parse_filter, parse_sort,
+    Field, InnerHits, KeywordQuery, Parsed, Properties, SearchContext, SearchResult,
+    filter::reject_errors,
+    input::{fold_text, lowercase_term, trim_text},
+    parse_facets, parse_filter, parse_sort,
     query::*,
     response::{FormattedSearch, SearchOutput, SearchPagination},
 };
 use crate::engine::{Client, Engine, Error, SearchResponse};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-#[derive(Clone, Debug)]
-struct Input {
-    text: String,
-    weight: f64,
-    fields: Option<Vec<String>>,
-}
 
 #[derive(Clone, Debug)]
 enum Pagination {
@@ -24,7 +21,7 @@ enum Pagination {
 pub struct Search<'a> {
     pub inner_hits: InnerHits,
     pub properties: &'a Properties,
-    inputs: Vec<Input>,
+    inputs: Vec<KeywordQuery>,
     pub fields: Option<Vec<String>>,
     pub retrieve: Option<Vec<String>>,
     pub except: Vec<String>,
@@ -39,6 +36,12 @@ pub struct Search<'a> {
     pub sort: String,
     pub facets: String,
     pub selection: String,
+    /// Abort the search if a filter clause produces a diagnostic.
+    pub strict_filters: bool,
+    /// Abort the search if a sort clause produces a diagnostic.
+    pub strict_sort: bool,
+    /// Abort the search if a facet or a facet selection produces a diagnostic.
+    pub strict_facets: bool,
     pagination: Pagination,
     pub size: usize,
     pub min_score: f64,
@@ -73,6 +76,9 @@ impl<'a> Search<'a> {
             sort: String::new(),
             facets: String::new(),
             selection: String::new(),
+            strict_filters: false,
+            strict_sort: false,
+            strict_facets: false,
             pagination: Pagination::Offset(0),
             size: 20,
             min_score: 0.,
@@ -101,6 +107,16 @@ impl<'a> Search<'a> {
     pub fn offset(&mut self, from: usize) -> &mut Self {
         self.pagination = Pagination::Offset(from);
         self
+    }
+
+    /// Select a one-based page and clear any cursor.
+    pub fn page(&mut self, page: usize, per_page: usize) -> Result<&mut Self, String> {
+        let from = page
+            .checked_sub(1)
+            .and_then(|page| page.checked_mul(per_page))
+            .ok_or_else(|| format!("Page {page} of {per_page} results is out of range."))?;
+        self.size = per_page;
+        Ok(self.offset(from))
     }
 
     /// Continue after the previous hit's sort values. An empty cursor starts at the first page.
@@ -179,7 +195,7 @@ impl<'a> Search<'a> {
         self.scoped_query(text, 1., None)
     }
     pub fn scoped_query(&mut self, text: &str, weight: f64, fields: Option<Vec<String>>) -> &mut Self {
-        self.inputs.push(Input {
+        self.inputs.push(KeywordQuery {
             text: text.into(),
             weight,
             fields,
@@ -232,6 +248,21 @@ impl<'a> Search<'a> {
         Ok((output.raw, output.formatted.php))
     }
 
+    /// Execute a search and retain the settings used for this response.
+    pub async fn execute_result(&self, client: &Client, index: &str) -> Result<SearchResult, Error> {
+        self.run(client, index).await?.typed()
+    }
+
+    /// Give a custom formatter the same result and context as the default formatter.
+    pub async fn execute_with_context<T>(
+        &self,
+        client: &Client,
+        index: &str,
+        formatter: impl FnOnce(SearchResult) -> T,
+    ) -> Result<T, Error> {
+        self.execute_result(client, index).await.map(formatter)
+    }
+
     pub(crate) async fn run(&self, client: &Client, index: &str) -> Result<SearchOutput, Error> {
         let bound = self.bound_to(client.engine());
         let plan = bound.compile(false).map_err(Error::Validation)?;
@@ -243,7 +274,29 @@ impl<'a> Search<'a> {
             raw,
             raw_facets: None,
             formatted,
+            context: bound.context(&plan),
         })
+    }
+
+    pub(super) fn context(&self, plan: &Compiled) -> SearchContext {
+        SearchContext {
+            queries: self.inputs.clone(),
+            semantic_queries: Vec::new(),
+            fields: self.fields.clone(),
+            filters: self.filters.clone(),
+            sort: self.sort.clone(),
+            facets: self.facets.clone(),
+            facet_filter: plan.facet_filter.clone(),
+            facet_fields: plan.facet_fields.clone(),
+            size: self.size,
+            from: self.from(),
+            search_after: self.search_after().map(|sort| sort.to_vec()),
+            autocomplete_prefix: self.autocomplete_prefix.clone(),
+            inner_hits: self.inner_hits.clone(),
+            except: self.except.clone(),
+            collapse: self.collapse.clone(),
+            highlight: self.highlight.clone(),
+        }
     }
 
     /// Fetch and validate the engine response, then pass it to a custom formatter.
@@ -422,15 +475,25 @@ impl<'a> Search<'a> {
     }
     pub(super) fn compile(&self, facet_only: bool) -> Result<Compiled, String> {
         let filter = parse_filter(self.properties, &self.filters)?;
+        if self.strict_filters {
+            reject_errors(&filter.errors)?;
+        }
         let mut errors = filter.errors;
         let sort = parse_sort(self.properties, &self.sort);
+        if self.strict_sort {
+            reject_errors(&sort.errors)?;
+        }
         errors.extend(sort.errors);
         let facets = parse_facets(self.properties, &self.facets, &self.selection)?;
+        if self.strict_facets {
+            reject_errors(&facets.selection_errors)?;
+            reject_errors(&facets.errors)?;
+        }
         errors.extend(facets.selection_errors);
         errors.extend(facets.errors);
         let names = self.properties.field_names(false);
         let mut queries = vec![];
-        for input in self.inputs.iter().filter(|i| !i.text.trim().is_empty()) {
+        for input in self.inputs.iter().filter(|i| !trim_text(&i.text).is_empty()) {
             if self.no_keyword_search {
                 queries.push(should(vec![match_none()]));
                 continue;
@@ -592,6 +655,7 @@ impl<'a> Search<'a> {
             inner_names,
             aliases,
             facet_fields: facets.fields,
+            facet_filter: facets.selection,
         })
     }
 }
@@ -647,12 +711,6 @@ impl SearchHits {
     }
 }
 
-// Lucene's lowercase token filter uses the simple character mapping.
-fn lowercase_term(input: &str) -> String {
-    let mapper = icu_casemap::CaseMapper::new();
-    input.chars().map(|ch| mapper.simple_lowercase(ch)).collect()
-}
-
 fn clauses(f: &Field, name: &str, input: &str) -> Vec<Value> {
     let analyzer = f.configured_search_analyzer().or(Some("default"));
     let q = |ty| text(ty, name, input, analyzer);
@@ -676,8 +734,7 @@ fn clauses(f: &Field, name: &str, input: &str) -> Vec<Value> {
             ]
         }
         "boolean" => {
-            let mapper = icu_casemap::CaseMapper::new();
-            if mapper.fold_string(input.trim()) == mapper.fold_string(&f.name) {
+            if fold_text(input) == fold_text(&f.name) {
                 vec![term(name, true)]
             } else {
                 vec![]
@@ -732,4 +789,5 @@ pub(super) struct Compiled {
     inner_names: BTreeMap<String, (String, bool)>,
     aliases: BTreeMap<String, String>,
     facet_fields: Vec<String>,
+    facet_filter: String,
 }

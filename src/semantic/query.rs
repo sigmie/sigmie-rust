@@ -11,14 +11,14 @@ use crate::vector::{is_normalized, normalize};
 
 pub use crate::engine::Engine as SemanticEngine;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SemanticInput {
     Text(String),
     Image(String),
     Vector(Vec<f64>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SemanticQuery {
     pub input: SemanticInput,
     pub fields: Option<Vec<String>>,

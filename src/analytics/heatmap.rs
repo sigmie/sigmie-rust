@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::{Metric, aggregation_name, window};
+use crate::search::Properties;
 use serde_json::{Value, json};
 
 /// Nested mapping paths and optional item-level filters for an analytics request.
@@ -11,9 +12,25 @@ pub struct Scopes {
 }
 
 impl Scopes {
+    pub(super) fn include_mapping(&mut self, properties: &Properties) {
+        fn collect(properties: &Properties, prefix: &str, paths: &mut Vec<String>) {
+            for field in &properties.0 {
+                let path = format!("{prefix}{}", field.name);
+                if field.ty() == "nested" && !paths.contains(&path) {
+                    paths.push(path.clone());
+                }
+                collect(&field.children, &format!("{path}."), paths);
+            }
+        }
+
+        self.nested
+            .retain(|path| properties.resolve(path).is_none_or(|(field, _)| field.ty() == "nested"));
+        collect(properties, "", &mut self.nested);
+    }
+
     pub(super) fn apply_item_filters(&mut self, query: &Value) {
         for path in &self.nested {
-            if let Some(selected) = item_clause(query, path) {
+            if let Some(selected) = item_clause(query, path, false) {
                 let filter = self.items.remove(path).map_or_else(
                     || selected.clone(),
                     |previous| json!({"bool":{"filter":[previous,selected]}}),
@@ -93,21 +110,42 @@ impl Scopes {
 
 // A mixed root/nested disjunction admits a parent without selecting any particular item.
 // A negation outside a nested query excludes parents. Inside it, the item query is kept intact.
-fn item_clause(query: &Value, path: &str) -> Option<Value> {
-    if query["nested"]["path"] == path {
-        return Some(query["nested"]["query"].clone());
+fn item_clause(query: &Value, path: &str, whole: bool) -> Option<Value> {
+    if let Some(nested) = query["nested"]["path"].as_str() {
+        if nested == path {
+            return Some(query["nested"]["query"].clone());
+        }
+        if nested.strip_prefix(path).is_some_and(|suffix| suffix.starts_with('.')) {
+            return Some(query.clone());
+        }
     }
     let boolean = query.get("bool")?;
+    if whole
+        && boolean["must_not"]
+            .as_array()
+            .is_some_and(|clauses| !clauses.is_empty())
+    {
+        return None;
+    }
     let mut clauses = Vec::new();
     for key in ["filter", "must"] {
         for child in boolean[key].as_array().into_iter().flatten() {
-            clauses.extend(item_clause(child, path));
+            match item_clause(child, path, whole) {
+                Some(clause) => clauses.push(clause),
+                None if whole => return None,
+                None => {}
+            }
         }
     }
     if let Some(alternatives) = boolean["should"].as_array() {
-        let local: Option<Vec<_>> = alternatives.iter().map(|q| item_clause(q, path)).collect();
-        if let Some(local) = local {
-            clauses.push(json!({"bool":{"should":local,"minimum_should_match":1}}));
+        match alternatives
+            .iter()
+            .map(|q| item_clause(q, path, true))
+            .collect::<Option<Vec<_>>>()
+        {
+            Some(local) => clauses.push(json!({"bool":{"should":local,"minimum_should_match":1}})),
+            None if whole => return None,
+            None => {}
         }
     }
     match clauses.len() {

@@ -30,6 +30,6 @@ The [in-memory collection module](../../src/collection.rs) handles grouping, key
 ## Remaining differences
 
 See [search parity](../search/README.md) for search response and formatter coverage.
-The [engine case ledger](cases.tsv) records the verified Rust checks and PHP-specific APIs. The client accepts a configured reqwest redirect policy. `with_http_errors(true)` reports HTTP failures before engine response decoding, including a 404 from an existence check.
+The [engine case ledger](cases.tsv) records the verified Rust checks and PHP-specific APIs. Initialized reqwest clients retain their redirect settings for unsigned requests. For signed requests with custom TLS settings, use `Client::with_http_builder`, which disables redirects. `with_http_errors(true)` returns a transport error with the status, redacted request details, and response body, including a 404 from an existence check.
 
 Bulk results expose a generated ID and physical index in returned metadata. If a later batch fails, `Error::BulkInterrupted` retains earlier item results. A point-in-time scan closes its own snapshot when it finishes or when the callback breaks. Dropping an in-flight future leaves expiry to the engine's keep-alive.
