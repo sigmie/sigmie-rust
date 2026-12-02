@@ -100,7 +100,7 @@ pub(crate) async fn embed_prepared(
                 if field.path.contains('.')
                     && let Some(vectors) = document["_embeddings"]
                         .as_object_mut()
-                        .and_then(|object| object.remove(&field.path))
+                        .and_then(|object| object.shift_remove(&field.path))
                 {
                     put_path(document, &format!("_embeddings.{}", field.path), vectors);
                 }
@@ -321,7 +321,8 @@ fn write_combo(
         let remaining = parent.get(key.len() + 1..).unwrap_or("");
         let container = properties.and_then(|p| p.0.iter().find(|field| field.name == key));
         if properties.is_some()
-            && !container.is_some_and(|f| matches!(f.ty(), "object" | "nested") && f.mapping["enabled"] != false)
+            && !container
+                .is_some_and(|f| matches!(f.ty(), "object" | "nested") && f.mapping_options()["enabled"] != false)
         {
             continue;
         }
@@ -371,7 +372,7 @@ fn set_combo(
     } else if partial && all_present {
         object.insert(leaf.to_owned(), Value::Null);
     } else {
-        object.remove(leaf);
+        object.shift_remove(leaf);
     }
 }
 

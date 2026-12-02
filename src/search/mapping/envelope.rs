@@ -26,7 +26,9 @@ impl Mappings {
                         field.restored_search_analyzer = Some("default_search".into());
                     }
                     restore_default_search(&mut field.children);
-                    restore_default_search(&mut field.subfields);
+                    if let Some(subfields) = &mut field.subfields {
+                        restore_default_search(subfields);
+                    }
                 }
             }
             restore_default_search(&mut properties);

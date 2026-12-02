@@ -36,9 +36,11 @@ impl Breakdown<'_> {
         }});
         let aliases = normalized_aliases(self.bucket_aliases, self.group_type);
         if !aliases.is_empty() {
-            let lowercase = self
-                .group_type
-                .is_some_and(|field| field.mapping["normalizer"].as_str().is_some_and(|s| !s.is_empty()));
+            let lowercase = self.group_type.is_some_and(|field| {
+                field.mapping_options()["normalizer"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+            });
             groups["groups"]["terms"]["exclude"] = json!(excluded_alias_values(&aliases, lowercase));
         }
         for (index, alias) in aliases.iter().enumerate() {

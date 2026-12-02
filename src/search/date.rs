@@ -8,9 +8,11 @@ impl super::Field {
         if !matches!(self.ty(), "date" | "date_nanos" | "date_range") {
             return Err(format!("Field {} is not a date or date range.", self.name));
         }
-        let formats = self.mapping["format"].as_str().unwrap_or("strict_date_optional_time");
+        let formats = self.mapping_options()["format"]
+            .as_str()
+            .unwrap_or("strict_date_optional_time");
         let is_datetime =
-            self.kind() == "date_time" || (self.kind() == "date" && self.mapping["meta"]["type"] != "date");
+            self.kind() == "date_time" || (self.kind() == "date" && self.mapping_options()["meta"]["type"] != "date");
         let first = formats.split("||").next().unwrap_or("");
         let calendar = match first {
             "dd/MM/yyyy" | "dd/MM/uuuu" => Some("%d/%m/%Y"),

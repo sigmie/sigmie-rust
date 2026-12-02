@@ -12,6 +12,7 @@ use std::collections::HashMap;
 pub struct PreparedSemanticSearch<'a> {
     search: Search<'a>,
     plan: Compiled,
+    scan_plan: Option<Compiled>,
     enabled: bool,
     window: crate::semantic::VectorWindow,
     pub(super) facets: Option<Value>,
@@ -27,36 +28,62 @@ impl SemanticSearch {
         pools: &mut HashMap<String, VectorPool>,
     ) -> Result<PreparedSemanticSearch<'a>, SemanticError> {
         let search = keywords.bound_to(self.engine);
-        let mut plan = search.compile(false).map_err(SemanticError::Configuration)?;
-        let (body, window) = self
-            .extend_request(
-                plan.request.value.take(),
-                &search,
-                fields,
-                inputs,
-                providers,
-                pools,
-                false,
-            )
+        let (plan, window) = self
+            .prepare_plan(&search, fields, inputs, providers, pools, false)
             .await?;
-        plan.request.value = body;
+        // OpenSearch puts the collapse seek in the post-filter before building the kNN filters.
+        let scan_plan = if plan.has_collapse_seek {
+            let mut first_page = search.clone();
+            first_page.offset(0);
+            let (plan, _) = self
+                .prepare_plan(&first_page, fields, inputs, providers, pools, false)
+                .await?;
+            Some(plan)
+        } else {
+            None
+        };
         // A selected facet is a kNN pre-filter for hits. Its own counts need the other candidates.
         let facets = if window.has_knn && !search.selection.trim().is_empty() && !search.facets.trim().is_empty() {
-            let plan = search.compile(true).map_err(SemanticError::Configuration)?;
-            let (body, _) = self
-                .extend_request(plan.request.value, &search, fields, inputs, providers, pools, true)
+            let (plan, _) = self
+                .prepare_plan(&search, fields, inputs, providers, pools, true)
                 .await?;
-            Some(body)
+            Some(plan.request.value)
         } else {
             None
         };
         Ok(PreparedSemanticSearch {
             search,
             plan,
+            scan_plan,
             enabled: self.enabled,
             window,
             facets,
         })
+    }
+
+    async fn prepare_plan(
+        &self,
+        search: &Search<'_>,
+        fields: &[SemanticField],
+        inputs: &[SemanticQuery],
+        providers: &HashMap<String, &dyn EmbeddingProvider>,
+        pools: &mut HashMap<String, VectorPool>,
+        facet_only: bool,
+    ) -> Result<(Compiled, crate::semantic::VectorWindow), SemanticError> {
+        let mut plan = search.compile(facet_only).map_err(SemanticError::Configuration)?;
+        let (body, window) = self
+            .extend_request(
+                plan.request.value.take(),
+                search,
+                fields,
+                inputs,
+                providers,
+                pools,
+                facet_only,
+            )
+            .await?;
+        plan.request.value = body;
+        Ok((plan, window))
     }
 }
 
@@ -78,7 +105,8 @@ impl PreparedSemanticSearch<'_> {
 
     pub async fn lazy(&self, client: &Client, index: &str, chunk: usize) -> Result<super::SearchHits, Error> {
         self.check_engine(client.engine())?;
-        let mut body = self.body().clone();
+        let plan = self.scan_plan.as_ref().unwrap_or(&self.plan);
+        let mut body = plan.request.value.clone();
         body["size"] = serde_json::json!(chunk);
         self.window.for_scan(&mut body, client.engine(), chunk);
         if self.search.sort.is_empty() && self.search.collapse.is_none() {
@@ -87,7 +115,7 @@ impl PreparedSemanticSearch<'_> {
                 .remove("sort");
         }
         let scan = client.start_scan(index, &body, "1m").await?;
-        Ok(self.search.format_scan(scan, &self.plan))
+        Ok(self.search.format_scan(scan, plan))
     }
 
     pub(super) fn format(&self, hits: &Value, facets: Option<&Value>, status: u16) -> Result<FormattedSearch, String> {

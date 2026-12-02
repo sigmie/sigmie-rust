@@ -658,8 +658,15 @@ fn utility_query_payloads_keep_aggregation_labels_and_suggestion_options() {
     search.typo_fields = vec!["title".into()];
     search.query("sigmie");
     let request = search.make_search().unwrap();
-    let clause = request["query"].to_string();
-    assert!(clause.contains(r#""match_bool_prefix":{"title":{"analyzer":"title_field_analyzer","boost":1,"fuzziness":"AUTO:3,6","fuzzy_transpositions":true,"prefix_length":0,"query":"sigmie"}}"#), "{clause}");
+    let input = &request["query"]["bool"]["must"][1]["bool"]["should"][0];
+    let clauses = input["bool"]["should"][0]["function_score"]["query"]["bool"]["should"]
+        .as_array()
+        .unwrap();
+    let expected = json!({"match_bool_prefix":{"title":{
+        "analyzer":"title_field_analyzer","boost":1,"fuzziness":"AUTO:3,6",
+        "fuzzy_transpositions":true,"prefix_length":0,"query":"sigmie"
+    }}});
+    assert!(clauses.contains(&expected), "{request}");
 }
 
 #[test]

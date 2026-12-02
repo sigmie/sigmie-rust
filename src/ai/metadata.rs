@@ -136,7 +136,7 @@ impl IndexTools<'_> {
             let name = join(prefix, &field.name);
             let path = join(parent, &name);
             if field.ty() == "object" {
-                if field.mapping["enabled"] != false && path != "_embeddings" {
+                if field.mapping_options()["enabled"] != false && path != "_embeddings" {
                     fields.extend(self.fields(&field.children, &name, parent));
                 }
                 continue;
@@ -308,7 +308,7 @@ fn filter_example(field: &Field, name: &str, path: &str, kind: &str) -> String {
         "geo" => format!("{name}:10km[lat,lon]"),
         "flat_object" => format!("{name}:'value'"),
         "date" => {
-            let format = field.mapping["format"]
+            let format = field.mapping_options()["format"]
                 .as_str()
                 .unwrap_or("")
                 .split("||")

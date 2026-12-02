@@ -542,11 +542,13 @@ pub fn synonyms<'a, 'r: 'a>(rules: impl IntoIterator<Item = &'a Synonym<'r>>, gr
 impl Analysis {
     fn field_analyzers(&mut self, properties: &Properties) {
         for (_, field) in properties.fields() {
-            let Some(name) = field.mapping["analyzer"].as_str() else {
+            let Some(name) = field.mapping_options()["analyzer"].as_str() else {
                 continue;
             };
             if field.kind() == "name"
-                && let Some(prefix) = field.mapping["fields"][field.name_prefix_subfield()]["analyzer"].as_str()
+                && let Some(prefix) = field
+                    .subfield(&field.name_prefix_subfield())
+                    .and_then(|subfield| subfield.mapping_options()["analyzer"].as_str())
                 && prefix.starts_with("name_text_field_analyzer_")
                 && self.component(Component::Analyzer, prefix).is_none()
             {

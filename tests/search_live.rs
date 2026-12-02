@@ -112,7 +112,8 @@ async fn render_keyword_search_template() {
             assert_eq!(result["sort"], json!(["author"]));
             assert_eq!(result["aggs"], json!({}));
             assert_eq!(must[0]["bool"]["filter"], json!([]));
-            assert!(must[1].to_string().contains(r#""enabled":{"boost":1,"value":true}"#));
+            let clauses = must[1]["bool"]["should"].as_array().unwrap();
+            assert!(clauses.contains(&json!({"term":{"enabled":{"boost":1,"value":true}}})));
         } else {
             assert_eq!(result["sort"], json!([]));
             let clauses = must[1]["bool"]["should"].as_array().unwrap();

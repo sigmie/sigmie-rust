@@ -622,7 +622,7 @@ fn valid_operand(f: &Field, s: &str, range: bool, allow_numeric_padding: bool) -
                 })
             })
         }
-        "date" | "date_nanos" | "date_range" => super::date::date_operand(s, f.mapping["format"].as_str()),
+        "date" | "date_nanos" | "date_range" => super::date::date_operand(s, f.mapping_options()["format"].as_str()),
         _ => true,
     }
 }

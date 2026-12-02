@@ -12,6 +12,13 @@ struct Input {
     weight: f64,
     fields: Option<Vec<String>>,
 }
+
+#[derive(Clone, Debug)]
+enum Pagination {
+    Offset(usize),
+    After(Vec<Value>),
+}
+
 /// Builds hit and facet requests from the same immutable field definitions.
 #[derive(Clone, Debug)]
 pub struct Search<'a> {
@@ -32,11 +39,10 @@ pub struct Search<'a> {
     pub sort: String,
     pub facets: String,
     pub selection: String,
-    pub from: usize,
+    pagination: Pagination,
     pub size: usize,
     pub min_score: f64,
     pub text_multiplier: f64,
-    pub search_after: Option<Vec<Value>>,
     pub aggregations: BTreeMap<String, Value>,
     pub highlight: Option<Value>,
     pub collapse: Option<Value>,
@@ -67,11 +73,10 @@ impl<'a> Search<'a> {
             sort: String::new(),
             facets: String::new(),
             selection: String::new(),
-            from: 0,
+            pagination: Pagination::Offset(0),
             size: 20,
             min_score: 0.,
             text_multiplier: 1.,
-            search_after: None,
             aggregations: BTreeMap::new(),
             highlight: None,
             collapse: None,
@@ -92,16 +97,36 @@ impl<'a> Search<'a> {
         }
         names
     }
+    /// Start at a zero-based offset and clear any cursor.
     pub fn offset(&mut self, from: usize) -> &mut Self {
-        self.from = from;
-        self.search_after = None;
+        self.pagination = Pagination::Offset(from);
         self
     }
+
+    /// Continue after the previous hit's sort values. An empty cursor starts at the first page.
     pub fn after(&mut self, sort: Vec<Value>) -> &mut Self {
-        self.from = 0;
-        self.search_after = (!sort.is_empty()).then_some(sort);
+        self.pagination = if sort.is_empty() {
+            Pagination::Offset(0)
+        } else {
+            Pagination::After(sort)
+        };
         self
     }
+
+    pub fn from(&self) -> usize {
+        match self.pagination {
+            Pagination::Offset(from) => from,
+            Pagination::After(_) => 0,
+        }
+    }
+
+    pub fn search_after(&self) -> Option<&[Value]> {
+        match &self.pagination {
+            Pagination::Offset(_) => None,
+            Pagination::After(sort) => Some(sort),
+        }
+    }
+
     pub fn unique_by(&mut self, name: &str, top: usize) -> &mut Self {
         let field = self
             .properties
@@ -123,15 +148,18 @@ impl<'a> Search<'a> {
             let options = json!({"type":"plain","pre_tags":[pre],"post_tags":[post],"fragment_size":150,"number_of_fragments":3,"no_match_size":150});
             fields[name] = options.clone();
             let prefix = field.and_then(|f| {
-                (f.kind() == "name"
-                    && f.mapping["fields"][format!("{}_text", f.name.rsplit('.').next().unwrap_or(&f.name))]
-                        .is_object())
-                .then(|| format!("{name}.{}_text", f.name))
+                if f.kind() != "name" {
+                    return None;
+                }
+                f.subfield(&f.name_prefix_subfield())
+                    .map(|field| format!("{name}.{}", field.name))
             });
             if let Some(p) = &prefix {
                 fields[p] = options;
             }
-            if field.is_some_and(|f| f.ty() == "search_as_you_type" || f.mapping.get("index_prefixes").is_some()) {
+            if field
+                .is_some_and(|f| f.ty() == "search_as_you_type" || f.mapping_options().get("index_prefixes").is_some())
+            {
                 let mut matched = vec![format!("{name}._index_prefix")];
                 matched.extend(prefix);
                 fields[name]["type"] = json!("unified");
@@ -322,10 +350,10 @@ impl<'a> Search<'a> {
                 count.map(|n| if size == 0 { 1 } else { n.div_ceil(size) })
             };
         let pagination = SearchPagination {
-            page: self
-                .search_after
-                .is_none()
-                .then(|| self.from.checked_div(self.size).unwrap_or(0).saturating_add(1)),
+            page: match self.pagination {
+                Pagination::Offset(from) => Some(from.checked_div(self.size).unwrap_or(0).saturating_add(1)),
+                Pagination::After(_) => None,
+            },
             per_page: self.size,
             total_pages,
         };
@@ -464,7 +492,7 @@ impl<'a> Search<'a> {
             }
             aggs[name] = custom.clone();
         }
-        let mut body = json!({"query":query,"from":if facet_only{0}else{self.from},"size":if facet_only{0}else{self.size},"min_score":number(self.min_score)?,"sort":sort.value,"aggs":aggs,"track_total_hits":true});
+        let mut body = json!({"query":query,"from":if facet_only{0}else{self.from()},"size":if facet_only{0}else{self.size},"min_score":number(self.min_score)?,"sort":sort.value,"aggs":aggs,"track_total_hits":true});
         let mut source = self.retrieve.clone().unwrap_or(names);
         if self.retrieve_embeddings && !source.is_empty() && !source.iter().any(|name| name == "_embeddings") {
             source.push("_embeddings".into());
@@ -483,7 +511,8 @@ impl<'a> Search<'a> {
                 parse_filter(self.properties, &facets.selection)?.strict()?
             };
         }
-        if let Some(v) = &self.search_after {
+        let mut has_collapse_seek = false;
+        if let Some(v) = self.search_after() {
             if self.engine == Engine::OpenSearch
                 && v.len() == 1
                 && let Some(field) = self.collapse.as_ref().and_then(|c| c["field"].as_str())
@@ -507,6 +536,7 @@ impl<'a> Search<'a> {
                 let mut filters = body.get("post_filter").cloned().into_iter().collect::<Vec<_>>();
                 filters.push(seek);
                 body["post_filter"] = json!({"bool":{"filter":filters}});
+                has_collapse_seek = true;
             } else {
                 body["search_after"] = json!(v);
             }
@@ -558,6 +588,7 @@ impl<'a> Search<'a> {
         let inner_names = self.attach_inner_hits(&mut body);
         Ok(Compiled {
             request: Parsed { value: body, errors },
+            has_collapse_seek,
             inner_names,
             aliases,
             facet_fields: facets.fields,
@@ -630,7 +661,7 @@ fn clauses(f: &Field, name: &str, input: &str) -> Vec<Value> {
     match f.ty() {
         "search_as_you_type" => {
             let mut fields = vec![name.to_owned()];
-            for i in 2..=f.mapping["max_shingle_size"].as_u64().unwrap_or(3).min(4) {
+            for i in 2..=f.mapping_options()["max_shingle_size"].as_u64().unwrap_or(3).min(4) {
                 fields.push(format!("{name}._{i}gram"));
             }
             vec![
@@ -665,8 +696,8 @@ fn clauses(f: &Field, name: &str, input: &str) -> Vec<Value> {
             "name" => {
                 let part = f.name_prefix_subfield();
                 let mut result = vec![q("match")];
-                if let Some(prefix) = f.mapping["fields"].get(&part) {
-                    let a = prefix["analyzer"].as_str().unwrap_or("default");
+                if let Some(prefix) = f.subfield(&part) {
+                    let a = prefix.mapping_options()["analyzer"].as_str().unwrap_or("default");
                     for ty in ["match_phrase_prefix", "match_bool_prefix", "match"] {
                         result.push(text(ty, &format!("{name}.{part}"), input, Some(a)));
                     }
@@ -697,6 +728,7 @@ fn clauses(f: &Field, name: &str, input: &str) -> Vec<Value> {
 
 pub(super) struct Compiled {
     pub(super) request: Parsed,
+    pub(super) has_collapse_seek: bool,
     inner_names: BTreeMap<String, (String, bool)>,
     aliases: BTreeMap<String, String>,
     facet_fields: Vec<String>,

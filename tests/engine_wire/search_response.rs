@@ -421,9 +421,16 @@ async fn named_index_search_reports_typed_hits_diagnostics_and_pages_in_both_mod
         .search("Trail")
         .semantic(&inputs)
         .size(2)
-        .after(vec![json!("previous")])
-        .offset(4);
+        .after(vec![json!("Summit")])
+        .configure(|search| {
+            assert_eq!(search.from(), 0);
+            assert_eq!(search.search_after(), Some([json!("Summit")].as_slice()));
+            search.offset(5);
+            assert_eq!(search.from(), 5);
+            assert!(search.search_after().is_none());
+        });
     let semantic_request = semantic.request().await.unwrap();
+    assert!(semantic_request.clone().strict().unwrap().get("search_after").is_none());
     let semantic = semantic.get().await.unwrap();
     assert_eq!(semantic.hits()[0].document.id.as_deref(), Some("boots"));
     assert_eq!(semantic.total().unwrap().value, 10);
@@ -447,7 +454,7 @@ async fn named_index_search_reports_typed_hits_diagnostics_and_pages_in_both_mod
     assert_eq!(requests[0].json()["from"], 0);
     assert_eq!(requests[1].json(), semantic_request.value);
     assert!(requests[1].json().get("search_after").is_none());
-    assert_eq!(requests[1].json()["from"], 4);
+    assert_eq!(requests[1].json()["from"], 5);
     assert!(!requests[1].json()["knn"].as_array().unwrap().is_empty());
 }
 

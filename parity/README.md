@@ -26,6 +26,7 @@ git -C "$php_root" checkout --quiet --detach f2b6538c38faebe0141e8b621a18c536a38
 git -C "$php_root" apply "$PWD/parity/php-source.patch"
 cp parity/composer.lock "$php_root/composer.lock"
 composer --working-dir="$php_root" install --no-interaction
+touch "$php_root/.env"  # PHPUnit loads this file during live captures.
 php parity/source.php "$php_root"
 ```
 

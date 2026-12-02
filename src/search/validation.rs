@@ -28,7 +28,7 @@ impl Properties {
                 }
                 let path = format!("{prefix}{}", field.name);
                 check(&path, field);
-                if !field.children.0.is_empty() && field.mapping["enabled"] != false {
+                if !field.children.0.is_empty() && field.mapping_options()["enabled"] != false {
                     visit(&field.children, &format!("{path}."), check);
                 }
             }
@@ -55,7 +55,7 @@ impl Field {
         }
         self.check_value(&self.name, v, engine)?;
         let mut errors = Vec::new();
-        if self.mapping["enabled"] != false {
+        if self.mapping_options()["enabled"] != false {
             self.children
                 .check_fields(v, &format!("{}.", self.name), engine, &mut errors);
         }
@@ -71,7 +71,7 @@ impl Field {
             return Ok(());
         }
         if matches!(self.ty(), "nested" | "object") {
-            if self.mapping["enabled"] == false {
+            if self.mapping_options()["enabled"] == false {
                 return Ok(());
             }
             let kind = if self.ty() == "nested" { "Nested" } else { "Object" };
@@ -91,7 +91,7 @@ impl Field {
                     };
                     return Err(format!("{kind} field {path} must be {expected}."));
                 };
-                if self.mapping["dynamic"] == "strict"
+                if self.mapping_options()["dynamic"] == "strict"
                     && let Some(key) = object.keys().find(|key| {
                         !self.children.0.iter().any(|f| {
                             f.name == **key || key.strip_prefix(&f.name).is_some_and(|rest| rest.starts_with('.'))
@@ -115,7 +115,7 @@ impl Field {
             return Ok(());
         }
         let scalar = v.is_number() || v.is_boolean() || v.is_string();
-        let ignore = self.mapping["ignore_malformed"] == true && scalar;
+        let ignore = self.mapping_options()["ignore_malformed"] == true && scalar;
         let kind = self.kind();
         let message = match self.ty() {
             "keyword" if kind == "identifier" => {
@@ -144,11 +144,11 @@ impl Field {
                 format!("The field {path} must be an IP address")
             }
             "date" | "date_nanos" if !ignore && !document_date(self, v) => date_error(self, path, v),
-            "geo_shape" if self.mapping["ignore_malformed"] != true && !geometry(self, v) => {
+            "geo_shape" if self.mapping_options()["ignore_malformed"] != true && !geometry(self, v) => {
                 format!("The field {path} must contain a GeoJSON or WKT geometry")
             }
             "geo_point" if !geo(self, v) => {
-                if self.mapping["ignore_malformed"] == true {
+                if self.mapping_options()["ignore_malformed"] == true {
                     format!("The field {path} has invalid numeric coordinates.")
                 } else {
                     format!("The field {path} mapped as geo_point must have valid lat and lon coordinates.")
@@ -169,9 +169,9 @@ impl Field {
                 }
             }
             "dense_vector" | "knn_vector" if !vector(self, v) => {
-                let element = self.mapping["element_type"]
+                let element = self.mapping_options()["element_type"]
                     .as_str()
-                    .or(self.mapping["data_type"].as_str())
+                    .or(self.mapping_options()["data_type"].as_str())
                     .unwrap_or("float");
                 format!("The field {path} must contain a valid {element} vector.")
             }
@@ -180,7 +180,7 @@ impl Field {
                     .as_array()
                     .map(Vec::as_slice)
                     .unwrap_or_else(|| std::slice::from_ref(v));
-                let required = self.mapping["contexts"]
+                let required = self.mapping_options()["contexts"]
                     .as_array()
                     .is_some_and(|contexts| !contexts.is_empty() && contexts.iter().all(|c| c.get("path").is_none()));
                 for entry in entries {
@@ -207,8 +207,9 @@ impl Field {
         if s.len() <= 8191 {
             return true;
         }
-        std::iter::once(&self.mapping)
-            .chain(self.mapping["fields"].as_object().into_iter().flat_map(|m| m.values()))
+        std::iter::once(self)
+            .chain(self.subfields())
+            .map(Field::mapping_options)
             .all(|f| {
                 if f["type"] != "keyword"
                     || f["index"] == false && f["doc_values"] == false
@@ -230,7 +231,7 @@ fn numeric(f: &Field, v: &Value) -> bool {
     if f.ty() == "long" && v.as_str().is_some_and(|text| text.trim() != text) {
         return false;
     }
-    if f.mapping["coerce"] == false
+    if f.mapping_options()["coerce"] == false
         && (!v.is_number() || matches!(f.ty(), "integer" | "long") && v.as_f64().is_some_and(|x| x.fract() != 0.))
     {
         return false;
@@ -242,9 +243,9 @@ fn numeric(f: &Field, v: &Value) -> bool {
     )
 }
 fn date_error(field: &Field, path: &str, value: &Value) -> String {
-    if field.mapping["format"] == "strict_date_optional_time_nanos" {
+    if field.mapping_options()["format"] == "strict_date_optional_time_nanos" {
         let invalid_string = value.as_str().is_none_or(|text| text.contains('\0'));
-        match field.mapping["meta"]["type"].as_str() {
+        match field.mapping_options()["meta"]["type"].as_str() {
             Some("date") if invalid_string => return format!("The field {path} mapped as date must be a date string"),
             Some("date") => {
                 return format!(
@@ -266,13 +267,13 @@ fn date_error(field: &Field, path: &str, value: &Value) -> String {
 }
 
 fn document_date(f: &Field, v: &Value) -> bool {
-    let format = f.mapping["format"].as_str();
+    let format = f.mapping_options()["format"].as_str();
     if let Some(s) = v.as_str() {
         if s.starts_with("now") || s.contains("||") {
             return false;
         }
         if format == Some("strict_date_optional_time_nanos") {
-            match f.mapping["meta"]["type"].as_str() {
+            match f.mapping_options()["meta"]["type"].as_str() {
                 Some("date") => return calendar_date(s) && super::date::date_operand(s, format),
                 Some("date_time") => return sigmie_datetime(s),
                 _ => {}
@@ -343,7 +344,7 @@ fn sigmie_datetime(value: &str) -> bool {
 }
 
 fn completion(f: &Field, v: &Value) -> bool {
-    let contexts = f.mapping["contexts"].as_array();
+    let contexts = f.mapping_options()["contexts"].as_array();
     let valid_text = |v: &Value| v.as_str().is_some_and(|s| !s.contains(['\0', '\u{1e}', '\u{1f}']));
     let Some(o) = v.as_object() else {
         return valid_text(v);
@@ -374,7 +375,7 @@ fn completion(f: &Field, v: &Value) -> bool {
         .is_none_or(|i| i.as_array().map_or_else(|| valid_text(i), |a| a.iter().all(valid_text)))
 }
 fn geo(f: &Field, v: &Value) -> bool {
-    let altitude = f.mapping["ignore_z_value"] != false;
+    let altitude = f.mapping_options()["ignore_z_value"] != false;
     let number = |v: &Value| v.as_f64().or_else(|| v.as_str()?.parse().ok());
     let tuple = |coords: &[Value], lat_first: bool| {
         if !(coords.len() == 2 || coords.len() == 3 && altitude && number(&coords[2]).is_some()) {
@@ -385,14 +386,14 @@ fn geo(f: &Field, v: &Value) -> bool {
     };
     if let Some(a) = v.as_array() {
         if a.first().is_some_and(Value::is_number) {
-            if f.mapping["ignore_malformed"] == true {
+            if f.mapping_options()["ignore_malformed"] == true {
                 return a.get(1).and_then(number).is_some() && a.get(2).is_none_or(Value::is_number);
             }
             return a.get(2).is_none_or(Value::is_number) && tuple(a, false);
         }
         return a.iter().all(|p| p.is_null() || geo(f, p));
     }
-    if f.mapping["ignore_malformed"] == true {
+    if f.mapping_options()["ignore_malformed"] == true {
         return true;
     }
     if let Some(s) = v.as_str() {
@@ -431,13 +432,13 @@ fn geo(f: &Field, v: &Value) -> bool {
     false
 }
 fn vector(f: &Field, v: &Value) -> bool {
-    let dims = f.mapping["dims"]
+    let dims = f.mapping_options()["dims"]
         .as_u64()
-        .or_else(|| f.mapping["dimension"].as_u64())
+        .or_else(|| f.mapping_options()["dimension"].as_u64())
         .unwrap_or(0) as usize;
-    let encoding = f.mapping["element_type"]
+    let encoding = f.mapping_options()["element_type"]
         .as_str()
-        .or(f.mapping["data_type"].as_str())
+        .or(f.mapping_options()["data_type"].as_str())
         .unwrap_or("float");
     let bytes = matches!(encoding, "bit" | "byte" | "binary");
     let length = if matches!(encoding, "bit" | "binary") {
@@ -462,9 +463,9 @@ fn vector(f: &Field, v: &Value) -> bool {
                     .map(|x| f64::from(x as f32).powi(2))
                     .sum::<f64>() as f32;
                 f.ty() == "knn_vector"
-                    || f.mapping["index"] == false
+                    || f.mapping_options()["index"] == false
                     || norm.is_finite()
-                        && match f.mapping["similarity"].as_str().unwrap_or("cosine") {
+                        && match f.mapping_options()["similarity"].as_str().unwrap_or("cosine") {
                             "dot_product" => (norm - 1.).abs() <= 0.001,
                             "cosine" => norm != 0.,
                             _ => true,
@@ -506,13 +507,14 @@ fn range(f: &Field, path: &str, v: &Value) -> Result<(), String> {
         ));
     }
     let mut field = f.clone();
-    field.mapping["type"] = Value::from(ty);
+    field.set_mapping_option("type", Value::from(ty))?;
     let mut lower = None;
     let mut upper = None;
     for (op, v) in bounds.iter().filter(|(_, v)| !v.is_null()) {
         if ty == "date" {
             let text = v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string());
-            if !super::date::date_operand(&text, field.mapping["format"].as_str()) || text.starts_with("now") {
+            if !super::date::date_operand(&text, field.mapping_options()["format"].as_str()) || text.starts_with("now")
+            {
                 return Err(invalid());
             }
             let n = super::date::start_of_day(&text)
@@ -608,14 +610,14 @@ fn packed_ip(s: &str) -> Option<u128> {
     })
 }
 fn flattened(f: &Field, v: &Value, path: Option<&str>, depth: u64) -> bool {
-    if f.mapping["index"] == false && f.mapping["doc_values"] == false {
+    if f.mapping_options()["index"] == false && f.mapping_options()["doc_values"] == false {
         return true;
     }
     if let Some(a) = v.as_array() {
         return a.iter().all(|v| flattened(f, v, path, depth));
     }
     if let Some(o) = v.as_object() {
-        return depth <= f.mapping["depth_limit"].as_u64().unwrap_or(20)
+        return depth <= f.mapping_options()["depth_limit"].as_u64().unwrap_or(20)
             && o.iter().all(|(k, v)| {
                 flattened(
                     f,
@@ -625,7 +627,11 @@ fn flattened(f: &Field, v: &Value, path: Option<&str>, depth: u64) -> bool {
                 )
             });
     }
-    let v = if v.is_null() { &f.mapping["null_value"] } else { v };
+    let v = if v.is_null() {
+        &f.mapping_options()["null_value"]
+    } else {
+        v
+    };
     if v.is_null() {
         return true;
     }
@@ -633,13 +639,17 @@ fn flattened(f: &Field, v: &Value, path: Option<&str>, depth: u64) -> bool {
     path.is_some_and(|p| {
         !p.contains('\0')
             && (p.len() + 1 + text.len() <= 32766
-                || f.mapping["ignore_above"]
+                || f.mapping_options()["ignore_above"]
                     .as_u64()
                     .is_some_and(|n| text.encode_utf16().count() as u64 > n))
     })
 }
 fn geometry(f: &Field, v: &Value) -> bool {
-    let max = if f.mapping["ignore_z_value"] == false { 2 } else { 3 };
+    let max = if f.mapping_options()["ignore_z_value"] == false {
+        2
+    } else {
+        3
+    };
     fn coords(v: &Value, depth: usize, max: usize) -> bool {
         v.as_array().is_some_and(|a| {
             if depth == 0 {

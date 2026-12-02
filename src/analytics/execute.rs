@@ -21,7 +21,7 @@ fn parse(props: &Properties, input: &str) -> Result<Value, Error> {
 fn calendar_day(props: &Properties, field: &str) -> bool {
     props
         .resolve(field)
-        .is_some_and(|(f, _)| f.mapping["meta"]["type"] == "date")
+        .is_some_and(|(f, _)| f.mapping_options()["meta"]["type"] == "date")
 }
 fn term_field(props: &Properties, name: &str) -> String {
     props

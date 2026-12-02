@@ -224,6 +224,33 @@ async fn combo_reads_both_dotted_representations_and_writes_only_in_mapped_conta
     assert_eq!(server.join().unwrap()[0].lines()[1], doc.source);
 }
 
+#[tokio::test]
+async fn combo_reads_a_whole_flattened_field_in_source_order() {
+    let (col, server) = fixture(vec![ok("create", "1"), ok("create", "2")]);
+    let props = Properties::new([Field::new("metadata", "flat_object"), Field::new("summary", "text")]);
+    let mut summary = SemanticField::new("summary", []);
+    summary.kind = FieldKind::Combo(vec!["metadata".into()]);
+    let col = col.with_properties(props).with_semantic_fields([summary]);
+    let authors = json!([{"name":"Ada"},{"name":"Grace"}]);
+    let cases = [
+        (json!({"label":"report","authors":authors}), "report Ada Grace"),
+        (json!({"authors":authors,"label":"report"}), "Ada Grace report"),
+    ];
+    let mut stored = Vec::new();
+    for (metadata, expected) in cases {
+        let document = col.add(Document::new(json!({"metadata":metadata}))).await.unwrap();
+        assert_eq!(document.source["summary"], expected);
+        stored.push(document.source);
+    }
+    let written: Vec<_> = server
+        .join()
+        .unwrap()
+        .iter()
+        .map(|request| request.lines()[1].clone())
+        .collect();
+    assert_eq!(written, stored);
+}
+
 #[test]
 fn public_validator_matches_php_errors_and_full_paths() {
     let golden: Value = serde_json::from_str(include_str!("../parity/collection/validation.json")).unwrap();

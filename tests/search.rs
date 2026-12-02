@@ -84,7 +84,7 @@ fn golden_high_level_requests() {
     s.filters = "active:true AND stock>=2".into();
     s.sort = "category:desc price:asc".into();
     s.size = 5;
-    s.from = 1;
+    s.offset(1);
     assert_eq!(s.make_search().unwrap(), f["search_filter_sort"]);
     let mut s = Search::new(&p);
     s.facets = "color code".into();
@@ -267,7 +267,11 @@ fn upstream_field_validation() {
         if valid != row["valid"].as_bool().unwrap() {
             failures.push(format!(
                 "{} {} {} {} expected {}",
-                row["case"], f.mapping, row["input"], row["repeat"], row["valid"]
+                row["case"],
+                f.mapping_options(),
+                row["input"],
+                row["repeat"],
+                row["valid"]
             ));
         }
     }

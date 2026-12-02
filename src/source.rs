@@ -52,7 +52,7 @@ pub(crate) fn document_values<'a>(node: &'a Value, path: &str, properties: Optio
             values.push(value);
         } else {
             let container = properties.and_then(|p| p.0.iter().find(|f| f.name == key));
-            if container.is_some_and(|field| field.mapping["enabled"] == false) {
+            if container.is_some_and(|field| field.mapping_options()["enabled"] == false) {
                 continue;
             }
             values.extend(document_values(

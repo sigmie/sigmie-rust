@@ -415,10 +415,8 @@ async fn synonym_pipeline_engine_behavior() {
 // PHP AnalysisAddressedTest::test_direct_analyzer_on_a_text_subfield_is_registered
 // PHP AnalysisTest::test_analyzer_on_an_object_field_runs_in_elasticsearch
 async fn field_analyzers_reach_index_and_query() {
-    let mut plain = Field::new("plain", "text");
-    plain.mapping["search_analyzer"] = json!("default_with_synonyms");
-    let mut title = Field::new("title", "title");
-    title.mapping["search_analyzer"] = json!("default_with_synonyms");
+    let plain = Field::new("plain", "text").search_synonyms(true);
+    let title = Field::new("title", "title").search_synonyms(true);
     let mut lower = Analysis::from_raw(json!({})).unwrap();
     lower.analyzer("lower", "standard", &[], &["lowercase"]);
     let mut exact = Analysis::from_raw(json!({})).unwrap();

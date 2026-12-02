@@ -551,7 +551,11 @@ async fn prepared_vector_cursor_uses_its_page_size_without_mutating_the_display_
                 ..Default::default()
             };
             if grouped {
+                search.sort = "brand:asc".into();
                 search.unique_by("brand", 9);
+                search.facets = "brand".into();
+                search.selection = "brand:'Trail'".into();
+                search.after(vec![json!("Summit")]);
                 semantic.document_boost = Some(DocumentBoost { field: "rank".into() });
             }
             let fields = [SemanticField::new("title", [VectorField::accuracy(1, 2).unwrap()])];
@@ -567,28 +571,53 @@ async fn prepared_vector_cursor_uses_its_page_size_without_mutating_the_display_
             let sent = requests[1].json();
             assert_eq!(sent["size"], 7);
             assert!(sent.get("from").is_none());
-            let options = if !sent["knn"].is_null() {
-                &sent["knn"][0]
-            } else {
-                fn knn(value: &Value) -> Option<&Value> {
-                    match value {
-                        Value::Object(object) => object.get("knn").or_else(|| object.values().find_map(knn)),
-                        Value::Array(values) => values.iter().find_map(knn),
-                        _ => None,
-                    }
+            assert!(sent.get("search_after").is_none());
+            fn knn(value: &Value) -> Option<&Value> {
+                match value {
+                    Value::Object(object) => object.get("knn").or_else(|| object.values().find_map(knn)),
+                    Value::Array(values) => values.iter().find_map(knn),
+                    _ => None,
                 }
-                let clause = knn(&sent["query"]).unwrap();
+            }
+            fn options(body: &Value, engine: Engine) -> &Value {
+                let clause = knn(body).unwrap();
                 if engine == Engine::OpenSearch {
                     clause.as_object().unwrap().values().next().unwrap()
+                } else if clause.is_array() {
+                    &clause[0]
                 } else {
                     clause
                 }
-            };
-            assert_eq!(options["k"], if grouped { 10 } else { 7 });
-            if engine == Engine::Elasticsearch {
-                assert_eq!(options["num_candidates"], 1000);
             }
-            assert_eq!(original["from"], 4);
+            let scan_options = options(&sent, engine);
+            assert_eq!(scan_options["k"], if grouped { 10 } else { 7 });
+            if engine == Engine::Elasticsearch {
+                assert_eq!(scan_options["num_candidates"], 1000);
+            }
+            if grouped {
+                let facet = json!({
+                    "bool":{"boost":1,"must":[{"bool":{"boost":1,"must":[{"term":{"brand":{"boost":1,"value":"Trail"}}}]}}]}
+                });
+                assert_eq!(sent["post_filter"], facet, "{engine:?}");
+                assert_eq!(scan_options["filter"]["bool"]["filter"][1], facet, "{engine:?}");
+                if engine == Engine::OpenSearch {
+                    assert_eq!(original["post_filter"]["bool"]["filter"][0], facet);
+                    assert_eq!(
+                        original["post_filter"].pointer("/bool/filter/1/bool/should/0/range/brand"),
+                        Some(&json!({"gt":"Summit"}))
+                    );
+                    assert_eq!(
+                        options(&original, engine)["filter"]["bool"]["filter"][1],
+                        original["post_filter"]
+                    );
+                } else {
+                    assert_eq!(original["search_after"], json!(["Summit"]));
+                    assert_eq!(options(&original, engine)["filter"], scan_options["filter"]);
+                }
+                assert_eq!(original["from"], 0);
+            } else {
+                assert_eq!(original["from"], 4);
+            }
             assert_eq!(original["size"], 4);
             assert_eq!(prepared.body(), &original);
         }

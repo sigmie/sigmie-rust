@@ -310,9 +310,9 @@ fn buckets(f: &Field, path: &str, p: &str, nested: bool) -> Result<Value, String
         return factory(path, p);
     }
     let unsupported = || format!("The field '{path}' does not support facets.");
-    if f.mapping["doc_values"] == false
+    if f.mapping_options()["doc_values"] == false
         || f.keyword_subfield()
-            .is_some_and(|s| f.mapping["fields"][s]["doc_values"] == false)
+            .is_some_and(|field| field.mapping_options()["doc_values"] == false)
         || f.kind() == "boost"
     {
         return Err(unsupported());
@@ -340,7 +340,7 @@ fn buckets(f: &Field, path: &str, p: &str, nested: bool) -> Result<Value, String
             let mut present = json!({"filter":exists(path)});
             bucket_count(nested, &mut present);
             Ok(
-                json!({format!("{path}_present"):present,path:{"stats":{"field":path,"format":f.mapping["format"].as_str().unwrap_or("strict_date_optional_time||epoch_millis").split("||").next()}}}),
+                json!({format!("{path}_present"):present,path:{"stats":{"field":path,"format":f.mapping_options()["format"].as_str().unwrap_or("strict_date_optional_time||epoch_millis").split("||").next()}}}),
             )
         }
         "keyword" | "text" => {

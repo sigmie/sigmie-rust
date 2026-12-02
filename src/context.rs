@@ -21,20 +21,23 @@ impl ContextComposer<'_> {
     pub fn compose(&self, hits: &[Hit]) -> String {
         self.compose_with(hits, |hit| {
             let source = &hit.document.source;
-            if self.fields.is_empty() {
-                return source.to_string();
-            }
-            let mut selected = Map::new();
-            for field in self.fields {
-                let values = source_values(source, field);
-                let value = match values.as_slice() {
-                    [] => continue,
-                    [one] => (*one).clone(),
-                    _ => Value::Array(values.into_iter().cloned().collect()),
-                };
-                selected.insert((*field).to_owned(), value);
-            }
-            Value::Object(selected).to_string()
+            let mut context = if self.fields.is_empty() {
+                source.clone()
+            } else {
+                let mut selected = Map::new();
+                for field in self.fields {
+                    let values = source_values(source, field);
+                    let value = match values.as_slice() {
+                        [] => continue,
+                        [one] => (*one).clone(),
+                        _ => Value::Array(values.into_iter().cloned().collect()),
+                    };
+                    selected.insert((*field).to_owned(), value);
+                }
+                Value::Object(selected)
+            };
+            context.sort_all_objects();
+            context.to_string()
         })
     }
 

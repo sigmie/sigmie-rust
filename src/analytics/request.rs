@@ -10,7 +10,6 @@ use serde_json::{Map, Value, value::RawValue};
 /// A validated analytics argument map with canonical values and a stable fingerprint.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AnalyticsRequest {
-    // Keep PHP's canonical strings for export and fingerprinting.
     arguments: Map<String, Value>,
     pub(super) metric: MetricKind,
     pub(super) steps: Vec<FunnelStep>,

@@ -199,10 +199,13 @@ async fn php_parser_searches_replay_the_same_hits_and_facets() {
             errors.push(format!("{} {} {error}", row["case"], row["input"]));
         }
         for (field, expected) in row["histogram_digest"].as_object().into_iter().flatten() {
-            let histogram = actual["facets"][field]
+            let mut histogram = actual["facets"][field]
                 .as_object_mut()
                 .and_then(|facet| facet.remove("histogram"))
                 .unwrap_or(Value::Null);
+            if let Some(buckets) = histogram.as_object_mut() {
+                buckets.sort_keys();
+            }
             let hash = ring::digest::digest(&ring::digest::SHA256, histogram.to_string().as_bytes());
             let hash = hash
                 .as_ref()

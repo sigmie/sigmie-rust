@@ -1,4 +1,4 @@
-use serde_json::json;
+use serde_json::{Value, json};
 use sigmie::{
     engine::Engine,
     search::{
@@ -7,6 +7,12 @@ use sigmie::{
         parse_sort,
     },
 };
+
+fn field_clauses(input: &Value) -> &[Value] {
+    input["bool"]["should"][0]["function_score"]["query"]["bool"]["should"]
+        .as_array()
+        .unwrap()
+}
 
 #[test]
 // PHP MappingsAddressedTest::a_case_sensitive_keyword_mapping_has_no_normalizer
@@ -36,7 +42,7 @@ fn typed_mapping_builders_emit_their_native_options() {
     assert!(tag.to_raw().get("normalizer").is_none());
     let mass = Field::new("mass", "price").with_scaling_factor(1000.);
     assert_eq!(mass.ty(), "scaled_float");
-    assert_eq!(mass.mapping["scaling_factor"].as_f64(), Some(1000.));
+    assert_eq!(mass.mapping_options()["scaling_factor"].as_f64(), Some(1000.));
 
     let completion = Field::new("suggest", "name").with_completion();
     assert_eq!(completion.to_raw(), json!({"type":"completion"}));
@@ -102,6 +108,62 @@ fn text_multifields_and_analyzers_survive_restoration() {
         .unwrap(),
     );
     assert_eq!(explicit.to_raw()["fields"], text.to_raw()["fields"]);
+
+    let fresh = Field::new("body", "text").with_subfield(Field::new("exact", "keyword"));
+    let present = Properties::new([
+        fresh.clone(),
+        Field::new("absent", "text"),
+        Field::raw("empty", json!({"type":"text","fields":{}})),
+    ]);
+    for engine in [Engine::Elasticsearch, Engine::OpenSearch] {
+        let exported = present.to_raw_for(engine);
+        assert!(exported["absent"].get("fields").is_none());
+        assert_eq!(exported["empty"]["fields"], json!({}));
+        let restored = Properties::from_raw(&exported);
+        assert_eq!(restored.to_raw_for(engine), exported);
+        for mut body in [fresh.clone(), restored.resolve("body").unwrap().0.clone()] {
+            assert!(
+                body.set_mapping_option("fields", json!({"number":{"type":"long"}}))
+                    .is_err()
+            );
+            assert!(body.to_raw()["fields"].get("exact").is_some());
+            let failed = body.configure_subfields(|fields| {
+                fields.remove("exact").unwrap();
+                Err("Schema source unavailable".into())
+            });
+            assert_eq!(failed.unwrap_err(), "Schema source unavailable");
+            assert_eq!(body.exact_name("body").as_deref(), Some("body.exact"));
+            body.configure_subfields(|fields| {
+                fields.remove("exact").unwrap();
+                fields.insert(Field::new("number", "long"));
+                Ok(())
+            })
+            .unwrap();
+            let edited = Properties::new([body.clone()]);
+            let exported = edited.to_raw_for(engine);
+            assert_eq!(
+                exported["body"]["fields"],
+                json!({"number":{"type":"long","meta":{"type":"long"}}})
+            );
+            let round_trip = Properties::from_raw(&exported);
+            for schema in [&edited, &round_trip] {
+                assert!(schema.resolve("body.exact").is_none());
+                assert_eq!(schema.resolve("body.number").unwrap().0.ty(), "long");
+                assert_eq!(
+                    sigmie::search::parse_filter_clause(schema, "body.number:7")
+                        .and_then(sigmie::search::Parsed::strict),
+                    Ok(json!({"term":{"body.number":{"value":"7","boost":1}}})),
+                );
+            }
+            body.configure_subfields(|fields| {
+                fields.remove("number").unwrap();
+                Ok(())
+            })
+            .unwrap();
+            assert!(!body.has_fields());
+            assert_eq!(body.to_raw()["fields"], json!({}));
+        }
+    }
 }
 
 #[test]
@@ -363,7 +425,7 @@ fn restored_mapping_envelope_preserves_metadata_and_search_analysis() {
             .resolve("_embeddings.title.embed")
             .unwrap()
             .0
-            .mapping["index_options"]["m"],
+            .mapping_options()["index_options"]["m"],
         16
     );
     let mut search = Search::new(&restored.properties);
@@ -1121,14 +1183,19 @@ fn preset_and_subfield_query_analyzers_follow_the_current_definition() {
     let mut search = Search::new(&restored.properties);
     search.fields = Some(vec!["author".into()]);
     search.query("Ada");
-    let query = search.make_search().unwrap().to_string();
+    let request = search.make_search().unwrap();
+    let clauses = field_clauses(&request["query"]["bool"]["must"][1]["bool"]["should"][0]);
     assert!(
-        query.contains(r#""match":{"author":{"analyzer":"author_field_analyzer""#),
-        "{query}"
+        clauses
+            .iter()
+            .any(|clause| clause["match"]["author"]["analyzer"] == "author_field_analyzer"),
+        "{request}"
     );
     assert!(
-        query.contains(r#""match_phrase_prefix":{"author.author_text":{"analyzer":"name_text_field_analyzer_2""#),
-        "{query}"
+        clauses.iter().any(|clause| {
+            clause["match_phrase_prefix"]["author.author_text"]["analyzer"] == "name_text_field_analyzer_2"
+        }),
+        "{request}"
     );
 }
 
@@ -1363,7 +1430,7 @@ async fn live_mapping_presets_keep_their_analyzers_normalizers_and_queries() {
         ("number", "searchable_number"),
     ] {
         assert_eq!(
-            mapped.properties.resolve(field).unwrap().0.mapping["meta"]["type"],
+            mapped.properties.resolve(field).unwrap().0.mapping_options()["meta"]["type"],
             kind
         );
     }
@@ -1464,22 +1531,36 @@ fn query_clauses_and_property_views_keep_order_and_current_configuration() {
         .scoped_query("active", 1., Some(vec!["active".into()]))
         .scoped_query("hello", 1., Some(vec!["title".into()]))
         .scoped_query("world", 1., Some(vec!["title".into()]));
-    let query = search.make_search().unwrap().to_string();
+    let request = search.make_search().unwrap();
+    let score = &request["query"]["function_score"];
+    let inputs = score["query"]["bool"]["must"][1]["bool"]["should"].as_array().unwrap();
+    assert_eq!(inputs.len(), 7);
+    let active = json!({"term":{"active":{"boost":1,"value":true}}});
     assert_eq!(
-        query.matches(r#""term":{"active":{"boost":1,"value":true}}"#).count(),
+        inputs
+            .iter()
+            .flat_map(field_clauses)
+            .filter(|clause| **clause == active)
+            .count(),
         2
     );
-    let order = [
-        r#""title":{"boost":1,"value":"one"}"#,
-        r#""alias":{"boost":1,"value":"one"}"#,
-        r#""title":{"boost":1,"value":"two"}"#,
-        r#""alias":{"boost":1,"value":"two"}"#,
-        r#""query":"hello""#,
-        r#""query":"world""#,
-    ]
-    .map(|term| query.find(term).unwrap_or_else(|| panic!("{term}: {query}")));
-    assert!(order.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(query.contains(r#""params":{"field":"second"}"#));
+    for (input, value) in inputs[..2].iter().zip(["one", "two"]) {
+        assert_eq!(
+            &field_clauses(input)[1..],
+            [
+                json!({"term":{"title":{"boost":1,"value":value}}}),
+                json!({"term":{"alias":{"boost":1,"value":value}}}),
+            ]
+        );
+    }
+    for (input, value) in inputs[5..].iter().zip(["hello", "world"]) {
+        assert!(
+            field_clauses(input)
+                .iter()
+                .any(|clause| clause["match"]["title"]["query"] == value)
+        );
+    }
+    assert_eq!(score["script_score"]["script"]["params"], json!({"field":"second"}));
     props.remove("second").unwrap();
     assert!(props.boost_field().is_none());
 
@@ -1490,13 +1571,9 @@ fn query_clauses_and_property_views_keep_order_and_current_configuration() {
         let fields = Properties::new([Field::raw("field", raw)]);
         let mut search = Search::new(&fields);
         search.query("Example");
-        assert!(
-            search
-                .make_search()
-                .unwrap()
-                .to_string()
-                .contains(r#""term":{"field.exact":{"boost":1,"value":"Example"}}"#)
-        );
+        let request = search.make_search().unwrap();
+        let clauses = field_clauses(&request["query"]["bool"]["must"][1]["bool"]["should"][0]);
+        assert!(clauses.contains(&json!({"term":{"field.exact":{"boost":1,"value":"Example"}}})));
     }
 }
 
@@ -1519,11 +1596,11 @@ fn restored_fields_keep_facet_sources_formats_and_eligibility() {
     assert_eq!(genre.sort_name("genre").as_deref(), Some("genre.sortable"));
     assert!(props.resolve("genre").unwrap().0.disjunctive);
     let facets = parse_facets(&restored, "genre day rank", "").unwrap();
-    let aggs = facets.aggregations.to_string();
-    assert!(aggs.contains(r#""field":"genre.keyword""#), "{aggs}");
-    assert!(
-        aggs.contains(r#""stats":{"field":"day","format":"yyyy-MM-dd"}"#),
-        "{aggs}"
+    let aggs = facets.aggregations;
+    assert_eq!(aggs["genre"]["aggs"]["genre"]["terms"]["field"], "genre.keyword");
+    assert_eq!(
+        aggs["day"]["aggs"]["day"]["stats"],
+        json!({"field":"day","format":"yyyy-MM-dd"})
     );
     assert_eq!(facets.errors.len(), 1);
     assert_eq!(facets.errors[0]["field"], "rank");
@@ -1627,7 +1704,7 @@ async fn both_engines_store_the_semantic_builder_graph_and_similarity_options() 
             let field = fields.iter().find(|field| field.path == name).unwrap();
             let vector = field.vectors[0].name(&FieldKind::Text);
             let path = format!("_embeddings.{name}.{vector}");
-            let stored = &mappings.properties.resolve(&path).unwrap().0.mapping;
+            let stored = &mappings.properties.resolve(&path).unwrap().0.mapping_options();
             let (options, actual_dims, metric) = match engine {
                 Engine::Elasticsearch => (&stored["index_options"], &stored["dims"], expected_metric),
                 Engine::OpenSearch => (
@@ -1651,7 +1728,7 @@ async fn both_engines_store_the_semantic_builder_graph_and_similarity_options() 
             assert_eq!(actual_metric, metric);
         }
         let path = "_embeddings.exact.exact_dims256_cosine_script.vector";
-        let exact = &mappings.properties.resolve(path).unwrap().0.mapping;
+        let exact = &mappings.properties.resolve(path).unwrap().0.mapping_options();
         if engine == Engine::Elasticsearch {
             assert_eq!(exact["dims"], 256);
             assert_eq!(exact["index"], false);
@@ -1661,7 +1738,7 @@ async fn both_engines_store_the_semantic_builder_graph_and_similarity_options() 
                 .resolve("_embeddings.quant.bbq_hnsw_m64_efc300_dims256_cosine_concat")
                 .unwrap()
                 .0
-                .mapping;
+                .mapping_options();
             assert_eq!(graph["index_options"]["type"], "bbq_hnsw");
             assert_eq!(graph["index_options"]["m"], 64);
             assert_eq!(graph["index_options"]["ef_construction"], 300);
@@ -1670,7 +1747,7 @@ async fn both_engines_store_the_semantic_builder_graph_and_similarity_options() 
                 .resolve("_embeddings.quant.int8_flat_dims256_cosine_concat")
                 .unwrap()
                 .0
-                .mapping;
+                .mapping_options();
             assert_eq!(flat["index_options"]["type"], "int8_flat");
             assert!(flat["index_options"].get("m").is_none());
         } else {
@@ -2179,9 +2256,14 @@ fn schema_snapshots_own_their_child_and_analysis_configuration() {
         assert_eq!(index.properties.resolve("reviews.comment").unwrap().1, Some("reviews"));
         assert!(index.properties.resolve("reviews.unpublished").is_none());
     }
-    assert!(first.properties.resolve("reviews.comment").unwrap().0.mapping["meta"]["description"].is_null());
+    assert!(first.properties.resolve("reviews.comment").unwrap().0.mapping_options()["meta"]["description"].is_null());
     assert_eq!(
-        second.properties.resolve("reviews.comment").unwrap().0.mapping["meta"]["description"],
+        second
+            .properties
+            .resolve("reviews.comment")
+            .unwrap()
+            .0
+            .mapping_options()["meta"]["description"],
         "Review text"
     );
     let raw = second.to_raw(Engine::Elasticsearch);
@@ -2202,14 +2284,18 @@ fn boolean_queries_use_unicode_full_case_folding() {
     ]);
     let mut search = Search::new(&properties);
     search.query("STRASSE").query("ΕΝΕΡΓΌ").query("I");
-    let source = search.make_search().unwrap().to_string();
+    let request = search.make_search().unwrap();
+    let inputs = request["query"]["bool"]["must"][1]["bool"]["should"]
+        .as_array()
+        .unwrap();
+    let clauses = || inputs.iter().flat_map(field_clauses);
     for field in ["Straße", "ενεργό"] {
         assert!(
-            source.contains(&format!(r#""term":{{"{field}":{{"boost":1,"value":true}}"#)),
-            "{source}"
+            clauses().any(|clause| clause["term"][field] == json!({"boost":1,"value":true})),
+            "{request}"
         );
     }
-    assert!(!source.contains(r#""term":{"ı""#), "{source}");
+    assert!(!clauses().any(|clause| clause["term"].get("ı").is_some()), "{request}");
 }
 
 #[tokio::test]
@@ -2365,6 +2451,7 @@ async fn native_vector_and_nested_mappings_keep_their_engine_query_paths() {
         let engine = client.engine();
         let properties = Properties::new([
             Field::new("sku", "keyword"),
+            Field::new("id", "identifier"),
             Field::vector("direct", 3),
             Field::container("metadata", "object", Properties::new([explicit.clone()])),
             Field::container("comments", "nested", Properties::new([Field::new("body", "text")])),
@@ -2375,14 +2462,18 @@ async fn native_vector_and_nested_mappings_keep_their_engine_query_paths() {
         client.put_index(&index, &body).await.unwrap();
         client
             .collection(&index)
-            .with_properties(properties)
+            .with_properties(properties.clone())
             .with_refresh(Refresh::WaitFor)
             .merge(&[
-                Document::new(json!({"sku":"A-1","direct":[1,0,0],"metadata":{"embedding":[1,0,0]},
-                "comments":[{"body":"matching nested vector context"}]}))
+                Document::new(
+                    json!({"sku":"A-1","id":7,"direct":[1,0,0],"metadata":{"embedding":[1,0,0]},
+                "comments":[{"body":"matching nested vector context"}]}),
+                )
                 .with_id("alpha"),
-                Document::new(json!({"sku":"B-2","direct":[0,1,0],"metadata":{"embedding":[0,1,0]},
-                "comments":[{"body":"unrelated document"}]}))
+                Document::new(
+                    json!({"sku":"B-2","id":8,"direct":[0,1,0],"metadata":{"embedding":[0,1,0]},
+                "comments":[{"body":"unrelated document"}]}),
+                )
                 .with_id("beta"),
             ])
             .await
@@ -2411,17 +2502,24 @@ async fn native_vector_and_nested_mappings_keep_their_engine_query_paths() {
             .await
             .unwrap();
         let raw = client.get_index(&index).await.unwrap().unwrap();
+        let restored = Mappings::from_raw(&raw[&index]).unwrap();
+        for (stage, schema) in [("fresh", &properties), ("restored", &restored.properties)] {
+            let mut search = Search::new(schema);
+            search.filters = "id.sortable:7".into();
+            let result = search.execute(client, &index).await.unwrap();
+            assert_eq!(result["total"], 1, "{engine:?} {stage}");
+            assert_eq!(result["hits"][0]["_id"], "alpha", "{engine:?} {stage}");
+        }
         client.delete_index(&index).await.unwrap();
         for response in hits.into_iter().chain(std::iter::once(nested)) {
             assert_eq!(response.raw()["hits"]["hits"][0]["_id"], "alpha");
         }
-        let restored = Mappings::from_raw(&raw[&index]).unwrap();
         let stored = restored.properties.resolve("metadata.embedding").unwrap().0;
         assert_eq!(stored.vector_similarity(), Some(Similarity::DotProduct));
         if engine == Engine::OpenSearch {
-            assert_eq!(stored.mapping["dimension"], 3);
-            assert_eq!(stored.mapping["method"]["parameters"]["m"], 16);
-            assert_eq!(stored.mapping["method"]["parameters"]["ef_construction"], 32);
+            assert_eq!(stored.mapping_options()["dimension"], 3);
+            assert_eq!(stored.mapping_options()["method"]["parameters"]["m"], 16);
+            assert_eq!(stored.mapping_options()["method"]["parameters"]["ef_construction"], 32);
         }
     }
     for (metric, expected) in [
@@ -2591,6 +2689,18 @@ fn utility_field_helpers_keep_identifier_validation_and_query_field_names() {
         name,
         Field::raw("metadata", json!({"type":"object","enabled":false})),
     ]);
+    for engine in [Engine::Elasticsearch, Engine::OpenSearch] {
+        let restored = Properties::from_raw(&fields.to_raw_for(engine));
+        for (stage, properties) in [("fresh", &fields), ("restored", &restored)] {
+            let parsed = sigmie::search::parse_filter_clause(properties, "id.sortable:7")
+                .and_then(sigmie::search::Parsed::strict);
+            assert_eq!(
+                parsed,
+                Ok(json!({"term":{"id.sortable":{"value":"7","boost":1}}})),
+                "{engine:?} {stage}",
+            );
+        }
+    }
     assert_eq!(
         fields.resolve("metadata").unwrap().0.to_raw(),
         json!({"type":"object","enabled":false})
@@ -2612,11 +2722,9 @@ fn utility_field_helpers_keep_identifier_validation_and_query_field_names() {
     let mut search = Search::new(&fields);
     search.fields = Some(vec!["body".to_owned()]);
     search.query("manual");
-    assert!(
-        search.make_search().unwrap()["query"]
-            .to_string()
-            .contains(r#""term":{"body":{"boost":1,"value":"manual"}}"#)
-    );
+    let request = search.make_search().unwrap();
+    let clauses = field_clauses(&request["query"]["bool"]["must"][1]["bool"]["should"][0]);
+    assert!(clauses.contains(&json!({"term":{"body":{"boost":1,"value":"manual"}}})));
 }
 
 #[test]

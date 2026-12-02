@@ -648,6 +648,8 @@ impl QueryRecipe {
             format!("{{{}}}", pairs.join(","))
         }
         let d = &self.definition;
+        let mut template = d["template"].clone();
+        template.sort_all_objects();
         let list = |key: &str, keys: &[&str]| {
             d[key]
                 .as_array()
@@ -660,7 +662,7 @@ impl QueryRecipe {
         let encoded = format!(
             "{{\"version\":1,\"dataset\":{},\"template\":{},\"slots\":[{}],\"filter_templates\":[{}]}}",
             php_json(&d["dataset"]),
-            php_json(&d["template"]),
+            php_json(&template),
             list("slots", SLOT_KEYS),
             list("filter_templates", FILTER_KEYS)
         );

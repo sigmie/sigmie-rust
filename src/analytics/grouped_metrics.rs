@@ -107,12 +107,14 @@ impl GroupedMetrics<'_> {
             }
             if !aliases.is_empty() {
                 let lowercase = properties.resolve(self.group_by).is_some_and(|(field, _)| {
-                    let mapping = if group == self.group_by {
-                        &field.mapping
+                    let exact = if group == self.group_by {
+                        Some(field)
                     } else {
-                        &field.mapping["fields"][field.keyword_subfield().unwrap_or_default()]
+                        field.keyword_subfield()
                     };
-                    mapping["normalizer"].as_str().is_some_and(|name| !name.is_empty())
+                    exact
+                        .and_then(|field| field.mapping_options()["normalizer"].as_str())
+                        .is_some_and(|name| !name.is_empty())
                 });
                 let exclude = excluded_alias_values(&aliases, lowercase);
                 terms["exclude"] = json!(exclude);
@@ -423,7 +425,7 @@ fn accepts_alias_label(field: &Field, label: &Value) -> bool {
     match field.ty() {
         "boolean" => matches!(label.as_str(), Some("true" | "false")),
         "date" | "date_nanos" => {
-            let formats = field.mapping["format"]
+            let formats = field.mapping_options()["format"]
                 .as_str()
                 .unwrap_or("strict_date_optional_time||epoch_millis");
             let formats = formats
@@ -442,15 +444,19 @@ fn accepts_alias_label(field: &Field, label: &Value) -> bool {
                 return false;
             }
             let mut field = field.clone();
-            field.mapping["format"] = json!(formats.join("||"));
-            field.mapping["ignore_malformed"] = json!(false);
-            field.validate(label).is_ok()
+            field
+                .set_mapping_option("format", json!(formats.join("||")))
+                .and_then(|field| field.set_mapping_option("ignore_malformed", json!(false)))
+                .and_then(|field| field.validate(label))
+                .is_ok()
         }
         _ if numeric_field(field) => {
             let mut field = field.clone();
-            field.mapping["coerce"] = json!(true);
-            field.mapping["ignore_malformed"] = json!(false);
-            field.validate(label).is_ok()
+            field
+                .set_mapping_option("coerce", json!(true))
+                .and_then(|field| field.set_mapping_option("ignore_malformed", json!(false)))
+                .and_then(|field| field.validate(label))
+                .is_ok()
         }
         _ => true,
     }

@@ -142,6 +142,21 @@ fn image_vector_and_wrong_dimensions_match_php() {
 }
 
 #[test]
+fn elasticsearch_knn_preserves_the_requested_k_and_caps_candidates() {
+    let fields = [SemanticField::new("title", [VectorField::accuracy(3, 128).unwrap()])];
+    let inputs = [SemanticQuery::new(SemanticInput::Vector(vec![9.; 128]))];
+    for (k, candidates) in [(20, 1000), (1020, 10_000)] {
+        let search = SemanticSearch {
+            candidate_window: k,
+            ..Default::default()
+        };
+        let clauses = search.clauses(&fields, &inputs, &HashMap::new()).unwrap();
+        assert_eq!(clauses.knn[0]["k"], k);
+        assert_eq!(clauses.knn[0]["num_candidates"], candidates);
+    }
+}
+
+#[test]
 fn hybrid_includes_keyword_clauses_and_moves_knn_under_document_boost() {
     let fields = fields();
     let mut search = SemanticSearch {
@@ -344,6 +359,32 @@ async fn document_exact_boost_and_partial_combo_update() {
     assert_eq!(output[0].get("details.summary"), Some(&Value::Null));
     assert!(output[0]["_embeddings"]["details"]["summary"].is_null());
     assert_eq!(output[0]["_embeddings"]["title"][&name][1]["vector"], json!([0.0, 2.0]));
+}
+
+#[tokio::test]
+async fn normalized_embeddings_keep_direction_at_the_smallest_positive_boost() {
+    let mut vector = VectorField::accuracy(1, 128).unwrap();
+    vector.boosted_by = Some("weight".into());
+    let mut exact = VectorField::accuracy(7, 128).unwrap();
+    exact.boosted_by = vector.boosted_by.clone();
+    let approximate_name = vector.name(&FieldKind::Text);
+    let exact_name = exact.name(&FieldKind::Text);
+    let fields = [
+        SemanticField::new("title", [vector]),
+        SemanticField::new("exact", [exact]),
+    ];
+    let adapter = embeddings(10, &[("hello", &[1., 2., 3.])]);
+    let providers = HashMap::from([("default".into(), &adapter as &dyn EmbeddingProvider)]);
+    let documents = [
+        json!({"title":"hello","exact":"hello","weight":1.0}),
+        json!({"title":"hello","exact":"hello","weight":f64::from_bits(1)}),
+    ];
+    let output = embed_documents(&documents, &fields, &providers, None).await.unwrap();
+    let regular = &output[0]["_embeddings"];
+    let normalized = json!([1.0 / 14_f64.sqrt(), 2.0 / 14_f64.sqrt(), 3.0 / 14_f64.sqrt()]);
+    assert_eq!(regular["title"][approximate_name], normalized);
+    assert_eq!(regular["exact"][exact_name][0]["vector"], normalized);
+    assert_eq!(&output[1]["_embeddings"], regular);
 }
 
 #[tokio::test]
@@ -694,6 +735,58 @@ async fn opensearch_executes_exact_ranking_image_knn_and_recommendations() {
 
 #[tokio::test]
 #[ignore = "requires SIGMIE_TEST_ELASTICSEARCH and SIGMIE_TEST_OPENSEARCH"]
+async fn disabling_semantic_search_drops_the_live_knn_hit() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use sigmie::SigmieIndex;
+    use sigmie::engine::{Client, Document, Refresh};
+    use sigmie::search::{Field, Properties};
+    use std::sync::Arc;
+
+    for (engine, variable) in [
+        (SemanticEngine::Elasticsearch, "SIGMIE_TEST_ELASTICSEARCH"),
+        (SemanticEngine::OpenSearch, "SIGMIE_TEST_OPENSEARCH"),
+    ] {
+        let client = Client::new(&std::env::var(variable)?, engine)?;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let name = format!("sigmie-semantic-toggle-{}-{nonce}", std::process::id());
+        let props = Properties::new([Field::new("title", "text")]);
+        let field = SemanticField::new("title", [VectorField::accuracy(3, 128)?]);
+        let vector = vec![0.1; 128];
+        let provider = embeddings(1, &[("telephone", &vector)]);
+        let index = SigmieIndex::new(client, name, props)?
+            .with_semantic_fields([field])
+            .with_embedding_provider("default", Arc::new(provider));
+        index.create().await?;
+        let result = async {
+            index
+                .collect()
+                .with_refresh(Refresh::WaitFor)
+                .add(Document::new(json!({"title":"telephone"})).with_id("one"))
+                .await?;
+            let inputs = [SemanticQuery::new(SemanticInput::Vector(vector))];
+            let search = index.search("penguin").semantic_with(&inputs, |settings| {
+                settings.candidate_window = 1020;
+            });
+            let enabled = search.get().await?;
+            let disabled = search
+                .semantic_with(&inputs, |settings| settings.enabled = false)
+                .get()
+                .await?;
+            Ok::<_, sigmie::engine::Error>((enabled, disabled))
+        }
+        .await;
+        index.delete().await?;
+        let (enabled, disabled) = result?;
+        assert_eq!(enabled.hits().len(), 1, "{engine:?}");
+        assert_eq!(enabled.hits()[0].document.id.as_deref(), Some("one"), "{engine:?}");
+        assert!(disabled.hits().is_empty(), "{engine:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires SIGMIE_TEST_ELASTICSEARCH and SIGMIE_TEST_OPENSEARCH"]
 async fn vector_pages_batch_facet_counts_and_score_all_fields_before_limiting() {
     use sigmie::engine::{BulkOperation, Client, Refresh};
     use sigmie::search::{Field, MultiSearch, Properties, Search, analysis::Analysis};
@@ -767,6 +860,18 @@ async fn vector_pages_batch_facet_counts_and_score_all_fields_before_limiting() 
                 .await?
                 .execute(&client, &index)
                 .await?;
+            grouped.facets = "brand".into();
+            grouped.selection = "brand:'dell'".into();
+            grouped.sort = "brand:asc".into();
+            grouped.after(vec![json!("dell")]);
+            let prepared_grouped = semantic
+                .prepare_search(&grouped, &fields, &inputs, &providers, &mut pools)
+                .await?;
+            let mut scan = prepared_grouped.lazy(&client, &index, 2).await?;
+            let mut scanned_brands = Vec::new();
+            while let Some(hit) = scan.next_hit().await? {
+                scanned_brands.push(hit["_source"]["brand"].clone());
+            }
             search.facets = "brand".into();
             search.selection = "brand:'dell'".into();
             let prepared = semantic
@@ -778,11 +883,11 @@ async fn vector_pages_batch_facet_counts_and_score_all_fields_before_limiting() 
             hp.filters = "brand:'hp'".into();
             batch.semantic(&index, "selected", prepared).add(&index, "hp", hp);
             let batched = batch.execute(&client).await?;
-            Ok::<_, SemanticError>((page, second, groups, selected, batched))
+            Ok::<_, SemanticError>((page, second, groups, scanned_brands, selected, batched))
         }
         .await;
         client.delete_index(&index).await.unwrap();
-        let (page, second, groups, selected, batched) = run.unwrap();
+        let (page, second, groups, scanned_brands, selected, batched) = run.unwrap();
         assert_eq!(page["hits"][0]["_id"], "both", "{engine:?}");
         assert_eq!(page["total"], 3);
         assert_eq!(second["total"], 3);
@@ -792,6 +897,7 @@ async fn vector_pages_batch_facet_counts_and_score_all_fields_before_limiting() 
             groups["hits"][0]["_source"]["brand"],
             groups["hits"][1]["_source"]["brand"]
         );
+        assert_eq!(scanned_brands, [json!("dell")], "{engine:?}");
         assert_eq!(selected["facets"]["brand"], json!({"dell":2,"hp":1}));
         assert_eq!(selected["semantic"], true);
         assert_eq!(selected["hits"].as_array().unwrap().len(), 2);
@@ -1042,6 +1148,64 @@ async fn prepared_vectors_respect_scoped_fields_weights_pagination_and_highlight
         body.pointer("/query/bool/must/1/bool/should/0"),
         Some(&dsl::match_none())
     );
+}
+
+#[tokio::test]
+async fn explicit_empty_semantic_field_lists_skip_vector_queries() {
+    use sigmie::search::{Field, Properties, Search};
+
+    let props = Properties::new([Field::new("title", "text"), Field::new("body", "text")]);
+    let fields = ["title", "body"].map(|path| SemanticField::new(path, [VectorField::accuracy(3, 128).unwrap()]));
+    for engine in [SemanticEngine::Elasticsearch, SemanticEngine::OpenSearch] {
+        let mut keywords = Search::new(&props);
+        keywords.engine = engine;
+        keywords.no_keyword_search = true;
+        keywords.query("q");
+        let settings = SemanticSearch {
+            engine,
+            ..Default::default()
+        };
+        for (search_fields, query_fields, expected_vectors) in [
+            (vec![], None, 0),
+            (vec!["title".into()], Some(vec![]), 0),
+            (vec!["title".into()], None, 1),
+        ] {
+            keywords.fields = Some(search_fields);
+            let mut query = SemanticQuery::new(SemanticInput::Vector(vec![9.; 128]));
+            query.dimensions = Some(128);
+            query.fields = query_fields;
+            let body = settings
+                .make_request(
+                    &keywords,
+                    &fields,
+                    &[query],
+                    &HashMap::new(),
+                    &mut HashMap::new(),
+                    false,
+                )
+                .await
+                .unwrap();
+            let vectors = match engine {
+                SemanticEngine::Elasticsearch => body["knn"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|clause| clause["field"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                SemanticEngine::OpenSearch => body["query"]["bool"]["must"][1]["bool"]["should"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|clause| clause["knn"].as_object())
+                    .flat_map(|clause| clause.keys().map(String::as_str))
+                    .collect(),
+            };
+            assert_eq!(vectors.len(), expected_vectors, "{engine:?}");
+            for path in vectors {
+                assert!(path.starts_with("_embeddings.title."), "{engine:?}: {path}");
+            }
+        }
+    }
 }
 
 #[tokio::test]

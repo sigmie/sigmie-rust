@@ -19,15 +19,16 @@ impl std::fmt::Debug for CustomQueries {
 #[derive(Clone, Debug)]
 pub struct Field {
     pub name: String,
-    pub mapping: Value,
+    mapping: Value,
     pub children: Properties,
+    explicit_properties: bool,
     pub disjunctive: bool,
     queries: Option<CustomQueries>,
     pub(crate) facet_aggregation: Option<fn(&str, &str) -> Result<Value, String>>,
     filter_subfield: Option<String>,
     analyzer: Option<Box<Analysis>>,
     normalizer: Option<Box<Analysis>>,
-    subfields: Properties,
+    subfields: Option<Properties>,
     restored_search_analyzer: Option<String>,
     combo_sources: Option<Vec<String>>,
     keyword_requested: bool,
@@ -56,22 +57,20 @@ impl Field {
             prefixes.entry("min_chars").or_insert(json!(2));
             prefixes.entry("max_chars").or_insert(json!(5));
         }
-        let children = match mapping.get_mut("properties") {
-            Some(raw) => {
-                // Preserve an explicitly empty object on export. The children own its fields.
-                let properties = std::mem::replace(raw, json!({}));
-                Properties::from_raw(&properties)
-            }
-            None => Properties::default(),
-        };
-        let subfields = mapping.get("fields").map(Properties::from_raw).unwrap_or_default();
-        if mapping.get("fields").is_some() {
-            mapping["fields"] = subfields.to_raw();
-        }
+        let properties = mapping
+            .as_object_mut()
+            .and_then(|options| options.shift_remove("properties"));
+        let children = properties.as_ref().map(Properties::from_raw).unwrap_or_default();
+        let subfields = mapping
+            .as_object_mut()
+            .and_then(|options| options.shift_remove("fields"))
+            .as_ref()
+            .map(Properties::from_raw);
         Self {
             name: name.into(),
             mapping,
             children,
+            explicit_properties: properties.is_some(),
             disjunctive: false,
             queries: None,
             facet_aggregation: None,
@@ -118,7 +117,7 @@ impl Field {
                 f = f.keyword().sortable();
             }
             "tags" | "path" => f = f.keyword(),
-            "identifier" => f.mapping["fields"]["sortable"] = json!({"type":"long","meta":{"type":"long"}}),
+            "identifier" => f = f.with_subfield(Self::new("sortable", "long")),
             _ => (),
         }
         if matches!(kind, "object" | "nested" | "completion") {
@@ -245,6 +244,24 @@ impl Field {
         Ok(self)
     }
 
+    /// Native options for this field. Use `to_raw` to include child fields and multifields.
+    pub fn mapping_options(&self) -> &Value {
+        &self.mapping
+    }
+
+    /// Edit a native option. Use `configure_children` or `configure_subfields` to edit the schema.
+    pub fn set_mapping_option(&mut self, key: &str, value: Value) -> Result<&mut Self, String> {
+        if matches!(key, "fields" | "properties") {
+            return Err(format!("Edit {key} through the typed schema."));
+        }
+        let mapping = self
+            .mapping
+            .as_object_mut()
+            .ok_or_else(|| format!("Field {} has no mapping options.", self.name))?;
+        mapping.insert(key.to_owned(), value);
+        Ok(self)
+    }
+
     pub fn with_metadata(mut self, metadata: serde_json::Map<String, Value>) -> Self {
         if !self.mapping["meta"].is_object() {
             self.mapping["meta"] = json!({});
@@ -258,7 +275,8 @@ impl Field {
         self.analyzer = None;
         self.normalizer = None;
         self.children = Properties::default();
-        self.subfields = Properties::default();
+        self.explicit_properties = false;
+        self.subfields = None;
         self.keyword_requested = false;
         self
     }
@@ -318,9 +336,28 @@ impl Field {
     }
 
     pub fn with_subfield(mut self, field: Field) -> Self {
-        self.mapping["fields"][&field.name] = field.to_raw();
-        self.subfields.insert(field);
+        self.subfields.get_or_insert_with(Properties::default).insert(field);
         self
+    }
+
+    /// Return the declared multifields in declaration order.
+    pub fn subfields(&self) -> &[Field] {
+        self.subfields.as_ref().map_or(&[], |fields| fields.0.as_slice())
+    }
+
+    pub fn subfield(&self, name: &str) -> Option<&Field> {
+        self.subfields().iter().find(|field| field.name == name)
+    }
+
+    /// Edit the multifields. A failed edit leaves the current schema intact.
+    pub fn configure_subfields(
+        &mut self,
+        configure: impl FnOnce(&mut Properties) -> Result<(), String>,
+    ) -> Result<&mut Self, String> {
+        let mut subfields = self.subfields.clone().unwrap_or_default();
+        configure(&mut subfields)?;
+        self.subfields = Some(subfields);
+        Ok(self)
     }
 
     pub(super) fn register_analysis(&self, analysis: &mut Analysis) -> Result<(), String> {
@@ -330,7 +367,7 @@ impl Field {
         for definitions in self.analyzer.iter().chain(&self.normalizer) {
             analysis.register_field_components(definitions)?;
         }
-        for field in self.children.0.iter().chain(&self.subfields.0) {
+        for field in self.children.0.iter().chain(self.subfields()) {
             field.register_analysis(analysis)?;
         }
         Ok(())
@@ -380,11 +417,18 @@ impl Field {
         f
     }
     pub fn to_raw(&self) -> Value {
-        let mut m = self.mapping.clone();
-        if !self.children.0.is_empty() {
-            m["properties"] = self.children.to_raw();
+        self.export(Properties::to_raw)
+    }
+
+    fn export(&self, export_fields: impl Fn(&Properties) -> Value) -> Value {
+        let mut mapping = self.mapping.clone();
+        if self.explicit_properties || !self.children.0.is_empty() {
+            mapping["properties"] = export_fields(&self.children);
         }
-        m
+        if let Some(subfields) = &self.subfields {
+            mapping["fields"] = export_fields(subfields);
+        }
+        mapping
     }
     pub fn ty(&self) -> &str {
         self.mapping["type"]
@@ -429,28 +473,26 @@ impl Field {
             })
             .unwrap_or(ty)
     }
-    pub(crate) fn keyword_subfield(&self) -> Option<&str> {
-        let fields = self.mapping["fields"].as_object()?;
-        if fields.get("keyword").is_some_and(|v| v["type"] == "keyword") {
-            return Some("keyword");
-        }
-        fields
-            .iter()
-            .find(|(k, f)| k.as_str() != "sortable" && f["type"] == "keyword")
-            .map(|(k, _)| k.as_str())
+    pub(crate) fn keyword_subfield(&self) -> Option<&Field> {
+        self.subfield("keyword")
+            .filter(|field| field.ty() == "keyword")
+            .or_else(|| {
+                self.subfields()
+                    .iter()
+                    .find(|field| field.name != "sortable" && field.ty() == "keyword")
+            })
     }
     pub fn exact_name(&self, path: &str) -> Option<String> {
         if self.combo_sources.is_some() {
             return None;
         }
         if matches!(self.ty(), "text" | "match_only_text" | "search_as_you_type")
-            && let Some(name) = self.keyword_subfield()
+            && let Some(field) = self.keyword_subfield()
         {
-            let raw = &self.mapping["fields"][name];
-            if raw["index"] == false && raw["doc_values"] == false {
+            if field.mapping["index"] == false && field.mapping["doc_values"] == false {
                 return None;
             }
-            return Some(format!("{path}.{name}"));
+            return Some(format!("{path}.{}", field.name));
         }
         if matches!(
             self.ty(),
@@ -465,7 +507,10 @@ impl Field {
         if self.combo_sources.is_some() {
             return None;
         }
-        if self.mapping["fields"]["sortable"].is_object() && self.mapping["fields"]["sortable"]["doc_values"] != false {
+        if self
+            .subfield("sortable")
+            .is_some_and(|field| field.mapping.is_object() && field.mapping["doc_values"] != false)
+        {
             return Some(format!("{path}.sortable"));
         }
         if self.ty().ends_with("_range")
@@ -491,29 +536,20 @@ impl Field {
     }
 
     pub fn has_fields(&self) -> bool {
-        self.mapping["fields"]
-            .as_object()
-            .is_some_and(|fields| !fields.is_empty())
-            || !self.children.0.is_empty()
+        !self.subfields().is_empty() || !self.children.0.is_empty()
     }
 
     pub fn names(&self, path: &str) -> Vec<String> {
         if self.kind() == "name" {
             let prefix = self.name_prefix_subfield();
             let mut names = vec![path.to_owned()];
-            if self.mapping["fields"].get(&prefix).is_some() {
+            if self.subfield(&prefix).is_some() {
                 names.push(format!("{path}.{prefix}"));
             }
             return names;
         }
         std::iter::once(path.to_owned())
-            .chain(
-                self.mapping["fields"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .map(|(name, _)| format!("{path}.{name}")),
-            )
+            .chain(self.subfields().iter().map(|field| format!("{path}.{}", field.name)))
             .collect()
     }
 
@@ -655,9 +691,12 @@ impl Properties {
                 } else {
                     nested
                 };
-                if let Some(found) = walk(&field.children, path, boundary + 1, nested)
-                    .or_else(|| walk(&field.subfields, path, boundary + 1, nested))
-                {
+                if let Some(found) = walk(&field.children, path, boundary + 1, nested).or_else(|| {
+                    field
+                        .subfields
+                        .as_ref()
+                        .and_then(|fields| walk(fields, path, boundary + 1, nested))
+                }) {
                     return Some(found);
                 }
             }
@@ -704,15 +743,12 @@ impl Properties {
 
     pub fn to_raw_for(&self, engine: crate::engine::Engine) -> Value {
         fn convert(field: &Field, engine: crate::engine::Engine) -> Value {
-            let mut raw = field.to_raw();
+            let mut raw = field.export(|children| children.to_raw_for(engine));
             if field.kind() == "flat_object" {
                 raw["type"] = json!(match engine {
                     crate::engine::Engine::Elasticsearch => "flattened",
                     crate::engine::Engine::OpenSearch => "flat_object",
                 });
-            }
-            if !field.children.0.is_empty() {
-                raw["properties"] = field.children.to_raw_for(engine);
             }
             vectors::convert(raw, engine)
         }
