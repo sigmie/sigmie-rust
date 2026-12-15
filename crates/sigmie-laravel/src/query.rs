@@ -1,7 +1,7 @@
 use laravel::Result;
 use laravel::db::Vector;
-use laravel::search::{EMBEDDING_COLUMN, Filter, Index, Operator, Search, Text};
-use serde_json::{Value, json};
+use laravel::search::{EMBEDDING_COLUMN, Filter, Index, Operator, Search, Sort, Text};
+use serde_json::{Map, Value, json};
 use sigmie::engine::Engine;
 use sigmie::search::query as dsl;
 
@@ -13,53 +13,84 @@ pub(crate) fn request(
     engine: Engine,
     semantic: Option<(&Vector, Option<f64>)>,
 ) -> Result<Value> {
-    let terms = search.terms.trim();
+    build_request(
+        index,
+        &search.terms,
+        &search.filters,
+        &search.sort,
+        search.offset,
+        search.limit,
+        &search.options,
+        engine,
+        semantic,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_request(
+    index: &Index,
+    terms: &str,
+    filters: &[Filter],
+    sort_orders: &[Sort],
+    offset: u64,
+    limit: Option<u64>,
+    options: &Map<String, Value>,
+    engine: Engine,
+    semantic: Option<(&Vector, Option<f64>)>,
+) -> Result<Value> {
+    let terms = terms.trim();
     let mut clauses = json!({});
     if semantic.is_none() && !terms.is_empty() {
         let escaped = terms.replace('\\', "\\\\").replace('*', "\\*").replace('?', "\\?");
-        let fields: Vec<_> = index.fields.iter().filter_map(|field| {
-            let rule = field.text?;
-            let predicate = match rule {
-                Text::Contains | Text::Prefix => {
-                    let pattern = if rule == Text::Contains { format!("*{escaped}*") } else { format!("{escaped}*") };
-                    json!({"wildcard": {field.name: {"value": pattern, "case_insensitive": true, "boost": field.weight}}})
-                }
-                Text::FullText => json!({"match": {field.name: {"query": terms, "boost": field.weight}}}),
-            };
-            Some(predicate)
-        }).collect();
+        let fields: Vec<_> = index
+            .fields
+            .iter()
+            .filter_map(|field| {
+                let rule = field.text?;
+                let predicate = match rule {
+                    Text::Contains | Text::Prefix => {
+                        let pattern = if rule == Text::Contains {
+                            format!("*{escaped}*")
+                        } else {
+                            format!("{escaped}*")
+                        };
+                        json!({"wildcard": {field.name: {"value": pattern, "case_insensitive": true, "boost": field.weight}}})
+                    }
+                    Text::FullText => json!({"match": {field.name: {"query": terms, "boost": field.weight}}}),
+                };
+                Some(predicate)
+            })
+            .collect();
         if fields.is_empty() {
             return Err(invalid(format!("{} has no fields marked for text search", index.model)));
         }
         clauses["should"] = fields.into();
         clauses["minimum_should_match"] = json!(1);
     }
-    if !search.filters.is_empty() {
-        clauses["filter"] = search
-            .filters
+    if !filters.is_empty() {
+        clauses["filter"] = filters
             .iter()
             .map(|filter| predicate(index, filter))
             .collect::<Result<Vec<_>>>()?
             .into();
     }
 
-    let mut sort: Vec<_> = search
-        .sort
+    let mut sort: Vec<_> = sort_orders
         .iter()
         .map(|order| json!({(exact_field(index, &order.field)): if order.descending { "desc" } else { "asc" }}))
         .collect();
     if sort.is_empty() && (semantic.is_some() || !terms.is_empty()) {
         sort.push(json!({"_score": "desc"}));
     }
-    if !search.sort.iter().any(|order| order.field == index.key) {
-        sort.push(json!({index.key: "desc"}));
+    if !sort_orders.iter().any(|order| order.field == index.key) {
+        sort.push(json!({exact_field(index, index.key): "desc"}));
     }
 
     let mut body = json!({
         "query": {"bool": clauses},
         "sort": sort,
-        "from": search.offset,
-        "size": search.limit.unwrap_or(1000),
+        "from": offset,
+        "size": limit.unwrap_or(1000),
         "_source": [index.key],
         "track_total_hits": true,
     });
@@ -85,10 +116,15 @@ pub(crate) fn request(
         );
         body["query"] = dsl::function_score(filtered, script, json!({"vector": &vector[..]}), "replace");
         if let Some(cutoff) = minimum {
+            if !cutoff.is_finite() || !(-1.0..=1.0).contains(&cutoff) {
+                return Err(invalid(
+                    "Cosine similarity cutoff must be finite and between -1.0 and 1.0.",
+                ));
+            }
             body["min_score"] = json!(1.0 + cutoff);
         }
     }
-    for (name, value) in &search.options {
+    for (name, value) in options {
         match name.as_str() {
             "explain" if value.is_boolean() => body["explain"] = value.clone(),
             "explain" => return Err(invalid("Sigmie search option `explain` requires a boolean.")),
@@ -99,7 +135,7 @@ pub(crate) fn request(
 }
 
 fn exact_field(index: &Index, field: &str) -> String {
-    if field != index.key && index.field(field).is_some_and(|field| field.text.is_some()) {
+    if index.field(field).is_some_and(|field| field.text.is_some()) {
         format!("{field}.exact")
     } else {
         field.to_owned()
@@ -153,4 +189,117 @@ fn predicate(index: &Index, filter: &Filter) -> Result<Value> {
         }
     };
     Ok(query)
+}
+
+#[cfg(test)]
+mod tests {
+    use laravel::http::StatusCode;
+    use laravel::search::{Field, Kind};
+
+    use super::*;
+    use crate::SearchError;
+
+    const SEARCHABLE_KEY_FIELDS: &[Field] = &[Field {
+        name: "sku",
+        kind: Kind::Text,
+        optional: false,
+        text: Some(Text::FullText),
+        weight: 1,
+        filter: false,
+        sort: false,
+    }];
+
+    const TITLE_FIELDS: &[Field] = &[Field {
+        name: "title",
+        kind: Kind::Text,
+        optional: false,
+        text: Some(Text::FullText),
+        weight: 1,
+        filter: false,
+        sort: false,
+    }];
+
+    fn vector_index() -> Index {
+        Index {
+            name: "recipes".into(),
+            model: "Recipe",
+            key: "id",
+            key_kind: Kind::Integer,
+            fields: TITLE_FIELDS,
+            dimensions: Some(3),
+        }
+    }
+
+    #[test]
+    fn min_similarity_must_be_finite_and_within_cosine_bounds() {
+        let index = vector_index();
+        let vector = Vector::from(vec![1.0, 0.0, 0.0]);
+        let options = Map::new();
+
+        for invalid_cutoff in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.01, 1.01] {
+            let error = build_request(
+                &index,
+                "pasta",
+                &[],
+                &[],
+                0,
+                Some(10),
+                &options,
+                Engine::Elasticsearch,
+                Some((&vector, Some(invalid_cutoff))),
+            )
+            .unwrap_err();
+            assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY, "{invalid_cutoff:?}");
+            assert!(matches!(
+                error.downcast_ref::<SearchError>(),
+                Some(SearchError::InvalidInput(_))
+            ));
+        }
+
+        for (cutoff, expected_min_score) in [(-1.0, 0.0), (0.0, 1.0), (0.7, 1.7), (1.0, 2.0)] {
+            let body = build_request(
+                &index,
+                "pasta",
+                &[],
+                &[],
+                0,
+                Some(10),
+                &options,
+                Engine::Elasticsearch,
+                Some((&vector, Some(cutoff))),
+            )
+            .unwrap();
+            let actual = body["min_score"].as_f64().unwrap();
+            assert!((actual - expected_min_score).abs() < 1e-12, "{cutoff} -> {actual}");
+        }
+    }
+
+    #[test]
+    fn text_mapped_key_uses_exact_subfield_for_tiebreaker_sort() {
+        let index = Index {
+            name: "products".into(),
+            model: "Product",
+            key: "sku",
+            key_kind: Kind::Text,
+            fields: SEARCHABLE_KEY_FIELDS,
+            dimensions: None,
+        };
+        let body = build_request(
+            &index,
+            "tea",
+            &[],
+            &[],
+            0,
+            Some(10),
+            &Map::new(),
+            Engine::Elasticsearch,
+            None,
+        )
+        .unwrap();
+        assert_eq!(body["sort"], json!([{"_score": "desc"}, {"sku.exact": "desc"}]));
+        assert_eq!(exact_field(&index, "sku"), "sku.exact");
+
+        let plain_key = vector_index();
+        assert_eq!(exact_field(&plain_key, "id"), "id");
+    }
 }
