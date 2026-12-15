@@ -273,6 +273,9 @@ impl<'a> Dashboard<'a> {
         let mut filters = self.filters.clone();
         let mut scopes = self.scopes.clone();
         scopes.include_mapping(&self.properties);
+        for filter in &filters {
+            scopes.apply_item_filters(filter);
+        }
         for input in &self.filter_strings {
             let filter = crate::search::parse_filter(&self.properties, input)?.strict()?;
             scopes.apply_item_filters(&filter);
@@ -296,12 +299,7 @@ impl<'a> Dashboard<'a> {
         for (widget, filter) in &self.widgets {
             let date_field = widget.validate_scopes(&global)?;
             let compiled = filter.as_ref().map(|f| f.query(&self.properties)).transpose()?;
-            let scopes = self.widget_scopes(
-                &global,
-                compiled
-                    .as_deref()
-                    .filter(|_| matches!(filter, Some(WidgetFilter::Expression(_)))),
-            );
+            let scopes = self.widget_scopes(&global, compiled.as_deref());
             let filter = compiled.as_deref();
             let calendar_day = holds_calendar_days(&self.properties, date_field);
             let widget_window = self.widget_windows.get(widget.name());
@@ -444,12 +442,7 @@ impl<'a> Dashboard<'a> {
         let (_, global) = self.compiled_filters()?;
         for (widget, filter) in &self.widgets {
             let compiled = filter.as_ref().map(|f| f.query(&self.properties)).transpose()?;
-            let scopes = self.widget_scopes(
-                &global,
-                compiled
-                    .as_deref()
-                    .filter(|_| matches!(filter, Some(WidgetFilter::Expression(_)))),
-            );
+            let scopes = self.widget_scopes(&global, compiled.as_deref());
             result[widget.name()] = widget.with_mapped_fields(&self.properties, |widget| -> Result<Value, String> {
                 Ok(match widget {
                     Widget::Kpi(w) => w.extract_scoped(&scopes, aggs),

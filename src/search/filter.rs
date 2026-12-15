@@ -130,7 +130,7 @@ impl<'a> Parser<'a> {
                 .chars()
                 .next()
                 .is_none_or(|c| c.is_whitespace() || c == '(')
-            && !s[word.len()..].trim_start().starts_with(':')
+            && !s[word.len()..].trim_start().starts_with([':', '<', '>', '.'])
         {
             self.pos += word.len();
             self.space();
@@ -193,13 +193,10 @@ impl<'a> Parser<'a> {
         }
         Ok(if alternatives.len() == 1 {
             alternatives.pop().unwrap().0
+        } else if self.facet.is_some() && alternatives.iter().any(|(_, constrained)| !constrained) {
+            match_all()
         } else {
-            should(
-                alternatives
-                    .into_iter()
-                    .filter_map(|(query, constrained)| (self.facet.is_none() || constrained).then_some(query))
-                    .collect(),
-            )
+            should(alternatives.into_iter().map(|(query, _)| query).collect())
         })
     }
     fn depth(depth: u32) -> Result<(), String> {

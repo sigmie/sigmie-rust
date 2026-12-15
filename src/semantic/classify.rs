@@ -85,21 +85,37 @@ impl Classification {
         }
 
         let mut centroids = Vec::with_capacity(groups.len());
+        let mut expected_dims: Option<usize> = None;
         for (label, texts) in groups {
             let mut vectors = Vec::new();
             for batch in texts.chunks(provider.max_batch_size().max(1)) {
                 vectors.extend(checked_batch(provider, batch, EmbeddingMode::Document).await?);
             }
             let samples: Vec<_> = vectors.iter().map(Vec::as_slice).collect();
-            centroids.push((label.to_owned(), average(&samples)?));
+            let centroid = average(&samples)?;
+            let dims = centroid.len();
+            if let Some(expected) = expected_dims {
+                if dims != expected {
+                    return Err(crate::vector::DimensionMismatch.into());
+                }
+            } else {
+                expected_dims = Some(dims);
+            }
+            centroids.push((label.to_owned(), centroid));
         }
 
+        let expected = expected_dims.expect("at least one eligible label group");
         let query = provider
-            .embed(
-                &EmbedInput::new(input, Some(centroids[0].1.len())),
-                EmbeddingMode::Document,
-            )
+            .embed(&EmbedInput::new(input, Some(expected)), EmbeddingMode::Document)
             .await?;
+        if query.len() != expected {
+            return Err(crate::vector::DimensionMismatch.into());
+        }
+        if query.iter().any(|coordinate| !coordinate.is_finite()) {
+            return Err(SemanticError::InvalidResponse(
+                "The embedding provider returned missing or invalid vectors.".into(),
+            ));
+        }
         let mut scores: Vec<_> = centroids
             .into_iter()
             .map(|(label, centroid)| (label, cosine_similarity(&query, &centroid)))

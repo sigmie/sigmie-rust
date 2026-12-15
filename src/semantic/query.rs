@@ -241,8 +241,8 @@ impl SemanticSearch {
                 }
             }
         }
-        let main = &body["query"];
-        let query = if let Some(score) = main.get("function_score") {
+        let mut query = &body["query"];
+        while let Some(score) = query.get("function_score") {
             if search.document_boost.is_none() {
                 search.document_boost = score["script_score"]["script"]["params"]["field"]
                     .as_str()
@@ -250,10 +250,8 @@ impl SemanticSearch {
                         field: field.to_owned(),
                     });
             }
-            &score["query"]
-        } else {
-            main
-        };
+            query = &score["query"];
+        }
         let Some([filters, alternatives]) = query["bool"]["must"].as_array().map(Vec::as_slice) else {
             return Err(SemanticError::Configuration(
                 "Expected a compiled keyword search query.".into(),
@@ -505,7 +503,9 @@ fn exact_query(
         }
         SemanticEngine::OpenSearch => {
             let source = match similarity {
-                Similarity::Cosine => "cosineSimilarity(params.query_vector, doc[params.field]) + 1.0".to_owned(),
+                Similarity::Cosine => {
+                    "Math.max(0.0, cosineSimilarity(params.query_vector, doc[params.field]) + 1.0)".to_owned()
+                }
                 Similarity::Euclidean => {
                     "1 / (1 + Math.sqrt(l2Squared(params.query_vector, doc[params.field])))".to_owned()
                 }

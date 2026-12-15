@@ -952,3 +952,56 @@ async fn live_requests(client: Client, name: &str, properties: Properties) -> Re
         schema,
     ])
 }
+
+#[tokio::test]
+async fn ai_analytics_propagates_nested_base_filter_scope_into_nested_aggregations() {
+    let properties = Properties::new([
+        Field::new("created_at", "date"),
+        Field::container(
+            "items",
+            "nested",
+            Properties::new([Field::new("tenant_id", "keyword"), Field::new("amount", "integer")]),
+        ),
+    ]);
+    let (index, server) = scripted(
+        vec![json!({
+            "hits": {"total": {"value": 1, "relation": "eq"}, "hits": []},
+            "aggregations": {
+                "result": {
+                    "doc_count": 1,
+                    "nested.items": {
+                        "doc_count": 2,
+                        "items": {"doc_count": 1, "metric": {"value": 10.0}}
+                    }
+                }
+            }
+        })],
+        properties,
+    );
+    let tools = IndexTools::new(&index)
+        .with_base_filters("items.tenant_id:'acme'")
+        .unwrap();
+    let result = tools
+        .result(
+            IndexTool::Analytics,
+            &json!({
+                "widget": "kpi",
+                "date_field": "created_at",
+                "metric": "sum",
+                "field": "items.amount",
+                "from": "2026-01-01",
+                "to": "2026-02-01"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["value"], 10.0);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    let sent = &requests[0];
+    let item_filter = sent
+        .pointer("/aggs/result/aggs/nested.items/aggs/items/filter")
+        .expect("trusted nested base filter must be enforced inside nested.items");
+    assert!(item_filter.to_string().contains("items.tenant_id"), "{sent}");
+    assert!(item_filter.to_string().contains("acme"), "{sent}");
+}

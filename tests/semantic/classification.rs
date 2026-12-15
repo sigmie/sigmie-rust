@@ -59,21 +59,51 @@ async fn classification_scores_only_eligible_examples_with_finite_confidence() {
         }
     }
 
-    for (example, query, expected) in [
-        ([1e200, 0.].as_slice(), [1e200, 1e200].as_slice(), 0.5_f64.sqrt()),
-        ([1.].as_slice(), [1., 0.].as_slice(), 0.),
-    ] {
-        let adapter = Fixed {
-            vectors: &[example, query],
-            calls: Mutex::new(vec![]),
-        };
-        let mut plan = Classification::default();
-        plan.input("query").examples([Example::new("pet", "example")]);
-        let result = plan.classify(&adapter).await.unwrap();
-        assert_eq!(result.label, "pet");
-        assert!((result.confidence - expected).abs() < 1e-12);
-        assert_eq!(*adapter.calls.lock().unwrap(), ["example", "query"]);
+    let adapter = Fixed {
+        vectors: &[&[1e200, 0.], &[1e200, 1e200]],
+        calls: Mutex::new(vec![]),
+    };
+    let mut plan = Classification::default();
+    plan.input("query").examples([Example::new("pet", "example")]);
+    let result = plan.classify(&adapter).await.unwrap();
+    assert_eq!(result.label, "pet");
+    assert!((result.confidence - 0.5_f64.sqrt()).abs() < 1e-12);
+    assert_eq!(*adapter.calls.lock().unwrap(), ["example", "query"]);
+
+    // #34: Mismatched query or cross-label centroid dimensions return SemanticError::Dimensions.
+    let mismatch_query = Fixed {
+        vectors: &[&[1.], &[1., 0.]],
+        calls: Mutex::new(vec![]),
+    };
+    assert!(matches!(
+        plan.classify(&mismatch_query).await,
+        Err(sigmie::semantic::SemanticError::Dimensions(_))
+    ));
+    struct CrossLabelMismatch;
+    impl EmbeddingProvider for CrossLabelMismatch {
+        fn max_batch_size(&self) -> usize {
+            4
+        }
+        fn embed_batch<'a>(&'a self, inputs: &'a [EmbedInput], _: EmbeddingMode) -> ProviderFuture<'a, Vec<Vec<f64>>> {
+            Box::pin(async move {
+                Ok(inputs
+                    .iter()
+                    .map(|input| match input.text() {
+                        Some("a") => vec![1.0, 0.0],
+                        _ => vec![1.0, 0.0, 0.0],
+                    })
+                    .collect())
+            })
+        }
     }
+    let mut cross = Classification::default();
+    cross
+        .input("query")
+        .examples([Example::new("first", "a"), Example::new("second", "b")]);
+    assert!(matches!(
+        cross.classify(&CrossLabelMismatch).await,
+        Err(sigmie::semantic::SemanticError::Dimensions(_))
+    ));
     let adapter = Fixed {
         vectors: &[&[1., 0.], &[1., 0.]],
         calls: Mutex::new(vec![]),

@@ -2956,3 +2956,166 @@ async fn dashboard_calendar_days_align_hits_and_time_buckets() -> Result<(), Box
     assert_eq!(series[0]["value"].as_f64(), Some(7.));
     Ok(())
 }
+
+#[test]
+fn nested_item_filters_propagate_from_raw_dashboard_and_widget_filters() {
+    use sigmie::{
+        analytics::{Dashboard, Kpi, Metric, Widget},
+        search::{Field, Properties, query},
+    };
+    let props = Properties::new([
+        Field::new("created_at", "date"),
+        Field::container(
+            "items",
+            "nested",
+            Properties::new([Field::new("tenant_id", "keyword"), Field::new("amount", "integer")]),
+        ),
+    ]);
+    let scope = query::nested("items", query::term("items.tenant_id", "acme"));
+    let widget_filter = query::nested("items", query::range("items.amount", [(">", json!(5))]));
+    let mut dashboard = Dashboard::default();
+    dashboard.properties = props;
+    dashboard.filters.push(scope.clone());
+    dashboard.add(Widget::Kpi(Kpi {
+        name: "total",
+        date_field: "created_at",
+        from: "2026-01-01",
+        to: "2026-02-01",
+        metric: Metric::Sum("items.amount"),
+    }));
+    dashboard.add_filtered(
+        Widget::Kpi(Kpi {
+            name: "large",
+            date_field: "created_at",
+            from: "2026-01-01",
+            to: "2026-02-01",
+            metric: Metric::Sum("items.amount"),
+        }),
+        widget_filter,
+    );
+
+    let req = dashboard.request().unwrap();
+    // Global raw nested filter must appear inside nested.items -> items.
+    let total_items = req
+        .pointer("/aggs/total/aggs/nested.items/aggs/items/filter")
+        .expect("global nested filter must propagate to nested.items");
+    assert_eq!(total_items, &query::term("items.tenant_id", "acme"));
+
+    // Per-widget raw nested filter (add_filtered) must combine with global item filter inside nested.items -> items.
+    let large_items = req
+        .pointer("/aggs/large/aggs/nested.items/aggs/items/filter")
+        .expect("widget raw nested filter must propagate to nested.items");
+    assert!(large_items.to_string().contains("items.tenant_id"), "{large_items}");
+    assert!(large_items.to_string().contains("items.amount"), "{large_items}");
+
+    let formatted = dashboard
+        .format_response(&json!({
+            "aggregations": {
+                "total": {"doc_count": 1, "nested.items": {"doc_count": 2, "items": {"doc_count": 1, "metric": {"value": 10.0}}}},
+                "large": {"doc_count": 1, "nested.items": {"doc_count": 2, "items": {"doc_count": 1, "metric": {"value": 10.0}}}}
+            }
+        }))
+        .unwrap();
+    assert_eq!(formatted["total"]["value"], 10.0);
+    assert_eq!(formatted["large"]["value"], 10.0);
+}
+
+#[test]
+fn retention_mixed_timezone_preserves_period_zero_and_uses_date_string() {
+    use chrono::DateTime;
+    use sigmie::analytics::{Interval, Retention, Scopes};
+
+    // #9: Calendar-day Date cohort (UTC midnight) + DateTime activity in +09:00 must keep period 0.
+    let from = DateTime::parse_from_rfc3339("2026-01-10T00:00:00+09:00").unwrap();
+    let to = DateTime::parse_from_rfc3339("2026-01-12T00:00:00+09:00").unwrap();
+    let retention = Retention {
+        name: "ret",
+        date_field: "event_at",
+        from,
+        to,
+        cohort_field: "signup_date",
+        id_field: "user_id",
+        interval: Interval::Day,
+        cohort_time_zone: None,
+        time_zone: Some("+09:00"),
+    };
+    let extracted = retention.extract(
+        &Scopes::default(),
+        &json!({
+            "ret": {
+                "cohorts": {
+                    "buckets": [{
+                        "key": 1768003200000_i64,
+                        "key_as_string": "2026-01-10T00:00:00.000Z",
+                        "size": {"value": 5},
+                        "periods": {
+                            "buckets": [
+                                {"key": 1767884400000_i64, "key_as_string": "2026-01-09T00:00:00.000+09:00", "users": {"value": 1}},
+                                {"key": 1767970800000_i64, "key_as_string": "2026-01-10T00:00:00.000+09:00", "users": {"value": 5}},
+                                {"key": 1768057200000_i64, "key_as_string": "2026-01-11T00:00:00.000+09:00", "users": {"value": 3}}
+                            ]
+                        }
+                    }]
+                }
+            }
+        }),
+    );
+    let periods = extracted["cohorts"][0]["periods"].as_array().unwrap();
+    assert_eq!(periods.len(), 2, "{extracted}");
+    assert_eq!(periods[0]["label"], "2026-01-10T00:00:00.000+09:00");
+    assert_eq!(periods[0]["value"], 5);
+    assert_eq!(periods[1]["label"], "2026-01-11T00:00:00.000+09:00");
+    assert_eq!(periods[1]["value"], 3);
+
+    // #35: Expanded-year bounds use date_string() with fractional seconds matching date_format().
+    let expanded_from = chrono::NaiveDate::from_ymd_opt(10000, 1, 1)
+        .unwrap()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .fixed_offset();
+    let expanded_to = chrono::NaiveDate::from_ymd_opt(10000, 1, 2)
+        .unwrap()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .fixed_offset();
+    let expanded = Retention {
+        from: expanded_from,
+        to: expanded_to,
+        ..retention
+    };
+    let agg = expanded.aggregation(&Scopes::default()).unwrap();
+    let range = &agg["ret"]["filter"]["range"]["event_at"];
+    assert_eq!(range["gte"], "+10000-01-01T00:00:00.000000+00:00");
+    assert_eq!(range["lt"], "+10000-01-02T00:00:00.000000+00:00");
+    assert_eq!(range["format"], "uuuu-MM-dd'T'HH:mm:ss.SSSSSSXXX");
+}
+
+#[test]
+fn table_sort_validates_unmapped_direction_and_allows_geo_bracket_spaces() {
+    use sigmie::{
+        analytics::Table,
+        engine::SourceFilter,
+        search::{Field, Properties},
+    };
+    let empty = Properties::default();
+    let make = |sort: &'static str| Table {
+        name: "rows",
+        date_field: "created_at",
+        from: "2026-01-01",
+        to: "2026-02-01",
+        limit: 5,
+        source: SourceFilter::default(),
+        sort: Some(sort),
+    };
+    for bad in ["missing:bogus", ":asc", "", "   "] {
+        assert!(make(bad).aggregation(&empty).is_err(), "expected error for {bad:?}");
+    }
+    let geo_props = Properties::new([Field::new("location", "geo_point")]);
+    let agg = make("location[10, 20]:km:asc").aggregation(&geo_props).unwrap();
+    assert_eq!(
+        agg["rows"]["aggs"]["hits"]["top_hits"]["sort"][0]["_geo_distance"]["location"],
+        json!({"lat": 10.0, "lon": 20.0})
+    );
+}

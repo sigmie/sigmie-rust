@@ -345,10 +345,17 @@ fn facet(field: &Field, path: &str, aggs: &Value, nested: bool) -> Result<Value,
     Ok(aggs.get(path).cloned().unwrap_or_else(|| json!([])))
 }
 
-pub(super) fn format_highlights(hit: &mut Value, properties: &Properties, options: &Value) {
+pub(super) fn format_highlights(
+    hit: &mut Value,
+    properties: &Properties,
+    options: &Value,
+    plain_tags: Option<&super::builder::PlainHighlightTags>,
+) {
+    let default_encoder = options["encoder"].as_str() == Some("default");
     if let Some(fields) = hit.get_mut("highlight").and_then(Value::as_object_mut) {
         for (name, values) in fields {
-            if properties.resolve(name).is_none_or(|(f, _)| f.kind() != "h_t_m_l") {
+            let is_html = properties.resolve(name).is_some_and(|(f, _)| f.kind() == "h_t_m_l");
+            if !is_html && !default_encoder {
                 continue;
             }
             let opts = &options["fields"][name];
@@ -363,7 +370,26 @@ pub(super) fn format_highlights(hit: &mut Value, properties: &Properties, option
             {
                 for fragment in fragments {
                     if let Some(text) = fragment.as_str() {
-                        *fragment = Value::String(highlight_html(text, pre, post));
+                        *fragment = Value::String(if is_html {
+                            highlight_html(text, pre, post)
+                        } else {
+                            let (out_pre, out_post) = match plain_tags {
+                                Some(tags) if pre == tags.marker_pre && post == tags.marker_post => {
+                                    (tags.out_pre.as_str(), tags.out_post.as_str())
+                                }
+                                _ => (pre, post),
+                            };
+                            escape_plain_highlight(text, pre, post, out_pre, out_post)
+                        });
+                    }
+                }
+            } else if !is_html
+                && default_encoder
+                && let Some(fragments) = values.as_array_mut()
+            {
+                for fragment in fragments {
+                    if let Some(text) = fragment.as_str() {
+                        *fragment = Value::String(escape_html(text));
                     }
                 }
             }
@@ -376,7 +402,55 @@ pub(super) fn format_highlights(hit: &mut Value, properties: &Properties, option
         .flat_map(|m| m.values_mut())
     {
         for child in group["hits"]["hits"].as_array_mut().into_iter().flatten() {
-            format_highlights(child, properties, options);
+            format_highlights(child, properties, options, plain_tags);
+        }
+    }
+}
+
+fn escape_plain_highlight(
+    mut fragment: &str,
+    marker_pre: &str,
+    marker_post: &str,
+    out_pre: &str,
+    out_post: &str,
+) -> String {
+    let mut out = String::with_capacity(fragment.len());
+    while let Some(open) = fragment.find(marker_pre) {
+        let after = &fragment[open + marker_pre.len()..];
+        let Some(end) = after.find(marker_post) else {
+            break;
+        };
+        if let Some(inner) = after[..end].find(marker_pre) {
+            let next = open + marker_pre.len() + inner;
+            push_html_escaped(&mut out, &fragment[..next]);
+            fragment = &fragment[next..];
+            continue;
+        }
+        push_html_escaped(&mut out, &fragment[..open]);
+        out.push_str(out_pre);
+        push_html_escaped(&mut out, &after[..end]);
+        out.push_str(out_post);
+        fragment = &after[end + marker_post.len()..];
+    }
+    push_html_escaped(&mut out, fragment);
+    out
+}
+
+fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    push_html_escaped(&mut out, text);
+    out
+}
+
+fn push_html_escaped(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            _ => out.push(ch),
         }
     }
 }

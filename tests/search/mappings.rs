@@ -1624,6 +1624,45 @@ fn highlighting_reopens_around_element_boundaries() {
     );
 }
 
+#[test]
+fn mixed_html_and_plain_highlighting_escapes_plain_fields_and_prevents_tag_spoofing() {
+    let properties = Properties::new([Field::new("title", "text"), Field::new("body", "html")]);
+    let mut search = Search::new(&properties);
+    search.highlighting(&["title", "body"], "<mark>", "</mark>");
+    let request = search.make_search().unwrap();
+    assert_eq!(request["highlight"]["encoder"], "default");
+    assert_eq!(request["highlight"]["fields"]["body"]["pre_tags"], json!(["<mark>"]));
+    assert_eq!(request["highlight"]["fields"]["body"]["post_tags"], json!(["</mark>"]));
+    let pre = request["highlight"]["fields"]["title"]["pre_tags"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let post = request["highlight"]["fields"]["title"]["post_tags"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(pre, "<mark>");
+    assert_ne!(post, "</mark>");
+
+    let engine = json!({"hits":{"total":{"value":1},"hits":[{
+        "_id":"1",
+        "_source":{"title":"<script>alert(1)</script> <mark>spoof</mark> tea","body":"<p>tea</p>"},
+        "highlight":{
+            "title":[format!("<script>alert(1)</script> <mark>spoof</mark> {pre}t&a{post}")],
+            "body":["<mark>green <b>tea</mark></b>"]
+        }
+    }]}});
+    let response = search.format_response(&engine, None, 200).unwrap();
+    assert_eq!(
+        response["hits"][0]["highlight"]["title"],
+        json!(["&lt;script&gt;alert(1)&lt;/script&gt; &lt;mark&gt;spoof&lt;/mark&gt; <mark>t&amp;a</mark>"])
+    );
+    assert_eq!(
+        response["hits"][0]["highlight"]["body"],
+        json!(["<mark>green </mark><b><mark>tea</mark></b>"])
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires SIGMIE_TEST_ELASTICSEARCH and SIGMIE_TEST_OPENSEARCH"]
 // PHP MappingsTest::cosine_semantic_builder

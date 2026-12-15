@@ -2159,3 +2159,63 @@ async fn named_pool_seeds_keep_their_model_and_registry_replacements_start_fresh
         assert_eq!(provider.calls.lock().unwrap().len(), 1);
     }
 }
+
+#[tokio::test]
+async fn semantic_search_unwraps_double_function_score_and_clamps_opensearch_cosine() {
+    use sigmie::search::{Field, Properties, Search};
+    use sigmie::semantic::{Recommendation, SemanticEngine};
+
+    // #22: Boost field + unique_by(_, top > 0) + min_score > 0 produces double function_score.
+    let props = Properties::new([
+        Field::new("title", "text"),
+        Field::new("group", "keyword"),
+        Field::new("rank", "boost"),
+    ]);
+    let mut search = Search::new(&props);
+    search.query("return policy").unique_by("group", 2);
+    search.min_score = 0.5;
+    let fields = [SemanticField::new("title", [VectorField::accuracy(3, 2).unwrap()])];
+    let inputs = [SemanticQuery::new(SemanticInput::Vector(vec![1., 0.]))];
+    let prepared = SemanticSearch::default()
+        .prepare_search(&search, &fields, &inputs, &HashMap::new(), &mut HashMap::new())
+        .await
+        .unwrap();
+    let body = prepared.body();
+    assert_eq!(body["query"]["function_score"]["min_score"], 0.5, "{body}");
+    assert_eq!(
+        body["query"]["function_score"]["query"]["function_score"]["script_score"]["script"]["params"]["field"], "rank",
+        "{body}"
+    );
+
+    // #23: OpenSearch exact script_score cosine clamps negative floating-point drift with Math.max(0.0, ...).
+    let exact_fields = [SemanticField::new("title", [VectorField::accuracy(7, 2).unwrap()])];
+    let os = SemanticSearch {
+        engine: SemanticEngine::OpenSearch,
+        ..Default::default()
+    };
+    let clauses = os.clauses(&exact_fields, &inputs, &HashMap::new()).unwrap();
+    let script = clauses.query[0]["nested"]["query"]["function_score"]["script_score"]["script"]["source"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        script,
+        "Math.max(0.0, cosineSimilarity(params.query_vector, doc[params.field]) + 1.0)"
+    );
+
+    // #33: Recommendation::rank with mmr_lambda falls back to RRF pool when seeds have no stored vectors.
+    let rec = Recommendation {
+        fields: vec![("title".into(), 1.0)],
+        top_k: 2,
+        mmr_lambda: Some(0.5),
+        ..Default::default()
+    };
+    let seed_results = vec![vec![
+        json!({"_id": "a", "_index": "idx", "_source": {"title": "A"}}),
+        json!({"_id": "b", "_index": "idx", "_source": {"title": "B"}}),
+        json!({"_id": "c", "_index": "idx", "_source": {"title": "C"}}),
+    ]];
+    let seeds_without_vectors = vec![json!({"_id": "seed", "_index": "idx", "_source": {"title": "Seed"}})];
+    let ranked = rec.rank(&seed_results, &seeds_without_vectors).unwrap();
+    let ids: Vec<_> = ranked.iter().map(|h| h["_id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["a", "b"]);
+}

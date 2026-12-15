@@ -1402,7 +1402,7 @@ fn nested_facet_alternatives_use_their_common_parent_or_root() {
         ),
         Field::raw(
             "items",
-            json!({"type":"nested","properties":{"sku":{"type":"keyword"}}}),
+            json!({"type":"nested","properties":{"sku":{"type":"keyword"},"color":{"type":"keyword"}}}),
         ),
     ]);
     let first = parse_facets_with_filter(&props, "orders.items.sku", "orders:{state:open OR state:closed}").unwrap();
@@ -1413,8 +1413,15 @@ fn nested_facet_alternatives_use_their_common_parent_or_root() {
         outer["aggs"]["_nested"]["aggs"]["_nested"]["nested"]["path"],
         "orders.items"
     );
-    let invalid = parse_facets_with_filter(&props, "items.sku", "items.sku:book OR broken").unwrap();
+    let invalid = parse_facets_with_filter(&props, "items.sku", "items.color:red OR broken").unwrap();
     let root = &invalid.aggregations["items.sku"];
     assert!(root.get("filter").is_some(), "{root}");
     assert_eq!(root["aggs"]["_nested"]["nested"]["path"], "items");
+    // An unconstrained alternative on the target facet itself collapses the OR to match_all while keeping errors.
+    let collapsed = parse_facets_with_filter(&props, "items.sku", "items.sku:book OR broken").unwrap();
+    assert!(!collapsed.errors.is_empty());
+    assert_eq!(
+        collapsed.aggregations["items.sku"]["aggs"]["items.sku"]["filter"],
+        json!({"match_all":{"boost":1}})
+    );
 }
