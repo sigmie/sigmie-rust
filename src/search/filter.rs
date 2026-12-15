@@ -148,6 +148,7 @@ impl<'a> Parser<'a> {
             }
             return Ok(must(vec![match_all()]));
         }
+        let start_constraints = self.constraints;
         let mut alternatives = vec![];
         loop {
             let constraints = self.constraints;
@@ -194,7 +195,8 @@ impl<'a> Parser<'a> {
         Ok(if alternatives.len() == 1 {
             alternatives.pop().unwrap().0
         } else if self.facet.is_some() && alternatives.iter().any(|(_, constrained)| !constrained) {
-            match_all()
+            self.constraints = start_constraints;
+            must(vec![match_all()])
         } else {
             should(alternatives.into_iter().map(|(query, _)| query).collect())
         })

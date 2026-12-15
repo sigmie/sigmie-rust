@@ -353,7 +353,7 @@ fn check_parser_calls(capture: &Value) {
                     && action == "facet_filter"
                     && input == "brand:acme OR color:red"
                 {
-                    expected = json!({"match_all":{"boost":1}});
+                    expected = json!({"bool":{"boost":1,"must":[{"match_all":{"boost":1}}]}});
                 }
                 if action == "sort"
                     && matches!(
@@ -643,17 +643,41 @@ fn facet_and_filter_parser_security_and_precedence_regressions() {
         "stray 'or > 5' after predicate must be a syntax error"
     );
 
-    // #21: Facet mode collapses mixed OR to match_all when any alternative is unconstrained.
+    // #21: Facet mode collapses mixed OR to match_all when any alternative is unconstrained,
+    // and resets constraint tracking so enclosing parens, NOT, and nested scopes stay unconstrained.
     let mixed = Properties::new([
         Field::new("brand", "keyword"),
         Field::new("color", "keyword"),
         Field::new("size", "keyword"),
+        Field::container(
+            "items",
+            "nested",
+            Properties::new([Field::new("color", "keyword"), Field::new("size", "keyword")]),
+        ),
     ]);
     assert_eq!(
         parse_filter_for_facet(&mixed, "brand:acme OR color:red", "brand")
             .unwrap()
             .value,
-        json!({"match_all":{"boost":1}})
+        json!({"bool":{"boost":1,"must":[{"match_all":{"boost":1}}]}})
+    );
+    assert_eq!(
+        parse_filter_for_facet(&mixed, "NOT ((color:red OR size:M))", "color")
+            .unwrap()
+            .value,
+        json!({"bool":{"boost":1,"must":[{"match_all":{"boost":1}}]}})
+    );
+    assert_eq!(
+        parse_filter_for_facet(&mixed, "items:{color:red OR size:M}", "items.color")
+            .unwrap()
+            .value,
+        json!({"bool":{"boost":1,"must":[{"match_all":{"boost":1}}]}})
+    );
+    assert_eq!(
+        parse_filter_for_facet(&mixed, "NOT items:{color:red OR size:M}", "items.color")
+            .unwrap()
+            .value,
+        json!({"bool":{"boost":1,"must":[{"match_all":{"boost":1}}]}})
     );
     let other = parse_filter_for_facet(&mixed, "brand:acme OR color:red", "size")
         .unwrap()

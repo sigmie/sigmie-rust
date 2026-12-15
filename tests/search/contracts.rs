@@ -1422,6 +1422,6 @@ fn nested_facet_alternatives_use_their_common_parent_or_root() {
     assert!(!collapsed.errors.is_empty());
     assert_eq!(
         collapsed.aggregations["items.sku"]["aggs"]["items.sku"]["filter"],
-        json!({"match_all":{"boost":1}})
+        json!({"bool":{"boost":1,"must":[{"match_all":{"boost":1}}]}})
     );
 }
