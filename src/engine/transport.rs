@@ -95,12 +95,15 @@ pub(super) enum Body<'a> {
     Ndjson(String),
 }
 
+const MAX_GZIP_DECOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
+
 pub(super) struct Response {
     pub status: u16,
     pub json: Value,
     request: reqwest::Request,
     body: reqwest::Body,
     pub(super) signing_redactions: Option<SigningRedactions>,
+    drop_response_body: bool,
 }
 
 impl Response {
@@ -128,9 +131,9 @@ impl Response {
                     redactions.text(text);
                 }
             }
-            None
+            (!self.drop_response_body).then(|| redactions.response_body(self.body_bytes()))
         } else {
-            Some(self.body_bytes())
+            Some(String::from_utf8_lossy(self.body_bytes()).into_owned())
         };
         request_diagnostics(error, &self.request, body, self.signing_redactions.as_ref())
     }
@@ -427,7 +430,8 @@ impl Client {
         if let Some(customize) = &self.request_customizer {
             customize(&mut request)?;
         }
-        let redactions = (self.request_customizer.is_some() || self.http_errors && self.authentication.is_some())
+        let drop_response_body = self.request_customizer.is_some();
+        let redactions = (drop_response_body || self.authentication.is_some())
             .then(|| SigningRedactions::new(&original, &mut request));
         let head = request.method() == Method::HEAD;
         let response = self.http.execute(request).await.map_err(|error| {
@@ -457,11 +461,24 @@ impl Client {
             .is_some_and(|encoding| encoding.as_bytes().eq_ignore_ascii_case(b"gzip"));
         let bytes = response.bytes().await.map_err(Error::transport)?;
         let body = if gzip && !bytes.is_empty() && !head {
-            let mut decoded = Vec::new();
-            match MultiGzDecoder::new(bytes.as_ref()).read_to_end(&mut decoded) {
-                Ok(_) => reqwest::Body::from(decoded),
-                Err(_) if status_error.is_some() => reqwest::Body::from(bytes),
-                Err(_) => {
+            match decompress_gzip(bytes.as_ref(), MAX_GZIP_DECOMPRESSED_BYTES) {
+                Ok(decoded) => reqwest::Body::from(decoded),
+                Err(GzipError::TooLarge) => {
+                    return Err(request_diagnostics(
+                        engine_error(
+                            status,
+                            json!({
+                                "type": "gzip_response_too_large",
+                                "reason": format!("decompressed gzip response exceeded {MAX_GZIP_DECOMPRESSED_BYTES} bytes"),
+                            }),
+                        ),
+                        &original,
+                        None,
+                        redactions.as_ref(),
+                    ));
+                }
+                Err(GzipError::Invalid) if status_error.is_some() => reqwest::Body::from(bytes),
+                Err(GzipError::Invalid) => {
                     return Err(request_diagnostics(
                         engine_error(status, json!({ "type": "invalid_gzip_response" })),
                         &original,
@@ -489,12 +506,14 @@ impl Client {
             Value::Null
         } else {
             decode_json(status, bytes).map_err(|error| {
-                request_diagnostics(
-                    error,
-                    &original,
-                    redactions.is_none().then_some(bytes),
-                    redactions.as_ref(),
-                )
+                let response_body = if drop_response_body {
+                    None
+                } else if let Some(redactions) = &redactions {
+                    Some(redactions.response_body(bytes))
+                } else {
+                    Some(String::from_utf8_lossy(bytes).into_owned())
+                };
+                request_diagnostics(error, &original, response_body, redactions.as_ref())
             })?
         };
         Ok(Response {
@@ -503,6 +522,7 @@ impl Client {
             request: original,
             body,
             signing_redactions: redactions,
+            drop_response_body,
         })
     }
 
@@ -549,17 +569,35 @@ fn request_details(request: &reqwest::Request, redactions: Option<&SigningRedact
     }
 }
 
+#[derive(Debug)]
+enum GzipError {
+    Invalid,
+    TooLarge,
+}
+
+fn decompress_gzip(bytes: &[u8], limit: u64) -> Result<Vec<u8>, GzipError> {
+    let mut decoded = Vec::new();
+    MultiGzDecoder::new(bytes)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut decoded)
+        .map_err(|_| GzipError::Invalid)?;
+    if decoded.len() as u64 > limit {
+        return Err(GzipError::TooLarge);
+    }
+    Ok(decoded)
+}
+
 fn request_diagnostics(
     mut error: Error,
     request: &reqwest::Request,
-    response: Option<&[u8]>,
+    response: Option<String>,
     redactions: Option<&SigningRedactions>,
 ) -> Error {
     let Error::Engine(engine) = &mut error else {
         return error;
     };
     engine.request = Some(request_details(request, redactions));
-    engine.response_body = response.map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+    engine.response_body = response;
     error
 }
 
@@ -694,5 +732,18 @@ mod tests {
         assert!(client.is_serverless());
         assert_eq!(client.next_node().unwrap().host_str(), Some("serverless.example"));
         assert!(matches!(client.authentication, Some(Authentication::Authorization(h)) if h == "ApiKey test-key"));
+    }
+
+    #[test]
+    fn gzip_decompression_rejects_payloads_above_the_size_limit() {
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write as _;
+
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&vec![b'a'; 4096]).unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert!(compressed.len() < 128);
+        assert!(matches!(decompress_gzip(&compressed, 1024), Err(GzipError::TooLarge)));
+        assert_eq!(decompress_gzip(&compressed, 4096).unwrap().len(), 4096);
     }
 }

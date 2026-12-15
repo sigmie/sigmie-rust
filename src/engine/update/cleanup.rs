@@ -155,6 +155,9 @@ pub(super) async fn release_update(
                 ) => {}
             result => return result,
         }
+    } else if known_task.is_none() {
+        let reservation = reservation_marker(&promotion.destination);
+        client.remove_marked_index(&promotion.destination, &reservation).await?;
     }
 
     if client.alias_sources(&lock).await?.contains_key(&promotion.destination) {

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::Refresh;
 use super::response::{Error, engine_error, failed_shards, incomplete_shards, object, positive};
-use super::transport::{Body, Client, Response, require_target, segment, target};
+use super::transport::{Body, Client, Engine, Response, require_target, segment, target};
 
 pub(super) const MISSING_REINDEX_TASK: &str = "reindex response has no task ID";
 
@@ -173,10 +173,33 @@ impl Client {
         } else {
             format!("/_cat/indices/{}", segment(pattern, true)?)
         };
-        let columns = "index,health,status,uuid,pri,rep,docs.count,docs.deleted,store.size,pri.store.size,creation.date.string,dataset.size";
-        let response = self
+        const BASE_COLUMNS: &str =
+            "index,health,status,uuid,pri,rep,docs.count,docs.deleted,store.size,pri.store.size,creation.date.string";
+        const ES_COLUMNS: &str = "index,health,status,uuid,pri,rep,docs.count,docs.deleted,store.size,pri.store.size,creation.date.string,dataset.size";
+        let columns = match self.engine() {
+            Engine::Elasticsearch => ES_COLUMNS,
+            Engine::OpenSearch => BASE_COLUMNS,
+        };
+        let response = match self
             .send(Method::GET, &path, &[("format", "json"), ("h", columns)], Body::Empty)
-            .await?;
+            .await
+        {
+            Err(error)
+                if self.engine() == Engine::Elasticsearch
+                    && error.status() == Some(400)
+                    && error.kind() == Some("illegal_argument_exception")
+                    && error.reason().is_some_and(|reason| reason.contains("dataset.size")) =>
+            {
+                self.send(
+                    Method::GET,
+                    &path,
+                    &[("format", "json"), ("h", BASE_COLUMNS)],
+                    Body::Empty,
+                )
+                .await?
+            }
+            result => result?,
+        };
         let Value::Array(indices) = response.json else {
             return Err(Error::InvalidResponse("expected a list of indices"));
         };
@@ -358,9 +381,10 @@ impl Client {
 
     pub async fn count(&self, index: &str, query: Option<&Value>) -> Result<u64, Error> {
         let body = query.map(object).transpose()?.map(|query| json!({ "query": query }));
+        let method = if body.is_some() { Method::POST } else { Method::GET };
         let response = self
             .send(
-                Method::GET,
+                method,
                 &target(index, "_count")?,
                 &[("format", "json")],
                 body.as_ref().map_or(Body::Empty, Body::Json),

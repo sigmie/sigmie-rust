@@ -45,7 +45,16 @@ impl ManagedIndex {
     }
 
     pub fn collection(&self) -> Collection {
-        self.client.collection(&self.alias).require_alias()
+        let mut collection = self.client.collection(&self.alias).require_alias();
+        let alias = &self.metadata.raw["aliases"][&self.alias];
+        if let Some(routing) = alias
+            .get("index_routing")
+            .or_else(|| alias.get("routing"))
+            .and_then(Value::as_str)
+        {
+            collection = collection.with_routing(routing);
+        }
+        collection
     }
 
     /// Analyze text with a named analyzer on this physical generation.

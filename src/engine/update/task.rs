@@ -332,14 +332,31 @@ impl IndexUpdateTask {
                 ));
             }
             self.claim_external_lock(owner, self.destination(), &lock).await?;
-            let sources = self
-                .client
-                .verify_sources(&self.promotion.sources, &self.promotion.old_alias, Some(owner))
-                .await?;
-            if !write_blocked(&sources[self.source()]) {
-                return Err(lifecycle_error(
-                    "source writes reopened before the external update could claim its lock",
-                ));
+            let verified = async {
+                let sources = self
+                    .client
+                    .verify_sources(&self.promotion.sources, &self.promotion.old_alias, Some(owner))
+                    .await?;
+                if !write_blocked(&sources[self.source()]) {
+                    return Err(lifecycle_error(
+                        "source writes reopened before the external update could claim its lock",
+                    ));
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(cause) = verified {
+                let cleanup = self
+                    .client
+                    .update_aliases(&[
+                        remove_alias(self.source(), owner),
+                        remove_alias(self.destination(), &lock),
+                    ])
+                    .await;
+                return match cleanup {
+                    Ok(()) => Err(cause),
+                    Err(recovery) => Err(recovery_error(cause, recovery)),
+                };
             }
         }
         Ok(())

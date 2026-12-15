@@ -33,6 +33,40 @@ fn configured_index_counts_survive_null_overrides_and_implicit_engine_defaults()
 }
 
 #[test]
+fn mixed_analysis_settings_deep_merge_and_serverless_matches_ignore_shard_counts() {
+    let settings = json!({
+        "number_of_shards": 1,
+        "number_of_replicas": 2,
+        "index.analysis.filter.stop_en": {"type": "stop", "stopwords": "_english_"},
+        "analysis": {"analyzer": {"default": {"type": "standard"}}}
+    });
+    let mapping = json!({"properties": {"title": {"type": "text"}}});
+    let definition = sigmie::engine::IndexDefinition::new(&settings, &mapping).unwrap();
+    assert_eq!(
+        definition.settings()["analysis"]["filter"]["stop_en"],
+        json!({"type": "stop", "stopwords": "_english_"})
+    );
+    assert_eq!(
+        definition.settings()["analysis"]["analyzer"]["default"],
+        json!({"type": "standard"})
+    );
+
+    let serverless_raw = json!({
+        "settings": {
+            "index": {
+                "analysis": {
+                    "filter": {"stop_en": {"type": "stop", "stopwords": "_english_"}},
+                    "analyzer": {"default": {"type": "standard"}}
+                }
+            }
+        },
+        "mappings": mapping
+    });
+    assert!(!definition.matches(&serverless_raw));
+    assert!(definition.matches_for(&serverless_raw, true));
+}
+
+#[test]
 fn analyzer_pipelines_reject_conflicting_named_filters() {
     // IndexBuilderTest::exception_on_char_filter_name_collision
     // IndexBuilderTest::exception_on_filter_name_collision

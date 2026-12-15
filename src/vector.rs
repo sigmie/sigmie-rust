@@ -21,6 +21,9 @@ fn norm(values: &[f64]) -> f64 {
 }
 
 pub fn normalize(vector: &[f64]) -> Vec<f64> {
+    if vector.iter().any(|x| !x.is_finite()) {
+        return vec![0.0; vector.len()];
+    }
     let peak = peak(vector);
     if peak == 0.0 {
         return vector.to_vec();
@@ -81,14 +84,14 @@ pub fn centroid(vectors: &[&[f64]]) -> Result<Vec<f64>, DimensionMismatch> {
 }
 
 pub fn cosine_similarity(a: &[f64], b: &[f64]) -> f64 {
-    if a.len() != b.len() {
+    if a.len() != b.len() || a.iter().any(|x| !x.is_finite()) || b.iter().any(|x| !x.is_finite()) {
         return 0.0;
     }
     let (pa, pb) = (peak(a), peak(b));
     if pa == 0.0 || pb == 0.0 {
         return 0.0;
     }
-    if a == b && pa.is_finite() && pb.is_finite() {
+    if a == b {
         return 1.0;
     }
     let (mut dot, mut aa, mut bb) = (0.0, 0.0, 0.0);
@@ -174,5 +177,16 @@ mod tests {
     fn cosine_similarity_stays_in_its_documented_range() {
         assert!(cosine_similarity(&[1., 0.01], &[2., 0.02]) <= 1.);
         assert!(cosine_similarity(&[1., 0.01], &[-2., -0.02]) >= -1.);
+    }
+    #[test]
+    fn non_finite_components_do_not_produce_nan_in_normalize_or_cosine() {
+        assert_eq!(normalize(&[f64::INFINITY, 1.0]), [0.0, 0.0]);
+        assert_eq!(normalize(&[f64::NEG_INFINITY, 0.0]), [0.0, 0.0]);
+        assert_eq!(normalize(&[f64::NAN, 0.0]), [0.0, 0.0]);
+        assert_eq!(normalize(&[f64::NAN, 1.0]), [0.0, 0.0]);
+        assert_eq!(cosine_similarity(&[f64::INFINITY, 1.0], &[1.0, 1.0]), 0.0);
+        assert_eq!(cosine_similarity(&[f64::INFINITY, 1.0], &[f64::INFINITY, 1.0]), 0.0);
+        assert_eq!(cosine_similarity(&[f64::NAN, 0.0], &[1.0, 0.0]), 0.0);
+        assert_eq!(cosine_similarity(&[f64::NAN, 1.0], &[1.0, 1.0]), 0.0);
     }
 }

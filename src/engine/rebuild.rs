@@ -177,10 +177,15 @@ impl Client {
 
 impl IndexRebuild {
     fn new(client: &Client, promotion: Promotion) -> Self {
+        let routing = match &promotion.guard {
+            PromotionGuard::Rebuild { fill_routing } => fill_routing.clone(),
+            _ => None,
+        };
         let collection = client.collection(&promotion.new_alias).for_rebuild(
             client,
             promotion.pending_marker(),
             &promotion.new_alias,
+            routing,
         );
         Self {
             client: client.clone(),
@@ -190,7 +195,11 @@ impl IndexRebuild {
     }
 
     pub(crate) fn with_collection(mut self, collection: Collection) -> Self {
-        self.collection = collection.for_rebuild(&self.client, self.promotion.pending_marker(), self.alias());
+        let routing = match &self.promotion.guard {
+            PromotionGuard::Rebuild { fill_routing } => fill_routing.clone(),
+            _ => None,
+        };
+        self.collection = collection.for_rebuild(&self.client, self.promotion.pending_marker(), self.alias(), routing);
         self
     }
 

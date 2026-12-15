@@ -1,5 +1,6 @@
 use std::{borrow::Cow, cmp::Reverse, sync::LazyLock};
 
+use base64::Engine as _;
 use regex::{Captures, Regex};
 use reqwest::{Request, header::AUTHORIZATION};
 use serde_json::{Value, value::RawValue};
@@ -32,7 +33,14 @@ impl SigningRedactions {
                     && let Some((scheme, credentials)) = value.split_once(' ')
                 {
                     mark(credentials);
-                    if scheme.starts_with("AWS4-") {
+                    if scheme.eq_ignore_ascii_case("basic") {
+                        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(credentials)
+                            && let Ok(pair) = std::str::from_utf8(&decoded)
+                            && let Some((_, password)) = pair.split_once(':')
+                        {
+                            mark(password);
+                        }
+                    } else if scheme.starts_with("AWS4-") {
                         for attribute in credentials.split(',').map(str::trim) {
                             if let Some(credential) = attribute.strip_prefix("Credential=") {
                                 mark(credential);
@@ -47,7 +55,8 @@ impl SigningRedactions {
         }
         let original_pairs: Vec<_> = original.url().query_pairs().collect();
         for (name, value) in signed.url().query_pairs() {
-            if !original_pairs.iter().any(|pair| pair.0 == name && pair.1 == value) {
+            if !original_pairs.iter().any(|pair| pair.0 == name && pair.1 == value) && is_credential_query_param(&name)
+            {
                 mark(&value);
                 if name.eq_ignore_ascii_case("x-amz-credential") {
                     mark(value.split('/').next().unwrap_or_default());
@@ -57,7 +66,8 @@ impl SigningRedactions {
         let original_query: Vec<_> = original.url().query().unwrap_or_default().split('&').collect();
         for pair in signed.url().query().unwrap_or_default().split('&') {
             if !original_query.contains(&pair)
-                && let Some((_, value)) = pair.split_once('=')
+                && let Some((name, value)) = pair.split_once('=')
+                && is_credential_query_param(name)
             {
                 mark(value);
             }
@@ -131,4 +141,19 @@ impl SigningRedactions {
         }
         changed
     }
+}
+
+fn is_credential_query_param(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "x-amz-algorithm" | "x-amz-date" | "x-amz-expires" | "x-amz-signedheaders"
+    ) {
+        return false;
+    }
+    [
+        "token", "secret", "sig", "key", "auth", "cred", "pass", "jwt", "bearer", "cookie",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }

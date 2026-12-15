@@ -84,6 +84,7 @@ pub struct Collection {
     index: String,
     refresh: Refresh,
     require_alias: bool,
+    routing: Option<String>,
     source: SourceFilter,
     sample_filters: Vec<Value>,
     page_size: NonZeroUsize,
@@ -120,6 +121,7 @@ impl Client {
             index: index.into(),
             refresh: Refresh::None,
             require_alias: false,
+            routing: None,
             source: SourceFilter::default(),
             sample_filters: Vec::new(),
             page_size: NonZeroUsize::new(500).unwrap(),
@@ -144,12 +146,19 @@ impl Collection {
         self
     }
 
-    pub(super) fn for_rebuild(mut self, client: &Client, pending: String, alias: &str) -> Self {
+    pub(super) fn for_rebuild(
+        mut self,
+        client: &Client,
+        pending: String,
+        alias: &str,
+        routing: Option<String>,
+    ) -> Self {
         self.client = client.clone();
         self.client.collection_hooks.clear();
         self.index = pending;
         self.hook_index = Some(alias.into());
         self.require_alias = true;
+        self.routing = routing;
         self
     }
 
@@ -182,6 +191,13 @@ impl Collection {
 
     pub fn require_alias(mut self) -> Self {
         self.require_alias = true;
+        self
+    }
+
+    /// Supply explicit shard routing for contextual snapshot reads (such as aliases with `index_routing`).
+    pub fn with_routing(mut self, routing: impl Into<String>) -> Self {
+        let routing = routing.into();
+        self.routing = (!routing.is_empty()).then_some(routing);
         self
     }
 

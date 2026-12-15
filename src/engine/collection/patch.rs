@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::Collection;
 use crate::engine::{
     BulkOperation, Error, Revision,
-    response::engine_error,
+    response::{engine_error, object},
     transport::{Body, target},
 };
 use crate::search::Properties;
@@ -21,8 +21,9 @@ pub(super) enum Snapshot {
 }
 
 impl Snapshot {
-    pub(super) fn write(&self, id: String, source: Value) -> BulkOperation {
-        match self {
+    pub(super) fn write(&self, id: String, source: Value) -> Result<BulkOperation, Error> {
+        object(&source)?;
+        Ok(match self {
             Self::Missing => BulkOperation::Create { id: Some(id), source },
             Self::Found {
                 source: before,
@@ -37,7 +38,7 @@ impl Snapshot {
                     body: json!({"script":{"source": APPLY_CHANGES, "params":{"index":index,"changes":changes}}}),
                 }
             }
-        }
+        })
     }
 }
 
@@ -107,27 +108,40 @@ impl Collection {
             return Ok(snapshots);
         }
         let body = json!({"ids":ids});
+        let initial_routing: Vec<_> = self
+            .routing
+            .as_deref()
+            .map(|value| ("routing", value))
+            .into_iter()
+            .collect();
         let mut response = self
             .client
-            .send(Method::POST, &target(&self.index, "_mget")?, &[], Body::Json(&body))
+            .send(
+                Method::POST,
+                &target(&self.index, "_mget")?,
+                &initial_routing,
+                Body::Json(&body),
+            )
             .await?;
         let first = &response.json["docs"][0]["error"];
-        if first["type"] == "illegal_argument_exception"
-            && first["reason"]
-                .as_str()
-                .is_some_and(|reason| reason.contains("has more than one index associated with it"))
+        let needs_alias_lookup = first["type"] == "illegal_argument_exception"
+            && first["reason"].as_str().is_some_and(|reason| {
+                reason.contains("has more than one index associated with it") || reason.contains("routing")
+            });
+        if needs_alias_lookup
             && let Some(aliases) = self.client.get_alias(&self.index).await?
-            && let Some((index, definition)) = aliases
-                .as_object()
-                .into_iter()
-                .flatten()
+            && let Some(entries) = aliases.as_object()
+            && let Some((index, definition)) = entries
+                .iter()
                 .find(|(_, def)| def["aliases"][&self.index]["is_write_index"] == true)
+                .or_else(|| (entries.len() == 1).then(|| entries.iter().next()).flatten())
         {
             let alias = &definition["aliases"][&self.index];
             let routing: Vec<_> = alias
                 .get("index_routing")
                 .or_else(|| alias.get("routing"))
                 .and_then(Value::as_str)
+                .or(self.routing.as_deref())
                 .map(|value| ("routing", value))
                 .into_iter()
                 .collect();
