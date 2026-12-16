@@ -283,7 +283,11 @@ impl Recommendation {
                 field_results.push(diversify(&pool, seeds, field, self.top_k.saturating_mul(2), lambda)?);
                 weights.push(*weight);
             }
-            reciprocal_rank_fusion(&field_results, &weights, self.rank_constant, self.top_k)
+            if field_results.is_empty() {
+                pool.into_iter().take(self.top_k).collect()
+            } else {
+                reciprocal_rank_fusion(&field_results, &weights, self.rank_constant, self.top_k)
+            }
         } else {
             reciprocal_rank_fusion(seed_results, &[], self.rank_constant, self.top_k)
         };

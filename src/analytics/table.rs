@@ -31,13 +31,34 @@ impl Table<'_> {
     }
 
     fn sort_clause(sort: &str, properties: &Properties) -> Result<Vec<Value>, String> {
-        if sort.contains(char::is_whitespace) {
+        let mut bracket = false;
+        let compact: String = sort
+            .chars()
+            .filter(|&c| {
+                if c == '[' {
+                    bracket = true;
+                } else if c == ']' {
+                    bracket = false;
+                }
+                !bracket || !c.is_whitespace()
+            })
+            .collect();
+        let sort = compact.trim();
+        if sort.is_empty() || sort.contains(char::is_whitespace) {
             return Err("Table sort must contain exactly one field.".into());
         }
         let (field, direction) = sort.split_once(':').unwrap_or((sort, "desc"));
         let parsed = if matches!(field, "_score" | "_doc") || field.contains('[') {
             parse_sort(properties, sort)
         } else if properties.resolve(field).is_none() {
+            if field.is_empty() {
+                return Err(format!("Invalid sort '{sort}'."));
+            }
+            if !matches!(direction, "asc" | "desc") {
+                return Err(format!(
+                    "Invalid direction '{direction}' for field '{field}'. Use 'asc' or 'desc'."
+                ));
+            }
             return Ok(vec![json!({field: {"order": direction}})]);
         } else {
             parse_sort(properties, &format!("{field}:{direction}"))

@@ -344,6 +344,40 @@ fn check_parser_calls(capture: &Value) {
             Ok(got) => {
                 let mut expected = row["value"].clone();
                 let mut actual = got["value"].clone();
+                // Pre-fix PHP capture expected dropping unconstrained OR branches in facet mode (bug #21)
+                // and returning +Infinity for missing geo points in descending script sorts (bug #36).
+                if row["case"].as_str()
+                    == Some(
+                        "SearchCorrectnessTest::test_facet_ignores_its_grouped_predicates_in_negations_and_alternatives",
+                    )
+                    && action == "facet_filter"
+                    && input == "brand:acme OR color:red"
+                {
+                    expected = json!({"bool":{"boost":1,"must":[{"match_all":{"boost":1}}]}});
+                }
+                if action == "sort"
+                    && matches!(
+                        row["case"].as_str(),
+                        Some(
+                            "SearchCorrectnessTest::test_geo_sort_preserves_points_named_like_options"
+                                | "SearchCorrectnessTest::test_geo_sort_option_names_keep_the_reference_point"
+                        )
+                    )
+                    && let Some(clauses) = expected.as_array_mut()
+                {
+                    for clause in clauses {
+                        if let Some(source) = clause
+                            .pointer("/_script/script/source")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                        {
+                            clause["_script"]["script"]["source"] = json!(source.replace(
+                                "if (points.size() == 0) return Double.POSITIVE_INFINITY;",
+                                "if (points.size() == 0) return params.ascending ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY;"
+                            ));
+                        }
+                    }
+                }
                 if action == "facet" {
                     // A facet's own selection is ignored. PHP and Rust can put
                     // its neutral match-all clause in different enclosing bools.
@@ -508,5 +542,154 @@ fn lenient_facet_parsing_retains_the_failing_factory_and_field_diagnostic() {
     assert_eq!(
         facets.errors,
         [json!({"message":"Broken facet aggregation","field":"broken_facet"})]
+    );
+}
+
+#[test]
+fn facet_and_filter_parser_security_and_precedence_regressions() {
+    use sigmie::search::{Field, parse_facets_with_filter};
+
+    // #10: Merging multiple nested brace clauses containing OR preserves grouping precedence.
+    let nested_props = Properties::new([Field::container(
+        "items",
+        "nested",
+        Properties::new([
+            Field::new("color", "keyword"),
+            Field::new("size", "keyword"),
+            Field::new("brand", "keyword"),
+        ]),
+    )]);
+    let merged = parse_facets(
+        &nested_props,
+        "items.brand",
+        "items:{color:red OR color:blue} items:{size:L AND brand:nike}",
+    )
+    .unwrap();
+    assert!(merged.selection_errors.is_empty(), "{:?}", merged.selection_errors);
+    assert_eq!(
+        merged.selection,
+        "items:{((color:red OR color:blue) AND (size:L AND brand:nike))}"
+    );
+    let parsed_selection = parse_filter(&nested_props, &merged.selection)
+        .unwrap()
+        .strict()
+        .unwrap();
+    // Outer bool inside nested must have two conjuncts: the OR group and the AND group.
+    let inner = &parsed_selection["bool"]["must"][0]["nested"]["query"]["bool"]["must"][0]["bool"]["must"];
+    assert_eq!(inner.as_array().unwrap().len(), 2, "{parsed_selection}");
+    assert!(inner[0]["bool"]["should"].is_array(), "{parsed_selection}");
+    assert!(inner[1]["bool"]["must"].is_array(), "{parsed_selection}");
+
+    // #18: Nested geo_distance qualifies the field path in parse_facets and stays in nested scope in parse_facets_with_filter.
+    let geo_props = Properties::new([Field::container(
+        "stores",
+        "nested",
+        Properties::new([Field::new("category", "keyword"), Field::new("location", "geo_point")]),
+    )]);
+    let geo_facets = parse_facets(&geo_props, "stores.category", "stores.location:10km[40,50]").unwrap();
+    assert!(geo_facets.selection_errors.is_empty());
+    assert!(geo_facets.errors.is_empty());
+    let geo_filter = &geo_facets.aggregations["stores.category"]["aggs"]["stores.category"]["filter"];
+    assert!(
+        geo_filter.to_string().contains("\"stores.location\""),
+        "expected qualified stores.location in geo_distance filter: {geo_filter}"
+    );
+    let geo_with_filter =
+        parse_facets_with_filter(&geo_props, "stores.category", "stores.location:10km[40,50]").unwrap();
+    assert_eq!(
+        geo_with_filter.aggregations["stores.category"]["nested"]["path"],
+        "stores"
+    );
+    let nested_geo = &geo_with_filter.aggregations["stores.category"]["aggs"]["stores.category"]["filter"];
+    assert!(
+        nested_geo
+            .pointer("/bool/must/0/geo_distance/stores.location")
+            .is_some(),
+        "expected geo_distance inside stores nested scope: {geo_with_filter:?}"
+    );
+
+    // #19: Facet lexer splits values ending in '=' while keeping '<=' and '>=' attached.
+    let eq_props = Properties::new([
+        Field::new("token", "keyword"),
+        Field::new("status", "keyword"),
+        Field::new("price", "integer"),
+    ]);
+    let eq_facets = parse_facets(&eq_props, "status", "token:YWJj= status:active price >= 10 price <= 20").unwrap();
+    assert!(
+        eq_facets.selection_errors.is_empty(),
+        "{:?}",
+        eq_facets.selection_errors
+    );
+    assert_eq!(
+        eq_facets.selection,
+        "(token:YWJj=) AND (status:active) AND (price>=10 AND price<=20)"
+    );
+
+    // #20: Filter parser word() excludes <, >, . after or/and/not so field names work and malformed trailing clauses fail.
+    let word_props = Properties::new([
+        Field::new("not", "integer"),
+        Field::new("or", "integer"),
+        Field::new("status", "keyword"),
+    ]);
+    let not_field = parse_filter(&word_props, "not > 5").unwrap().strict().unwrap();
+    assert_eq!(not_field["bool"]["must"][0]["range"]["not"]["gt"], "5");
+    let and_not_field = parse_filter(&word_props, "status:active AND not > 5")
+        .unwrap()
+        .strict()
+        .unwrap();
+    assert_eq!(and_not_field["bool"]["must"][1]["range"]["not"]["gt"], "5");
+    assert!(
+        parse_filter(&word_props, "status:active or > 5").is_err(),
+        "stray 'or > 5' after predicate must be a syntax error"
+    );
+
+    // #21: Facet mode collapses mixed OR to match_all when any alternative is unconstrained,
+    // and resets constraint tracking so enclosing parens, NOT, and nested scopes stay unconstrained.
+    let mixed = Properties::new([
+        Field::new("brand", "keyword"),
+        Field::new("color", "keyword"),
+        Field::new("size", "keyword"),
+        Field::container(
+            "items",
+            "nested",
+            Properties::new([Field::new("color", "keyword"), Field::new("size", "keyword")]),
+        ),
+    ]);
+    assert_eq!(
+        parse_filter_for_facet(&mixed, "brand:acme OR color:red", "brand")
+            .unwrap()
+            .value,
+        json!({"bool":{"boost":1,"must":[{"match_all":{"boost":1}}]}})
+    );
+    assert_eq!(
+        parse_filter_for_facet(&mixed, "NOT ((color:red OR size:M))", "color")
+            .unwrap()
+            .value,
+        json!({"bool":{"boost":1,"must":[{"match_all":{"boost":1}}]}})
+    );
+    assert_eq!(
+        parse_filter_for_facet(&mixed, "items:{color:red OR size:M}", "items.color")
+            .unwrap()
+            .value,
+        json!({"bool":{"boost":1,"must":[{"match_all":{"boost":1}}]}})
+    );
+    assert_eq!(
+        parse_filter_for_facet(&mixed, "NOT items:{color:red OR size:M}", "items.color")
+            .unwrap()
+            .value,
+        json!({"bool":{"boost":1,"must":[{"match_all":{"boost":1}}]}})
+    );
+    let other = parse_filter_for_facet(&mixed, "brand:acme OR color:red", "size")
+        .unwrap()
+        .value;
+    assert_eq!(other["bool"]["should"].as_array().unwrap().len(), 2);
+
+    // #36: Geo script sort places missing geo points last in descending order.
+    let geo_sort_props = Properties::new([Field::new("order", "geo_point")]);
+    let sorted = parse_sort(&geo_sort_props, "order[51,13]:km:desc").strict().unwrap();
+    let script = sorted[0]["_script"]["script"]["source"].as_str().unwrap();
+    assert!(
+        script.contains("params.ascending ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY"),
+        "{script}"
     );
 }

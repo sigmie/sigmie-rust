@@ -6,8 +6,31 @@ use super::{
     response::{FormattedSearch, SearchOutput, SearchPagination},
 };
 use crate::engine::{Client, Engine, Error, SearchResponse};
+use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+#[derive(Clone, Debug)]
+pub(super) struct PlainHighlightTags {
+    pub(super) marker_pre: String,
+    pub(super) marker_post: String,
+    pub(super) out_pre: String,
+    pub(super) out_post: String,
+}
+
+fn plain_highlight_markers() -> (String, String) {
+    let mut bytes = [0u8; 16];
+    let _ = SystemRandom::new().fill(&mut bytes);
+    let mut token = String::with_capacity(32);
+    for byte in bytes {
+        let _ = write!(&mut token, "{byte:02x}");
+    }
+    (
+        format!("\u{e000}sigmie_hl_pre_{token}\u{e001}"),
+        format!("\u{e000}sigmie_hl_post_{token}\u{e001}"),
+    )
+}
 
 #[derive(Clone, Debug)]
 enum Pagination {
@@ -47,6 +70,7 @@ pub struct Search<'a> {
     pub text_multiplier: f64,
     pub aggregations: BTreeMap<String, Value>,
     pub highlight: Option<Value>,
+    highlight_plain_tags: Option<PlainHighlightTags>,
     pub collapse: Option<Value>,
     collapse_top: usize,
     pub engine: Engine,
@@ -84,6 +108,7 @@ impl<'a> Search<'a> {
             text_multiplier: 1.,
             aggregations: BTreeMap::new(),
             highlight: None,
+            highlight_plain_tags: None,
             collapse: None,
             collapse_top: 0,
             engine: Engine::Elasticsearch,
@@ -160,13 +185,28 @@ impl<'a> Search<'a> {
     /// Highlight matching text with the supplied tags. An empty field list clears highlighting.
     pub fn highlighting(&mut self, attributes: &[&str], pre: &str, post: &str) -> &mut Self {
         let mut fields = json!({});
-        let mut markup = false;
+        let markup = attributes.iter().any(|&name| {
+            let qualified = self.properties.qualified(name);
+            self.properties
+                .resolve(qualified.as_ref())
+                .is_some_and(|(f, _)| f.kind() == "h_t_m_l")
+        });
+        let plain_markers = markup.then(plain_highlight_markers);
+        let mut has_plain_with_markup = false;
         for &name in attributes {
             let qualified = self.properties.qualified(name);
             let name = qualified.as_ref();
             let field = self.properties.resolve(name).map(|(f, _)| f);
-            markup |= field.is_some_and(|f| f.kind() == "h_t_m_l");
-            let options = json!({"type":"plain","pre_tags":[pre],"post_tags":[post],"fragment_size":150,"number_of_fragments":3,"no_match_size":150});
+            let is_html = field.is_some_and(|f| f.kind() == "h_t_m_l");
+            let (field_pre, field_post) = if let Some((marker_pre, marker_post)) = plain_markers.as_ref()
+                && !is_html
+            {
+                has_plain_with_markup = true;
+                (marker_pre.as_str(), marker_post.as_str())
+            } else {
+                (pre, post)
+            };
+            let options = json!({"type":"plain","pre_tags":[field_pre],"post_tags":[field_post],"fragment_size":150,"number_of_fragments":3,"no_match_size":150});
             fields[name] = options.clone();
             let prefix = field.and_then(|f| {
                 if f.kind() != "name" {
@@ -192,6 +232,16 @@ impl<'a> Search<'a> {
             "max_analyzer_offset"
         } else {
             "max_analyzed_offset"
+        };
+        self.highlight_plain_tags = if has_plain_with_markup {
+            plain_markers.map(|(marker_pre, marker_post)| PlainHighlightTags {
+                marker_pre,
+                marker_post,
+                out_pre: pre.into(),
+                out_post: post.into(),
+            })
+        } else {
+            None
         };
         self.highlight=(!attributes.is_empty()).then(||json!({"require_field_match":false,"no_match_size":100,"encoder":if markup{"default"}else{"html"},offset_key:1000000,"fields":fields}));
         self
@@ -413,7 +463,7 @@ impl<'a> Search<'a> {
             }
             self.inner_hits.format(hit, &plan.inner_names);
             if let Some(options) = &self.highlight {
-                super::response::format_highlights(hit, self.properties, options);
+                super::response::format_highlights(hit, self.properties, options, self.highlight_plain_tags.as_ref());
             }
         }
         let count = out["total"].as_u64();

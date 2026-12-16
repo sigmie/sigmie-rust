@@ -1,3 +1,4 @@
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -19,6 +20,9 @@ use super::{Result, SemanticError};
 mod gd;
 #[cfg(feature = "php-gd")]
 use gd::resize as resize_image_impl;
+
+const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 5;
 
 const IMAGE_BASE64: GeneralPurpose = GeneralPurpose::new(
     &alphabet::STANDARD,
@@ -143,23 +147,18 @@ impl ImageInput {
     }
 
     pub async fn fetch(&self) -> Result<Vec<u8>> {
+        self.fetch_with_policy(false, MAX_IMAGE_BYTES).await
+    }
+
+    /// Fetch image bytes from a URL selected by trusted application code, allowing private or loopback hosts.
+    pub async fn fetch_trusted(&self) -> Result<Vec<u8>> {
+        self.fetch_with_policy(true, MAX_IMAGE_BYTES).await
+    }
+
+    async fn fetch_with_policy(&self, allow_private: bool, max_bytes: usize) -> Result<Vec<u8>> {
         match self.0.as_ref() {
             ImageSource::Encoded { bytes, .. } | ImageSource::Bytes { bytes, .. } => Ok(bytes.clone()),
-            ImageSource::Url(url) => {
-                static CLIENT: LazyLock<std::result::Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
-                    reqwest::Client::builder()
-                        .timeout(Duration::from_secs(30))
-                        .user_agent("Sigmie/1.0")
-                        .build()
-                });
-                let client = CLIENT
-                    .as_ref()
-                    .map_err(|error| SemanticError::Image(format!("Failed to initialize the image client: {error}")))?;
-                let bytes = client.get(url).send().await?.error_for_status()?.bytes().await?;
-                image_mime(&bytes)
-                    .ok_or_else(|| SemanticError::Image("URL does not point to a valid image.".into()))?;
-                Ok(bytes.to_vec())
-            }
+            ImageSource::Url(url) => fetch_url(url, allow_private, max_bytes).await,
         }
     }
 
@@ -302,6 +301,9 @@ pub async fn fetch_image(source: &str) -> Result<Vec<u8>> {
 pub fn resize_image(bytes: &[u8], max_dimension: u32) -> Result<Vec<u8>> {
     if max_dimension == 0 {
         return Err(SemanticError::Configuration("Image size must be positive.".into()));
+    }
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(SemanticError::Image("Image input exceeds 64 MiB.".into()));
     }
     resize_image_impl(bytes, max_dimension)
 }
@@ -477,4 +479,241 @@ fn resample_on_white(image: &DynamicImage, width: u32, height: u32) -> RgbImage 
 
 pub async fn process_image(source: &str, max_dimension: u32) -> Result<String> {
     ImageInput::parse(source)?.process(max_dimension).await
+}
+
+fn image_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent("Sigmie/1.0")
+        .redirect(reqwest::redirect::Policy::none())
+}
+
+fn shared_image_client() -> Result<&'static reqwest::Client> {
+    static CLIENT: LazyLock<std::result::Result<reqwest::Client, reqwest::Error>> =
+        LazyLock::new(|| image_client_builder().build());
+    CLIENT
+        .as_ref()
+        .map_err(|error| SemanticError::Image(format!("Failed to initialize the image client: {error}")))
+}
+
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || a == 0
+                || (a == 100 && (b & 0xc0) == 64)
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (b & 0xfe) == 18)
+                || a >= 240)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let segments = v6.segments();
+            if segments[..6] == [0; 6] {
+                return false;
+            }
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (segments[0] & 0xfe00) == 0xfc00
+                || (segments[0] & 0xffc0) == 0xfe80
+                || (segments[0] & 0xffc0) == 0xfec0
+                || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+                || (segments[0] == 0x0064 && segments[1] == 0xff9b))
+        }
+    }
+}
+
+async fn resolve_public_host(domain: &str, port: u16) -> Result<Vec<SocketAddr>> {
+    let target = (domain.to_owned(), port);
+    let addrs = tokio::task::spawn_blocking(move || target.to_socket_addrs().map(Iterator::collect::<Vec<_>>))
+        .await
+        .map_err(image_task_error)?
+        .map_err(|error| SemanticError::Image(format!("Failed to resolve image host: {error}")))?;
+    if addrs.is_empty() || addrs.iter().any(|addr| !is_public_ip(addr.ip())) {
+        return Err(SemanticError::Image(
+            "Image URL resolves to a disallowed non-public address.".into(),
+        ));
+    }
+    Ok(addrs)
+}
+
+async fn fetch_url(initial_url: &str, allow_private: bool, max_bytes: usize) -> Result<Vec<u8>> {
+    let mut current =
+        reqwest::Url::parse(initial_url).map_err(|_| SemanticError::Image("Expected an HTTP(S) image URL.".into()))?;
+    for hop in 0..=MAX_REDIRECTS {
+        if !matches!(current.scheme(), "http" | "https") {
+            return Err(SemanticError::Image("Expected an HTTP(S) image URL.".into()));
+        }
+        let host = current
+            .host_str()
+            .ok_or_else(|| SemanticError::Image("Image URL is missing a host.".into()))?;
+        let port = current
+            .port_or_known_default()
+            .ok_or_else(|| SemanticError::Image("Image URL is missing a port.".into()))?;
+
+        let pinned_client;
+        let client = if allow_private {
+            shared_image_client()?
+        } else if let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+            if !is_public_ip(ip) {
+                return Err(SemanticError::Image(
+                    "Image URL targets a disallowed non-public address.".into(),
+                ));
+            }
+            shared_image_client()?
+        } else {
+            let addrs = resolve_public_host(host, port).await?;
+            pinned_client = image_client_builder()
+                .resolve_to_addrs(host, &addrs)
+                .build()
+                .map_err(|error| SemanticError::Image(format!("Failed to initialize the image client: {error}")))?;
+            &pinned_client
+        };
+
+        let response = client.get(current.clone()).send().await?;
+        if response.status().is_redirection() {
+            if hop == MAX_REDIRECTS {
+                return Err(SemanticError::Image("Image URL exceeded the redirect limit.".into()));
+            }
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| SemanticError::Image("Image redirect is missing a Location header.".into()))?;
+            let next = current
+                .join(location)
+                .map_err(|_| SemanticError::Image("Invalid image redirect Location.".into()))?;
+            if !image_url(next.as_str()) {
+                return Err(SemanticError::Image(
+                    "Image redirect target is not a valid HTTP(S) URL.".into(),
+                ));
+            }
+            current = next;
+            continue;
+        }
+
+        let mut response = response.error_for_status()?;
+        if response.content_length().is_some_and(|len| len > max_bytes as u64) {
+            return Err(SemanticError::Image(format!(
+                "Image response exceeds {max_bytes} bytes."
+            )));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if bytes.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(SemanticError::Image(format!(
+                    "Image response exceeds {max_bytes} bytes."
+                )));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        image_mime(&bytes).ok_or_else(|| SemanticError::Image("URL does not point to a valid image.".into()))?;
+        return Ok(bytes);
+    }
+    Err(SemanticError::Image("Image URL exceeded the redirect limit.".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    #[test]
+    fn public_ip_filter_rejects_private_loopback_link_local_and_mapped_addresses() {
+        for blocked in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "64:ff9b::7f00:1",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(!is_public_ip(ip), "expected {blocked} to be rejected");
+        }
+        for allowed in ["93.184.216.34", "8.8.8.8", "2606:2800:220:1:248:1893:25c8:1946"] {
+            let ip: IpAddr = allowed.parse().unwrap();
+            assert!(is_public_ip(ip), "expected {allowed} to be allowed");
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_url_enforces_streaming_byte_cap_and_blocks_private_targets() {
+        for url in [
+            "http://127.0.0.1/photo.gif",
+            "http://[::1]/photo.gif",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/photo.gif",
+            "http://[::ffff:127.0.0.1]/photo.gif",
+        ] {
+            let err = fetch_url(url, false, 1024).await.unwrap_err();
+            assert!(matches!(err, SemanticError::Image(_)), "{url}: {err:?}");
+        }
+
+        // Chunked response exceeding max_bytes (no Content-Length) must be aborted without buffering full body.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for mode in ["chunked", "content-length"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 512];
+                let _ = std::io::Read::read(&mut stream, &mut buf);
+                if mode == "chunked" {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                    );
+                    let chunk = format!("{:x}\r\n", 64);
+                    let payload = vec![b'A'; 64];
+                    for _ in 0..10 {
+                        if stream.write_all(chunk.as_bytes()).is_err()
+                            || stream.write_all(&payload).is_err()
+                            || stream.write_all(b"\r\n").is_err()
+                        {
+                            break;
+                        }
+                    }
+                    let _ = stream.write_all(b"0\r\n\r\n");
+                } else {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: 999999\r\nConnection: close\r\n\r\nGIF89a"
+                    );
+                }
+            }
+        });
+
+        let chunked_err = fetch_url(&format!("http://{addr}/big"), true, 256).await.unwrap_err();
+        assert!(
+            matches!(&chunked_err, SemanticError::Image(msg) if msg.contains("exceeds")),
+            "{chunked_err:?}"
+        );
+        let cl_err = fetch_url(&format!("http://{addr}/huge"), true, 256).await.unwrap_err();
+        assert!(
+            matches!(&cl_err, SemanticError::Image(msg) if msg.contains("exceeds")),
+            "{cl_err:?}"
+        );
+        server.join().unwrap();
+    }
 }

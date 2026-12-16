@@ -771,7 +771,12 @@ async fn image_tls_certificate_verification_cannot_be_bypassed() {
         false
     });
     let outcome = if ready {
-        Some(fetch_image(&format!("https://{addr}/photo.jpg")).await)
+        Some(
+            ImageInput::parse(&format!("https://{addr}/photo.jpg"))
+                .unwrap()
+                .fetch_trusted()
+                .await,
+        )
     } else {
         None
     };
@@ -829,12 +834,28 @@ async fn image_helpers_reject_http_errors_and_non_image_content() {
             client.write_all(bytes).unwrap();
         }
     });
-    let missing = fetch_image(&format!("http://{address}/missing")).await.unwrap_err();
+    // Untrusted fetch_image blocks loopback / private SSRF targets.
+    let blocked = fetch_image(&format!("http://{address}/pixel.jpg")).await.unwrap_err();
+    assert!(matches!(blocked, SemanticError::Image(_)), "{blocked:?}");
+
+    let missing = ImageInput::parse(&format!("http://{address}/missing"))
+        .unwrap()
+        .fetch_trusted()
+        .await
+        .unwrap_err();
     assert!(matches!(missing,SemanticError::Transport(error) if error.status().is_some_and(|code|code==404)));
-    let invalid = fetch_image(&format!("http://{address}/html")).await.unwrap_err();
+    let invalid = ImageInput::parse(&format!("http://{address}/html"))
+        .unwrap()
+        .fetch_trusted()
+        .await
+        .unwrap_err();
     assert!(matches!(invalid, SemanticError::Image(_)));
     assert_eq!(
-        fetch_image(&format!("http://{address}/pixel.jpg")).await.unwrap(),
+        ImageInput::parse(&format!("http://{address}/pixel.jpg"))
+            .unwrap()
+            .fetch_trusted()
+            .await
+            .unwrap(),
         b"GIF89a"
     );
     worker.join().unwrap();

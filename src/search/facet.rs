@@ -157,16 +157,32 @@ fn filter_leaf_scopes<'a>(query: &Value, properties: &Properties, common: &mut O
             filter_leaf_scopes(clause, properties, common);
         }
     } else if query.get("match_all").is_none() {
-        let field = query.pointer("/exists/field").and_then(Value::as_str).or_else(|| {
-            query
-                .as_object()?
-                .values()
-                .next()?
-                .as_object()?
-                .keys()
-                .find(|k| k.as_str() != "boost")
-                .map(String::as_str)
-        });
+        let field = query
+            .pointer("/exists/field")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                query.get("geo_distance")?.as_object()?.keys().find_map(|k| {
+                    let k = k.as_str();
+                    if matches!(
+                        k,
+                        "distance" | "distance_type" | "boost" | "ignore_unmapped" | "validation_method"
+                    ) {
+                        None
+                    } else {
+                        Some(k.strip_suffix(".lat").or_else(|| k.strip_suffix(".lon")).unwrap_or(k))
+                    }
+                })
+            })
+            .or_else(|| {
+                query
+                    .as_object()?
+                    .values()
+                    .next()?
+                    .as_object()?
+                    .keys()
+                    .find(|k| k.as_str() != "boost")
+                    .map(String::as_str)
+            });
         let leaf = field.and_then(|f| properties.resolve(f)).and_then(|(_, n)| n);
         while let Some(scope) = *common {
             if leaf
@@ -242,6 +258,21 @@ fn qualify(value: &mut Value, prefix: &str) {
                     if let Some(m) = v.as_object_mut() {
                         for (name, val) in std::mem::take(m) {
                             let name = if k == "terms" && name == "boost" {
+                                name
+                            } else {
+                                format!("{prefix}.{name}")
+                            };
+                            m.insert(name, val);
+                        }
+                    }
+                }
+                "geo_distance" => {
+                    if let Some(m) = v.as_object_mut() {
+                        for (name, val) in std::mem::take(m) {
+                            let name = if matches!(
+                                name.as_str(),
+                                "distance" | "distance_type" | "boost" | "ignore_unmapped" | "validation_method"
+                            ) {
                                 name
                             } else {
                                 format!("{prefix}.{name}")
@@ -435,12 +466,17 @@ fn groups(props: &Properties, s: &str, errors: &mut Vec<Value>) -> Vec<Group> {
             .min()
             .filter(|s| !s.is_empty());
         if let Some(scope) = scoped {
-            let texts = vals
-                .iter()
-                .filter(|v| !v.negated)
+            let positive: Vec<_> = vals.iter().filter(|v| !v.negated).collect();
+            let wrap_compound = positive.len() > 1;
+            let texts = positive
+                .into_iter()
                 .map(|v| {
                     if v.scope == scope {
-                        v.local.clone()
+                        if wrap_compound && lex(&v.local).0.len() > 1 {
+                            format!("({})", v.local)
+                        } else {
+                            v.local.clone()
+                        }
                     } else {
                         format!("{}:{{{}}}", relative(&v.scope, scope), v.local)
                     }
@@ -542,7 +578,10 @@ fn lex(s: &str) -> (Vec<String>, bool) {
                 while iter.peek().is_some_and(|c| c.is_whitespace()) {
                     iter.next();
                 }
-                if current.ends_with([':', '<', '>', '=']) || iter.peek().is_some_and(|c| matches!(c, ':' | '<' | '>'))
+                if current.ends_with([':', '<', '>'])
+                    || current.ends_with("<=")
+                    || current.ends_with(">=")
+                    || iter.peek().is_some_and(|c| matches!(c, ':' | '<' | '>'))
                 {
                     continue;
                 }
