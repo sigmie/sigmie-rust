@@ -2,8 +2,8 @@ use serde_json::{Map, Value, json};
 
 use super::{Error, response::object};
 
-pub(super) const CONTENT_BLOCKS: [&str; 3] = ["blocks.read", "blocks.write", "blocks.read_only_allow_delete"];
-pub(super) const METADATA_BLOCKS: [&str; 2] = ["blocks.read_only", "blocks.metadata"];
+pub(super) const CONTENT_BLOCKS: [&str; 2] = ["blocks.read", "blocks.write"];
+pub(super) const METADATA_BLOCKS: [&str; 3] = ["blocks.read_only", "blocks.read_only_allow_delete", "blocks.metadata"];
 pub(super) const UPDATE_RECORD: &str = "_sigmie_update";
 pub(super) const REBUILD_KEYS: [&str; 5] = [
     "rebuild_of",
@@ -65,8 +65,17 @@ impl IndexDefinition {
     /// Compare the requested settings and mapping with a physical index's metadata.
     /// Engines add their own defaults and runtime fields to the returned settings.
     pub fn matches(&self, raw: &Value) -> bool {
+        self.matches_for(raw, false)
+    }
+
+    /// Compare the requested settings and mapping with a physical index's metadata,
+    /// ignoring shard and replica settings when targeting a serverless cluster.
+    pub fn matches_for(&self, raw: &Value, serverless: bool) -> bool {
         let actual = normalized_settings(&raw["settings"]);
         self.settings.iter().all(|(key, expected)| {
+            if serverless && matches!(key.as_str(), "number_of_shards" | "number_of_replicas") {
+                return true;
+            }
             actual.get(key).map_or_else(
                 || {
                     (expected == false || expected == "false")
@@ -193,6 +202,21 @@ pub(crate) fn normalized_settings(settings: &Value) -> Map<String, Value> {
     normalized
 }
 
+fn merge_analysis(target: &mut Value, incoming: &Value) {
+    if let (Some(dst), Some(src)) = (target.as_object_mut(), incoming.as_object()) {
+        for (key, value) in src {
+            match dst.get_mut(key) {
+                Some(existing) if existing.is_object() && value.is_object() => merge_analysis(existing, value),
+                _ => {
+                    dst.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    } else {
+        *target = incoming.clone();
+    }
+}
+
 fn insert_setting(settings: &mut Map<String, Value>, key: &str, value: &Value) {
     if let Some(path) = key.strip_prefix("analysis.") {
         let mut current = settings.entry("analysis").or_insert_with(|| json!({}));
@@ -202,15 +226,28 @@ fn insert_setting(settings: &mut Map<String, Value>, key: &str, value: &Value) {
                 *current = json!({});
             }
             if parts.peek().is_none() {
-                current[part] = value.clone();
+                if current[part].is_object() && value.is_object() {
+                    merge_analysis(&mut current[part], value);
+                } else {
+                    current[part] = value.clone();
+                }
                 return;
             }
             current = &mut current[part];
         }
     }
-    if key != "analysis"
-        && let Some(nested) = value.as_object()
-    {
+    if key == "analysis" {
+        if let Some(existing) = settings.get_mut("analysis")
+            && existing.is_object()
+            && value.is_object()
+        {
+            merge_analysis(existing, value);
+            return;
+        }
+        settings.insert(key.into(), value.clone());
+        return;
+    }
+    if let Some(nested) = value.as_object() {
         for (part, value) in nested {
             insert_setting(settings, &format!("{key}.{part}"), value);
         }

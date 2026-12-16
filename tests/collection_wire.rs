@@ -1068,3 +1068,94 @@ async fn combo_fields_preserve_each_nested_record_and_aggregate_lists_for_embedd
     assert_eq!(*provider.0.lock().unwrap(), ["A B C", "A B C"]);
     assert_eq!(server.join().unwrap()[0].lines()[1], stored);
 }
+
+#[tokio::test]
+async fn single_index_routed_alias_passes_index_routing_on_mget_snapshots() {
+    // Path 1: ManagedIndex::collection() automatically carries alias index_routing on _mget.
+    let alias_meta = r#"{"phys_1":{"aliases":{"movies":{"is_write_index":true,"index_routing":"east"}},"settings":{},"mappings":{}}}"#;
+    let found = r#"{"docs":[{"_id":"1","_index":"phys_1","found":true,"_source":{"title":"Old","label":"Old"},"_seq_no":4,"_primary_term":1}]}"#;
+    let bulk_ok = ok("update", "1").to_string();
+    let (client, server) = loopback::fixture(
+        Engine::Elasticsearch,
+        &[(200, alias_meta), (200, found), (200, &bulk_ok)],
+    );
+    let managed = client.managed_index("movies").await.unwrap().unwrap();
+    let mut field = SemanticField::new("label", []);
+    field.kind = FieldKind::Combo(vec!["title".into()]);
+    managed
+        .collection()
+        .with_properties(Properties::new([Field::new("title", "keyword")]))
+        .with_semantic_fields([field])
+        .merge(&[patch()])
+        .await
+        .unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests[1].line, "POST /movies/_mget?routing=east HTTP/1.1");
+
+    // Path 2: Single-index alias returning a routing error falls back to GET /_alias and retries with index_routing.
+    let (col, server) = fixture(vec![
+        json!({"docs":[{"_id":"1","error":{"type":"illegal_argument_exception","reason":"alias [movies] has more than one routing value"}}]}),
+        json!({"phys_1":{"aliases":{"movies":{"index_routing":"west","search_routing":"west,east"}}}}),
+        json!({"docs":[{"_id":"1","_index":"phys_1","found":true,"_source":{"title":"Old","label":"Old"},"_seq_no":9,"_primary_term":1}]}),
+        ok("update", "1"),
+    ]);
+    col.require_alias().merge(&[patch()]).await.unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests[2].line, "POST /phys_1/_mget?routing=west HTTP/1.1\r\n");
+}
+
+#[tokio::test]
+async fn merge_rejects_hooks_that_break_snapshot_ownership_or_source_object_shape() {
+    use sigmie::engine::{CollectionHook, HookContext};
+    use std::sync::Arc;
+
+    struct NonObjectHook;
+    impl CollectionHook for NonObjectHook {
+        fn process_batch(&self, documents: &mut Vec<Document>, _: &HookContext<'_>) -> Result<(), Error> {
+            documents[0].source = json!("not-an-object");
+            Ok(())
+        }
+    }
+
+    struct RenameSnapshottedHook;
+    impl CollectionHook for RenameSnapshottedHook {
+        fn process_batch(&self, documents: &mut Vec<Document>, _: &HookContext<'_>) -> Result<(), Error> {
+            documents[0].id = Some("2".into());
+            Ok(())
+        }
+    }
+
+    struct DuplicateSnapshottedIdHook;
+    impl CollectionHook for DuplicateSnapshottedIdHook {
+        fn process_batch(&self, documents: &mut Vec<Document>, _: &HookContext<'_>) -> Result<(), Error> {
+            documents.push(Document::new(json!({"title":"Hijack"})).with_id("1"));
+            Ok(())
+        }
+    }
+
+    let found = json!({"docs":[{"_id":"1","_index":"movies","found":true,"_source":{"title":"Old","label":"Old"},"_seq_no":2,"_primary_term":1}]});
+
+    for hook in [
+        Arc::new(NonObjectHook) as Arc<dyn CollectionHook>,
+        Arc::new(RenameSnapshottedHook),
+        Arc::new(DuplicateSnapshottedIdHook),
+    ] {
+        let (col, server) = fixture(vec![found.clone()]);
+        let err = col.with_hook(hook).merge(&[patch()]).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidInput(_)), "unexpected error: {err:?}");
+        // Must abort before dispatching _bulk.
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn merge_on_missing_snapshot_creates_document_without_null_combo_placeholder() {
+    let (col, server) = fixture(vec![json!({"docs":[{"_id":"1","found":false}]}), ok("create", "1")]);
+    let empty_combo_doc = Document::new(json!({"title":""})).with_id("1");
+    col.merge(&[empty_combo_doc]).await.unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(
+        requests[1].lines(),
+        [json!({"create":{"_id":"1"}}), json!({"title":""})]
+    );
+}

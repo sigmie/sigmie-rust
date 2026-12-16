@@ -1526,3 +1526,202 @@ async fn packed_update_retains_task_identity_and_hits_poll_limit() {
             .all(|request| request.line.starts_with("GET "))
     );
 }
+
+#[tokio::test]
+async fn rebuild_defers_read_only_allow_delete_until_after_alias_cutover() {
+    let mut dest = String::new();
+    let mut swapped = false;
+    let mut restored_block = false;
+    let (endpoint, server) = serve_requests(16, move |request| {
+        let raw = request.line.split_whitespace().collect::<Vec<_>>();
+        let (method, path) = (raw[0], raw[1].split('?').next().unwrap());
+        let response = match (method, path) {
+            ("GET", "/_alias/movies") if !swapped => {
+                json!({"source":{"aliases":{"movies":{"is_write_index":true}}}})
+            }
+            ("GET", "/_alias/movies") => {
+                json!({dest.clone():{"aliases":{"movies":{"is_write_index":true}}}})
+            }
+            ("GET", "/movies_*") => json!({}),
+            ("PUT", p) if p.starts_with("/movies_") && !p.ends_with("/_settings") => {
+                dest = p[1..].into();
+                assert_eq!(request.json()["settings"]["blocks.read_only_allow_delete"], false);
+                json!({"acknowledged":true,"shards_acknowledged":true})
+            }
+            ("GET", "/source") => {
+                let aliases = if swapped {
+                    json!({marker("retired", &dest):{"is_hidden":true}})
+                } else {
+                    json!({"movies":{"is_write_index":true}})
+                };
+                json!({"source":{"aliases":aliases,"settings":{"index":{"uuid":"src-uuid"}},"mappings":{}}})
+            }
+            ("POST", p) if p == format!("/{dest}/_refresh") => json!({"_shards":{"total":1,"successful":1,"failed":0}}),
+            ("GET", p) if p == format!("/{dest}/_count") => json!({"count":1,"_shards":{"total":1,"successful":1}}),
+            ("PUT", p) if p == format!("/{dest}/_settings") && !swapped => {
+                assert!(
+                    request.json().get("blocks.read_only_allow_delete").is_none(),
+                    "blocks.read_only_allow_delete must not be restored before cutover"
+                );
+                json!({"acknowledged":true})
+            }
+            ("POST", "/_aliases") => {
+                assert!(!restored_block, "metadata block cannot precede alias cutover");
+                swapped = true;
+                json!({"acknowledged":true})
+            }
+            ("DELETE", "/source") => json!({"acknowledged":true}),
+            ("GET", "/movies") => {
+                json!({dest.clone():{"aliases":{"movies":{"is_write_index":true}},"settings":{"index":{"uuid":"dst-uuid"}},"mappings":{}}})
+            }
+            ("PUT", p) if p == format!("/{dest}/_settings") && swapped => {
+                assert_eq!(request.json(), json!({"index":{"blocks.read_only_allow_delete":true}}));
+                restored_block = true;
+                json!({"acknowledged":true})
+            }
+            _ => panic!("unexpected wire request: {} {}", method, path),
+        };
+        (200, "", response.to_string().into_bytes())
+    });
+    let client = Client::new(&endpoint, Engine::Elasticsearch).unwrap();
+    let definition = sigmie::engine::IndexDefinition::new(
+        &json!({"number_of_replicas":0,"blocks.read_only_allow_delete":true}),
+        &json!({}),
+    )
+    .unwrap();
+    let rebuild = client.start_rebuild("movies", &definition).await.unwrap();
+    let promoted = rebuild.finish(1).await.unwrap();
+    assert_eq!(
+        promoted.metadata().raw["settings"]["index"]["blocks"]["read_only_allow_delete"],
+        "true"
+    );
+    let requests = server.join().unwrap();
+    let cutover_pos = requests
+        .iter()
+        .position(|r| r.line.starts_with("POST /_aliases"))
+        .unwrap();
+    let block_pos = requests
+        .iter()
+        .position(|r| {
+            r.line.contains("/_settings") && r.json() == json!({"index":{"blocks.read_only_allow_delete":true}})
+        })
+        .unwrap();
+    assert!(block_pos > cutover_pos);
+}
+
+#[tokio::test]
+async fn claim_external_promotion_rolls_back_lock_aliases_when_writes_reopen() {
+    let mut packed = packed_update();
+    packed.as_object_mut().unwrap().remove("owns_update_lock");
+    let task_id = packed["task"].as_str().unwrap();
+    let owner = marker("update-external", &format!("{task_id}\0dest"));
+    let lock = marker("update-lock", "source");
+    let task_done = completed_update(json!({"failures":[],"timed_out":false,"created":1,"total":1}));
+    let source_blocked =
+        json!({"source":{"aliases":{"movies":{}},"settings":{"index":{"blocks":{"write":"true"}}},"mappings":{}}})
+            .to_string();
+    let source_reopened = json!({"source":{"aliases":{"movies":{},owner.clone():{"is_hidden":true}},"settings":{"index":{"blocks":{"write":"false"}}},"mappings":{}}}).to_string();
+    let dest_empty = r#"{"dest":{"aliases":{},"settings":{},"mappings":{}}}"#;
+    let old = r#"{"source":{"aliases":{"movies":{}}}}"#;
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, old),
+            (200, &task_done),
+            (200, old),
+            (200, dest_empty),
+            (200, &source_blocked),
+            (200, r#"{"_shards":{"total":1,"successful":1,"failed":0}}"#),
+            (200, r#"{"count":1,"_shards":{"total":1,"successful":1}}"#),
+            (200, r#"{"count":1,"_shards":{"total":1,"successful":1}}"#),
+            (200, r#"{"acknowledged":true}"#),
+            (200, &source_reopened),
+            (200, r#"{"acknowledged":true}"#),
+        ],
+    );
+    let task = sigmie::engine::IndexUpdateTask::unpack(client, &packed).unwrap();
+    let error = task.finish().await.unwrap_err();
+    assert!(error.to_string().contains("writes reopened"));
+    let requests = server.join().unwrap();
+    let rollback = requests.last().unwrap();
+    assert_eq!(rollback.line, "POST /_aliases HTTP/1.1");
+    assert_eq!(
+        rollback.json(),
+        json!({
+            "actions": [
+                {"remove": {"index": "source", "alias": owner, "must_exist": true}},
+                {"remove": {"index": "dest", "alias": lock, "must_exist": true}}
+            ]
+        })
+    );
+}
+
+#[tokio::test]
+async fn failed_claim_and_settings_read_delete_unclaimed_destination_index() {
+    // Case 1: start_update fails at claim (409) -> unclaimed destination is deleted.
+    let mut dest1 = String::new();
+    let (endpoint, server) = serve_requests(6, move |request| {
+        let raw = request.line.split_whitespace().collect::<Vec<_>>();
+        let (method, path) = (raw[0], raw[1].split('?').next().unwrap());
+        let mut status = 200;
+        let response = match (method, path) {
+            ("GET", "/movies") | ("GET", "/source") => {
+                json!({"source":{"aliases":{"movies":{}},"settings":{"index":{"uuid":"src-uuid"}},"mappings":{}}})
+            }
+            ("PUT", p) if p.starts_with("/movies_") => {
+                dest1 = p[1..].into();
+                json!({"acknowledged":true,"shards_acknowledged":true})
+            }
+            ("POST", "/_aliases") => {
+                status = 400;
+                json!({"error":{"type":"illegal_state_exception","reason":"lock already held"}})
+            }
+            ("GET", p) if p == format!("/{dest1}") => {
+                let res = marker("update-unclaimed", &dest1);
+                json!({dest1.clone():{"aliases":{res:{"is_hidden":true}},"settings":{},"mappings":{}}})
+            }
+            ("DELETE", p) if p == format!("/{dest1}") => json!({"acknowledged":true}),
+            _ => panic!("unexpected wire request: {} {}", method, path),
+        };
+        (status, "", response.to_string().into_bytes())
+    });
+    let client = Client::new(&endpoint, Engine::Elasticsearch).unwrap();
+    let index = client.managed_index("movies").await.unwrap().unwrap();
+    let definition = sigmie::engine::IndexDefinition::new(&json!({"number_of_replicas":0}), &json!({})).unwrap();
+    assert_eq!(index.start_update(&definition).await.err().unwrap().status(), Some(400));
+    let requests = server.join().unwrap();
+    assert!(requests.iter().any(|r| r.line.starts_with("DELETE /movies_")));
+
+    // Case 2: update_as fails at get_index_settings -> unclaimed destination is deleted.
+    let mut dest2 = String::new();
+    let (endpoint, server) = serve_requests(7, move |request| {
+        let raw = request.line.split_whitespace().collect::<Vec<_>>();
+        let (method, path) = (raw[0], raw[1].split('?').next().unwrap());
+        let mut status = 200;
+        let response = match (method, path) {
+            ("GET", "/movies") | ("GET", "/source") => {
+                json!({"source":{"aliases":{"movies":{}},"settings":{"index":{"uuid":"src-uuid"}},"mappings":{}}})
+            }
+            ("PUT", p) if p.starts_with("/movies_") => {
+                dest2 = p[1..].into();
+                json!({"acknowledged":true,"shards_acknowledged":true})
+            }
+            ("GET", p) if p == format!("/{dest2}/_settings") => {
+                status = 503;
+                json!({"error":{"type":"unavailable_shards_exception"}})
+            }
+            ("GET", p) if p == format!("/{dest2}") => {
+                let res = marker("update-unclaimed", &dest2);
+                json!({dest2.clone():{"aliases":{res:{"is_hidden":true}},"settings":{},"mappings":{}}})
+            }
+            ("DELETE", p) if p == format!("/{dest2}") => json!({"acknowledged":true}),
+            _ => panic!("unexpected wire request: {} {}", method, path),
+        };
+        (status, "", response.to_string().into_bytes())
+    });
+    let client = Client::new(&endpoint, Engine::Elasticsearch).unwrap();
+    let mut index = client.managed_index("movies").await.unwrap().unwrap();
+    assert_eq!(index.update(&definition).await.err().unwrap().status(), Some(503));
+    let requests = server.join().unwrap();
+    assert!(requests.iter().any(|r| r.line.starts_with("DELETE /movies_")));
+}

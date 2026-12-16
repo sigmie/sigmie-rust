@@ -767,3 +767,86 @@ fn registered_plugin_names_are_exact_and_accumulate() {
     assert!(Sigmie::is_plugin_registered("analysis-phonetic"));
     assert!(!Sigmie::is_plugin_registered("Analysis-ICU"));
 }
+
+#[tokio::test]
+async fn sigv4_non_secret_query_params_do_not_corrupt_error_kind_or_bulk_ids() {
+    let missing = r#"{"error":{"type":"index_not_found_exception","reason":"no such index [movies_20260101] on host"},"status":404}"#;
+    let bulk = json!({
+        "errors": true,
+        "items": [{
+            "create": {
+                "_id": "doc-60",
+                "_index": "movies_20260101",
+                "status": 403,
+                "error": {
+                    "type": "security_exception",
+                    "reason": "rejected AKIAEXAMPLEKEY, sig-secret-value and sess-secret-token on host"
+                }
+            }
+        }]
+    })
+    .to_string();
+    let (client, server) = fixture(Engine::OpenSearch, &[(404, missing), (200, &bulk)]);
+    let client = client.with_request_customizer(|request| {
+        request
+            .url_mut()
+            .query_pairs_mut()
+            .append_pair("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
+            .append_pair("X-Amz-Credential", "AKIAEXAMPLEKEY/20261215/us-east-1/es/aws4_request")
+            .append_pair("X-Amz-Date", "20261215T000000Z")
+            .append_pair("X-Amz-Expires", "60")
+            .append_pair("X-Amz-SignedHeaders", "host")
+            .append_pair("X-Amz-Signature", "sig-secret-value")
+            .append_pair("X-Amz-Security-Token", "sess-secret-token")
+            .append_pair("index", "index");
+        Ok(())
+    });
+
+    assert!(client.get_index("movies_20260101").await.unwrap().is_none());
+
+    let doc = sigmie::engine::Document::new(json!({"title":"Alien"})).with_id("doc-60");
+    let Error::Bulk(response) = client.collection("movies_20260101").add(doc).await.unwrap_err() else {
+        panic!("expected bulk error");
+    };
+    let item = &response.items[0];
+    assert_eq!(item.id.as_deref(), Some("doc-60"));
+    assert_eq!(item.index.as_deref(), Some("movies_20260101"));
+    assert_eq!(
+        item.error["reason"],
+        "rejected [redacted], [redacted] and [redacted] on host"
+    );
+    let diagnostics = format!("{response:?}");
+    for secret in ["AKIAEXAMPLEKEY", "sig-secret-value", "sess-secret-token"] {
+        assert!(!diagnostics.contains(secret));
+    }
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn builtin_auth_redacts_reflected_credentials_under_default_http_error_mode() {
+    let api_err = r#"{"error":{"type":"security_exception","reason":"rejected my-secret-api-key"},"status":403}"#;
+    let basic_err = "proxy rejected super-secret-basic-pass and dXNlcjpzdXBlci1zZWNyZXQtYmFzaWMtcGFzcw==";
+    let (client, server) = fixture(Engine::Elasticsearch, &[(403, api_err), (403, basic_err)]);
+
+    let api_client = client.clone().with_api_key("my-secret-api-key").unwrap();
+    let Error::Engine(error) = api_client.search("movies", &json!({})).await.unwrap_err() else {
+        panic!("expected engine error");
+    };
+    assert_eq!(error.reason.as_deref(), Some("rejected [redacted]"));
+    assert!(!format!("{error:?}").contains("my-secret-api-key"));
+    assert!(
+        error
+            .response_body
+            .as_deref()
+            .is_some_and(|body| body.contains("[redacted]") && !body.contains("my-secret-api-key"))
+    );
+
+    let basic_client = client.with_basic_auth("user", "super-secret-basic-pass");
+    let Error::Engine(error) = basic_client.search("movies", &json!({})).await.unwrap_err() else {
+        panic!("expected engine error");
+    };
+    let diagnostics = format!("{error:?}");
+    assert!(!diagnostics.contains("super-secret-basic-pass"));
+    assert!(!diagnostics.contains("dXNlcjpzdXBlci1zZWNyZXQtYmFzaWMtcGFzcw=="));
+    assert_eq!(server.join().unwrap().len(), 2);
+}

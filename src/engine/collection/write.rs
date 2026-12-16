@@ -260,7 +260,7 @@ impl Collection {
         written: &mut Vec<Document>,
     ) -> Result<BulkResponse, Error> {
         let ids = reads.iter().copied().flatten().collect::<Vec<_>>();
-        let snapshots = self.snapshots(&ids).await?;
+        let mut snapshots = self.snapshots(&ids).await?;
         let mut sources = Vec::with_capacity(docs.len());
         let mut patches = Vec::with_capacity(docs.len());
         for doc in docs {
@@ -288,7 +288,7 @@ impl Collection {
                 sources.push(merged);
             } else {
                 let mut source = doc.source.clone();
-                self.combos(&mut source, doc.id.is_some(), None);
+                self.combos(&mut source, doc.id.is_some() && snapshot.is_none(), None);
                 sources.push(source);
                 patches.push(None);
             }
@@ -304,8 +304,45 @@ impl Collection {
                 source,
             })
             .collect();
+        let pre_hook_ids: Vec<Option<String>> = if !hooks.is_empty() && !snapshots.is_empty() {
+            prepared.iter().map(|doc| doc.id.clone()).collect()
+        } else {
+            Vec::new()
+        };
         for hook in hooks {
             hook.process_batch_async(&mut prepared, context).await?;
+        }
+        if !hooks.is_empty() {
+            let mut seen_snapshotted = HashSet::new();
+            for (pos, doc) in prepared.iter().enumerate() {
+                object(&doc.source)?;
+                if doc.id.as_deref() == Some("") {
+                    return Err(Error::InvalidInput("document ID must be nonempty"));
+                }
+                if let Some(id) = doc.id.as_deref()
+                    && snapshots.contains_key(id)
+                {
+                    if !seen_snapshotted.insert(id) {
+                        return Err(Error::InvalidInput(
+                            "collection hook created duplicate ID for a snapshotted document",
+                        ));
+                    }
+                    if pre_hook_ids.len() == prepared.len() && pre_hook_ids[pos].as_deref() != Some(id) {
+                        return Err(Error::InvalidInput(
+                            "collection hook cannot assign a snapshotted document ID to another document",
+                        ));
+                    }
+                }
+                if pre_hook_ids.len() == prepared.len()
+                    && let Some(orig) = pre_hook_ids[pos].as_deref()
+                    && matches!(snapshots.get(orig), Some(Snapshot::Found { .. }))
+                    && doc.id.as_deref() != Some(orig)
+                {
+                    return Err(Error::InvalidInput(
+                        "collection hook cannot change the ID of a snapshotted document",
+                    ));
+                }
+            }
         }
 
         let start = written.len();
@@ -315,16 +352,16 @@ impl Collection {
         let operations: Vec<_> = prepared
             .into_iter()
             .map(|doc| match doc.id {
-                None => BulkOperation::Create {
+                None => Ok(BulkOperation::Create {
                     id: None,
                     source: doc.source,
-                },
-                Some(id) => match snapshots.get(&id) {
+                }),
+                Some(id) => match snapshots.remove(&id) {
                     Some(snapshot) => snapshot.write(id, doc.source),
-                    None => BulkOperation::upsert(id, doc.source),
+                    None => Ok(BulkOperation::upsert(id, doc.source)),
                 },
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         let response = self
             .client
             .bulk(&self.index, &operations, self.refresh, self.require_alias)

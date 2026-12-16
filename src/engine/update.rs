@@ -315,26 +315,36 @@ impl ManagedIndex {
             mappings["_meta"] = update_meta(&mappings, record)?;
         }
         let destination = &copy.promotion.destination;
-        let reservation = definition_id.map(|_| reservation_marker(destination));
-        if let Some(reservation) = &reservation {
-            self.client
-                .put_index(
-                    destination,
-                    &json!({
-                        "settings": build_settings,
-                        "mappings": mappings,
-                        "aliases": {reservation: {"is_hidden": true}},
-                    }),
-                )
-                .await?;
-        } else {
-            self.client
-                .create_index(destination, &Value::Object(build_settings), &mappings)
-                .await?;
-        }
+        let reservation = reservation_marker(destination);
+        self.client
+            .put_index(
+                destination,
+                &json!({
+                    "settings": build_settings,
+                    "mappings": mappings,
+                    "aliases": {reservation.as_str(): {"is_hidden": true}},
+                }),
+            )
+            .await?;
         let build_state = if let PromotionGuard::BlockingUpdate { destination_uuid, .. } = &mut copy.promotion.guard {
-            let response = self.client.get_index_settings(destination, false).await?;
-            *destination_uuid = index_uuid(&response[destination])?.into();
+            let response = match self.client.get_index_settings(destination, false).await {
+                Ok(response) => response,
+                Err(cause) => {
+                    return Err(match self.client.remove_marked_index(destination, &reservation).await {
+                        Ok(()) => cause,
+                        Err(recovery) => recovery_error(cause, recovery),
+                    });
+                }
+            };
+            *destination_uuid = match index_uuid(&response[destination]) {
+                Ok(uuid) => uuid.into(),
+                Err(cause) => {
+                    return Err(match self.client.remove_marked_index(destination, &reservation).await {
+                        Ok(()) => cause,
+                        Err(recovery) => recovery_error(cause, recovery),
+                    });
+                }
+            };
             Some(response)
         } else {
             None
@@ -375,13 +385,14 @@ impl ManagedIndex {
         if let Some(alias) = copy.promotion.copy_alias() {
             actions.push(add_write_alias(destination, &alias));
         }
-        if let Some(reservation) = reservation {
-            actions.push(remove_alias(destination, &reservation));
-        }
+        actions.push(remove_alias(destination, &reservation));
         let claim = self.client.update_aliases(&actions).await;
         if let Err(error) = claim {
             if definition_id.is_none() && matches!(error.status(), Some(400 | 404 | 409)) {
-                return Err(error);
+                return Err(match self.client.remove_marked_index(destination, &reservation).await {
+                    Ok(()) => error,
+                    Err(recovery) => recovery_error(error, recovery),
+                });
             }
             if previous.is_none() || copy.promotion.verify_copy_target(&self.client).await.is_err() {
                 return Err(copy.rollback(&self.client, error).await);

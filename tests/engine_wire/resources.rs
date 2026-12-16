@@ -311,3 +311,56 @@ async fn ingest_pipeline_sends_a_zero_description() {
     assert_eq!(requests[0].json()["description"], "0");
     assert_eq!(requests[0].json()["processors"][0]["set"]["value"], value);
 }
+
+#[tokio::test]
+async fn list_indices_omits_dataset_size_on_opensearch_and_retries_older_elasticsearch() {
+    let row = r#"[{"index":"logs","health":"green","status":"open","uuid":"u1","pri":"1","rep":"0","docs.count":"1","docs.deleted":"0","store.size":"10kb","pri.store.size":"5kb"}]"#;
+    let (client, server) = fixture(
+        Engine::OpenSearch,
+        &[(200, row), (200, r#"[{"index":"logs","alias":"app"}]"#)],
+    );
+    let listed = client.listed_indices("logs*").await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].dataset_size, "5kb");
+    let requests = server.join().unwrap();
+    assert!(!requests[0].line.contains("dataset.size"));
+
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (
+                400,
+                r#"{"error":{"type":"illegal_argument_exception","reason":"unknown column [dataset.size]"},"status":400}"#,
+            ),
+            (200, row),
+        ],
+    );
+    let rows = client.list_indices("logs*").await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let requests = server.join().unwrap();
+    assert!(requests[0].line.contains("dataset.size"));
+    assert!(!requests[1].line.contains("dataset.size"));
+}
+
+#[tokio::test]
+async fn count_with_query_uses_post_while_empty_count_uses_get() {
+    let (client, server) = fixture(
+        Engine::Elasticsearch,
+        &[
+            (200, r#"{"count":5,"_shards":{"total":1,"successful":1}}"#),
+            (200, r#"{"count":2,"_shards":{"total":1,"successful":1}}"#),
+        ],
+    );
+    assert_eq!(client.count("movies", None).await.unwrap(), 5);
+    assert_eq!(
+        client
+            .count("movies", Some(&json!({"term":{"published":true}})))
+            .await
+            .unwrap(),
+        2
+    );
+    let requests = server.join().unwrap();
+    assert!(requests[0].line.starts_with("GET /movies/_count?"));
+    assert!(requests[1].line.starts_with("POST /movies/_count?"));
+    assert_eq!(requests[1].json(), json!({"query":{"term":{"published":true}}}));
+}
